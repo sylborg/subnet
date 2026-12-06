@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "==> [1/3] bibliothèque de test"
-if [ -z "$(ls -A library 2>/dev/null)" ]; then
+if [[ -z "$(ls -A library 2>/dev/null)" ]]; then
     bash gen_library.sh
 else
     echo "  env/library déjà générée, ignoré (rm -rf env/library pour régénérer)"

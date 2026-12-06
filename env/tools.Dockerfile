@@ -7,5 +7,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+# Ne pas tourner en root (S6471) : user dédié, UID 1000 (courant en local).
+RUN useradd -m -u 1000 tooluser
+USER tooluser
 WORKDIR /work
 ENTRYPOINT ["python3"]

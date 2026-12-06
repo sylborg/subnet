@@ -166,6 +166,13 @@ def main() -> int:
     ap.add_argument("--out", default="library", help="répertoire de sortie (défaut: library)")
     args = ap.parse_args()
     out = Path(args.out)
+    # Sécurité (S8707) : --out est un argument CLI — refuser toute remontée
+    # de répertoire ("..") pour éviter un path traversal lors de l'écriture
+    # des MP3 de test.
+    if ".." in out.parts:
+        print(f"--out refusé: '..' interdit dans le chemin: {out}", file=sys.stderr)
+        return 2
+    out = out.resolve()
 
     if shutil.which("ffmpeg") is None:
         print("ffmpeg est requis pour générer les MP3 de test", file=sys.stderr)
