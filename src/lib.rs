@@ -11,6 +11,7 @@
 //! 6. [`stream`] — routeur de flux (302 signée / relais)
 
 pub mod app;
+pub mod client;
 pub mod config;
 pub mod domain;
 pub mod error;

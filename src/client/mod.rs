@@ -1,0 +1,393 @@
+//! Client OpenSubsonic typé et réutilisable (spec 1.16.1 + extensions).
+//!
+//! Socle de la brique Hub : toute communication avec un serveur membre passe
+//! par [`OpenSubsonicClient`]. Aucun détail d'implémentation hors spec n'est
+//! exploité (serveurs cibles : Navidrome, Gonic, Airsonic-Advanced, Ampache…).
+//!
+//! Deux modes d'auth :
+//! - [`Auth::Token`] : auth legacy Subsonic (`u` + `s` + `t = md5(password+salt)`)
+//! - [`Auth::ApiKey`] : extension OpenSubsonic `apiKeyAuthentication`
+//!   (header `x-open-subsonic-api-key`, auth machine-à-machine)
+
+pub mod auth;
+pub mod models;
+
+use std::fmt;
+
+use serde::de::{self, DeserializeOwned};
+use serde::Deserialize;
+
+use auth::Auth;
+use models::*;
+
+/// Version de l'API demandée dans le paramètre `v`.
+pub const API_VERSION: &str = "1.16.1";
+/// Header OpenSubsonic pour l'auth par apiKey.
+pub const API_KEY_HEADER: &str = "x-open-subsonic-api-key";
+
+/// Codes d'erreur standard de l'API Subsonic.
+pub mod error_codes {
+    pub const GENERIC: i64 = 0;
+    pub const REQUIRED_PARAM: i64 = 10;
+    pub const OUTDATED_CLIENT: i64 = 20;
+    pub const WRONG_CREDENTIALS: i64 = 40;
+    pub const NOT_AUTHORIZED: i64 = 50;
+    pub const TRIAL_OVER: i64 = 60;
+    pub const DATA_NOT_FOUND: i64 = 70;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("erreur Subsonic code {code} : {message}")]
+    Subsonic { code: i64, message: String },
+    #[error("HTTP {0}")]
+    HttpStatus(reqwest::StatusCode),
+    #[error("transport : {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("décodage de la réponse : {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("pas d'auth token disponible pour signer une URL (utiliser Auth::Token)")]
+    UrlNotSignable,
+}
+
+pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// Statut de l'enveloppe `subsonic-response`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Failed,
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Status::Ok => "ok",
+            Status::Failed => "failed",
+        })
+    }
+}
+
+/// Corps d'erreur Subsonic : `{"code": 70, "message": "..."}`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubsonicError {
+    pub code: i64,
+    pub message: String,
+}
+
+/// Enveloppe standard `{"subsonic-response": {...}}`, payload typé `T`.
+#[derive(Debug)]
+pub struct SubsonicResponse<T> {
+    pub status: Status,
+    pub version: String,
+    pub error: Option<SubsonicError>,
+    pub data: Option<T>,
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for SubsonicResponse<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            #[serde(rename = "subsonic-response")]
+            body: serde_json::Map<String, serde_json::Value>,
+        }
+        let mut body = Envelope::deserialize(d)?.body;
+        let status = body
+            .remove("status")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let status = match status.as_str() {
+            "ok" => Status::Ok,
+            "failed" => Status::Failed,
+            other => return Err(de::Error::custom(format!("status inconnu '{other}'"))),
+        };
+        let version = body
+            .remove("version")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let error = match body.remove("error") {
+            Some(v) => Some(SubsonicError::deserialize(v).map_err(de::Error::custom)?),
+            None => None,
+        };
+        // Payload restant (vide pour `ping`) : on désérialise toujours, même un objet vide.
+        let data = Some(T::deserialize(serde_json::Value::Object(body)).map_err(de::Error::custom)?);
+        Ok(SubsonicResponse {
+            status,
+            version,
+            error,
+            data,
+        })
+    }
+}
+
+/// Client typé de l'API OpenSubsonic d'un serveur membre.
+#[derive(Clone)]
+pub struct OpenSubsonicClient {
+    base_url: String,
+    auth: Auth,
+    http: reqwest::Client,
+    client_name: String,
+    api_version: String,
+}
+
+impl OpenSubsonicClient {
+    pub fn new(base_url: impl Into<String>, auth: Auth) -> Self {
+        Self::with_client(base_url, auth, reqwest::Client::new())
+    }
+
+    pub fn with_client(base_url: impl Into<String>, auth: Auth, http: reqwest::Client) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            auth,
+            http,
+            client_name: format!("subnet/{}", env!("CARGO_PKG_VERSION")),
+            api_version: API_VERSION.to_string(),
+        }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    fn base_query(&self) -> Vec<(String, String)> {
+        let mut q = vec![
+            ("v".to_string(), self.api_version.clone()),
+            ("c".to_string(), self.client_name.clone()),
+            ("f".to_string(), "json".to_string()),
+        ];
+        q.extend(self.auth.query_params());
+        q
+    }
+
+    /// Appel JSON enveloppé d'un endpoint `/rest/<path>`.
+    async fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra: &[(&str, String)],
+    ) -> Result<T> {
+        let url = format!("{}/rest/{}", self.base_url, path);
+        let mut query = self.base_query();
+        query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        let mut req = self.http.get(&url).query(&query);
+        req = self.auth.apply_headers(req);
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            return Err(ClientError::HttpStatus(resp.status()));
+        }
+        let body = resp.bytes().await?;
+        let parsed: SubsonicResponse<T> = serde_json::from_slice(&body)?;
+        match parsed.status {
+            Status::Ok => parsed
+                .data
+                .ok_or_else(|| ClientError::Subsonic {
+                    code: error_codes::GENERIC,
+                    message: "réponse ok sans payload".into(),
+                }),
+            Status::Failed => {
+                let e = parsed.error.unwrap_or(SubsonicError {
+                    code: error_codes::GENERIC,
+                    message: "erreur inconnue".into(),
+                });
+                Err(ClientError::Subsonic {
+                    code: e.code,
+                    message: e.message,
+                })
+            }
+        }
+    }
+
+    /// Appel binaire (stream, cover art) : pas d'enveloppe JSON.
+    async fn binary(
+        &self,
+        path: &str,
+        extra: &[(&str, String)],
+        range: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        let url = format!("{}/rest/{}", self.base_url, path);
+        let mut query = self.base_query();
+        query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        // Un flux binaire ne demande pas f=json, mais le garder ne change rien côté spec.
+        let mut req = self.http.get(&url).query(&query);
+        req = self.auth.apply_headers(req);
+        if let Some(range) = range {
+            req = req.header(reqwest::header::RANGE, range);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let is_json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.contains("json"))
+            .unwrap_or(false);
+        if is_json {
+            // Un endpoint binaire qui répond en JSON a renvoyé une erreur Subsonic.
+            let body = resp.bytes().await?;
+            return match serde_json::from_slice::<SubsonicResponse<serde_json::Value>>(&body) {
+                Ok(parsed) if parsed.status == Status::Failed => {
+                    let e = parsed.error.unwrap_or(SubsonicError {
+                        code: error_codes::GENERIC,
+                        message: "erreur inconnue".into(),
+                    });
+                    Err(ClientError::Subsonic {
+                        code: e.code,
+                        message: e.message,
+                    })
+                }
+                Ok(_) => Err(ClientError::Subsonic {
+                    code: error_codes::GENERIC,
+                    message: "réponse JSON inattendue sur un endpoint binaire".into(),
+                }),
+                Err(e) => Err(ClientError::Decode(e)),
+            };
+        }
+        if !status.is_success() {
+            return Err(ClientError::HttpStatus(status));
+        }
+        Ok(resp)
+    }
+
+    /// Construit une URL signée (query params d'auth embarqués).
+    /// Uniquement possible avec [`Auth::Token`] (l'apiKey exige un header).
+    fn signed_url(&self, path: &str, extra: &[(&str, String)]) -> Result<String> {
+        if !matches!(self.auth, Auth::Token { .. }) {
+            return Err(ClientError::UrlNotSignable);
+        }
+        let mut query = self.base_query();
+        query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        let qs = serde_urlencoded_like(&query);
+        Ok(format!("{}/rest/{}?{}", self.base_url, path, qs))
+    }
+
+    // --- Endpoints couverts (critères d'acceptation de l'issue A1) ---
+
+    /// `ping` : santé + version du serveur.
+    pub async fn ping(&self) -> Result<Ping> {
+        self.call("ping.view", &[]).await
+    }
+
+    /// `getArtists` : liste des artistes (index alphabétique).
+    pub async fn get_artists(&self) -> Result<Artists> {
+        #[derive(Deserialize)]
+        struct Payload {
+            artists: Artists,
+        }
+        Ok(self.call::<Payload>("getArtists.view", &[]).await?.artists)
+    }
+
+    /// `getAlbumList2` : liste d'albums selon un critère.
+    pub async fn get_album_list2(
+        &self,
+        list_type: AlbumListType,
+        size: u32,
+        offset: u32,
+    ) -> Result<AlbumList2> {
+        #[derive(Deserialize)]
+        struct Payload {
+            #[serde(rename = "albumList2")]
+            list: AlbumList2,
+        }
+        Ok(self
+            .call::<Payload>(
+                "getAlbumList2.view",
+                &[
+                    ("type", list_type.as_str().to_string()),
+                    ("size", size.to_string()),
+                    ("offset", offset.to_string()),
+                ],
+            )
+            .await?
+            .list)
+    }
+
+    /// `search3` : recherche artistes/albums/morceaux.
+    pub async fn search3(
+        &self,
+        query: &str,
+        artist_count: u32,
+        album_count: u32,
+        song_count: u32,
+    ) -> Result<SearchResult3> {
+        #[derive(Deserialize)]
+        struct Payload {
+            #[serde(rename = "searchResult3")]
+            result: SearchResult3,
+        }
+        Ok(self
+            .call::<Payload>(
+                "search3.view",
+                &[
+                    ("query", query.to_string()),
+                    ("artistCount", artist_count.to_string()),
+                    ("albumCount", album_count.to_string()),
+                    ("songCount", song_count.to_string()),
+                ],
+            )
+            .await?
+            .result)
+    }
+
+    /// `stream` : flux audio d'un morceau (réponse binaire streamée).
+    /// Forme canonique spec : `/rest/stream?id=...` (et non path param).
+    pub async fn stream(&self, id: &str, range: Option<&str>) -> Result<reqwest::Response> {
+        self.binary("stream", &[("id", id.to_string())], range).await
+    }
+
+    /// `getCoverArt` : image de couverture (binaire). Forme canonique : `/rest/getCoverArt?id=...`.
+    pub async fn get_cover_art(&self, id: &str, size: Option<u32>) -> Result<Vec<u8>> {
+        let mut extra: Vec<(&str, String)> = vec![("id", id.to_string())];
+        if let Some(s) = size {
+            extra.push(("size", s.to_string()));
+        }
+        let resp = self.binary("getCoverArt", &extra, None).await?;
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// `getOpenSubsonicExtensions` : capacités annoncées par le serveur.
+    pub async fn get_open_subsonic_extensions(&self) -> Result<Vec<OpenSubsonicExtension>> {
+        #[derive(Deserialize)]
+        struct Extensions {
+            #[serde(rename = "openSubsonicExtensions")]
+            extensions: Vec<OpenSubsonicExtension>,
+        }
+        Ok(self
+            .call::<Extensions>("getOpenSubsonicExtensions.view", &[])
+            .await?
+            .extensions)
+    }
+
+    /// URL de `stream` signée (auth token en query) — pour redirection 302.
+    pub fn stream_url(&self, id: &str) -> Result<String> {
+        self.signed_url("stream", &[("id", id.to_string())])
+    }
+
+    /// URL de `getCoverArt` signée (auth token en query).
+    pub fn cover_art_url(&self, id: &str, size: Option<u32>) -> Result<String> {
+        let mut extra: Vec<(&str, String)> = vec![("id", id.to_string())];
+        if let Some(s) = size {
+            extra.push(("size", s.to_string()));
+        }
+        self.signed_url("getCoverArt", &extra)
+    }
+}
+
+fn serde_urlencoded_like(query: &[(String, String)]) -> String {
+    query
+        .iter()
+        .map(|(k, v)| format!("{}={}", k, url_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}

@@ -24,6 +24,10 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
+# Auth token Subsonic : t = md5(password + salt)
+md-5 = "0.10"
+# Génération du salt aléatoire de l'auth token
+rand_core = { version = "0.6", features = ["getrandom"] }
 # TTL des jetons signés
 time = { version = "0.3", features = ["serde"] }
 # CLI + logs + erreurs
