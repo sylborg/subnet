@@ -1,0 +1,42 @@
+# Analyse SonarCloud (plan Free — le repo est public, Rust supporté nativement).
+# Config scanner : [package.metadata.sonar] dans Cargo.toml
+# (project-key = sylborg_subnet, organization = sylborg).
+# Prérequis côté compte GitHub : projet importé sur sonarcloud.io + secret
+# de dépôt `SONAR_TOKEN` (voir README, section « Qualité du code »).
+
+name: SonarCloud
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+jobs:
+  sonarcloud:
+    name: Analyse SonarCloud (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # blame complet, nécessaire à l'analyse des PR
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Installer les scanners
+        run: |
+          cargo install --locked cargo-llvm-cov
+          cargo install --locked sonar-scanner-cargo
+
+      - name: Couverture LCOV (alimentera sonar.rust.lcov.reportPaths)
+        run: cargo llvm-cov --lcov --output-path lcov.info
+
+      - name: Analyse SonarCloud
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: cargo sonar-scanner -Dsonar.rust.lcov.reportPaths=lcov.info

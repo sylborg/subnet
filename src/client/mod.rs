@@ -46,8 +46,6 @@ pub enum ClientError {
     Http(#[from] reqwest::Error),
     #[error("décodage de la réponse : {0}")]
     Decode(#[from] serde_json::Error),
-    #[error("pas d'auth token disponible pour signer une URL (utiliser Auth::Token)")]
-    UrlNotSignable,
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -109,9 +107,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for SubsonicResponse<T> {
             Some(v) => Some(SubsonicError::deserialize(v).map_err(de::Error::custom)?),
             None => None,
         };
-        // Payload restant (vide pour `ping`) : on désérialise toujours, même un objet vide.
-        let data =
-            Some(T::deserialize(serde_json::Value::Object(body)).map_err(de::Error::custom)?);
+        // Payload restant : désérialisé seulement si `status == "ok"`. Sur un
+        // `failed` (ex. endpoint inconnu d'un Subsonic pur), le payload est
+        // absent — ne pas tenter de le décoder, l'erreur Subsonic suffit.
+        let data = if status == Status::Ok {
+            Some(T::deserialize(serde_json::Value::Object(body)).map_err(de::Error::custom)?)
+        } else {
+            None
+        };
         Ok(SubsonicResponse {
             status,
             version,
@@ -134,6 +137,20 @@ pub struct OpenSubsonicClient {
 impl OpenSubsonicClient {
     pub fn new(base_url: impl Into<String>, auth: Auth) -> Self {
         Self::with_client(base_url, auth, reqwest::Client::new())
+    }
+
+    /// Client avec un timeout de requête explicite (évite d'attendre
+    /// indéfiniment un membre qui ne répond plus).
+    pub fn with_timeout(
+        base_url: impl Into<String>,
+        auth: Auth,
+        timeout: std::time::Duration,
+    ) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self::with_client(base_url, auth, http)
     }
 
     pub fn with_client(base_url: impl Into<String>, auth: Auth, http: reqwest::Client) -> Self {
@@ -191,7 +208,30 @@ impl OpenSubsonicClient {
         }
     }
 
+    /// Appel JSON brut : retourne le payload `data` de l'enveloppe (Value).
+    /// Utilisé par la facade pour proxier un endpoint vers un membre en
+    /// réécrivant seulement les identifiants (aucune autre altération).
+    pub async fn call_raw(
+        &self,
+        path: &str,
+        extra: &[(String, String)],
+    ) -> Result<serde_json::Value> {
+        let extra_ref: Vec<(&str, String)> =
+            extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.call::<serde_json::Value>(path, &extra_ref).await
+    }
+
     /// Appel binaire (stream, cover art) : pas d'enveloppe JSON.
+    /// Rendu public pour le proxy de la facade (`getCoverArt`).
+    pub async fn fetch_binary(
+        &self,
+        path: &str,
+        extra: &[(&str, String)],
+        range: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        self.binary(path, extra, range).await
+    }
+
     async fn binary(
         &self,
         path: &str,
@@ -242,12 +282,11 @@ impl OpenSubsonicClient {
         Ok(resp)
     }
 
-    /// Construit une URL signée (query params d'auth embarqués).
-    /// Uniquement possible avec [`Auth::Token`] (l'apiKey exige un header).
+    /// Construit une URL signée (query params d'auth embarqués) : pour une
+    /// redirection 302 vers le membre, l'auth passe nécessairement en query
+    /// — token legacy `u`/`s`/`t` (Subsonic pur) ou `apiKey` (paramètre query
+    /// accepté par les membres OpenSubsonic, ex. Navidrome).
     fn signed_url(&self, path: &str, extra: &[(&str, String)]) -> Result<String> {
-        if !matches!(self.auth, Auth::Token { .. }) {
-            return Err(ClientError::UrlNotSignable);
-        }
         let mut query = self.base_query();
         query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
         let qs = serde_urlencoded_like(&query);
@@ -268,6 +307,30 @@ impl OpenSubsonicClient {
             artists: Artists,
         }
         Ok(self.call::<Payload>("getArtists.view", &[]).await?.artists)
+    }
+
+    /// `getArtist` : détail d'un artiste + ses albums (noyau, utilisé par le scan).
+    pub async fn get_artist(&self, id: &str) -> Result<ArtistDetail> {
+        #[derive(Deserialize)]
+        struct Payload {
+            artist: ArtistDetail,
+        }
+        Ok(self
+            .call::<Payload>("getArtist.view", &[("id", id.to_string())])
+            .await?
+            .artist)
+    }
+
+    /// `getAlbum` : détail d'un album + ses morceaux (noyau, utilisé par le scan).
+    pub async fn get_album(&self, id: &str) -> Result<AlbumDetail> {
+        #[derive(Deserialize)]
+        struct Payload {
+            album: AlbumDetail,
+        }
+        Ok(self
+            .call::<Payload>("getAlbum.view", &[("id", id.to_string())])
+            .await?
+            .album)
     }
 
     /// `getAlbumList2` : liste d'albums selon un critère.

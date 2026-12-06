@@ -1,0 +1,30 @@
+# cargo-deny — politique qualité/sécurité des dépendances.
+# Lancé en CI (job `deny`) et en local : `cargo deny check`.
+
+[advisories]
+# Crate yanked (retiré du registre) dans le lockfile : bloquant, à régénérer.
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.8
+# Allow-list stricte : le binaire est linké statiquement puis distribué
+# (GPL-3.0-only), donc tout copyleft fort (GPL/AGPL/LGPL/SSPL) est exclu de
+# facto. « OpenSSL » est requis par aws-lc-rs (backend TLS de rustls).
+allow = [
+  "MIT", "Apache-2.0",
+  "BSD-2-Clause", "BSD-3-Clause", "0BSD", "MIT-0",
+  "ISC", "Zlib", "Unicode-3.0", "MPL-2.0",
+  "CC0-1.0", "Unlicense", "OpenSSL", "CDLA-Permissive-2.0",
+]
+
+[bans]
+# Versions dupliquées dans l'arbre de dépendances : avertissement (non bloquant en v1).
+multiple-versions = "warn"
+# Wildcards de version dans Cargo.toml : interdit.
+wildcards = "deny"
+
+[sources]
+# Seul crates.io est autorisé ; registre ou git exotique = bloquant.
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -12,3 +12,6 @@ env/hub.config.toml
 env/members.env
 __pycache__/
 *.pyc
+
+# Configs locales réelles (contiennent URL du NAS + secrets) : jamais commitées
+*.local.toml

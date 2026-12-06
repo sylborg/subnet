@@ -18,7 +18,10 @@ pub struct HubUser(pub String);
 pub struct ServiceAccount {
     pub member: MemberId,
     pub user: String,
-    pub api_key: String,
+    /// apiKey OpenSubsonic si le membre la déclare, sinon mot de passe
+    /// (auth token legacy `u`/`s`/`t` — seule auth d'un Subsonic pur).
+    pub api_key: Option<String>,
+    pub password: Option<String>,
 }
 
 pub struct IdentityManager {
@@ -36,6 +39,7 @@ impl IdentityManager {
                 member: MemberId(member.id.clone()),
                 user: member.service_user.clone(),
                 api_key: member.api_key.clone(),
+                password: member.password.clone(),
             };
             default.insert(account.member.clone(), account);
         }

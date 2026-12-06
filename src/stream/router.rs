@@ -48,6 +48,11 @@ impl StreamRouter {
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
         match member.transport {
             Transport::Direct => {
+                // 302 signée : l'URL embarque l'auth du **compte de service**
+                // du membre en query (token legacy u/s/t pour un Subsonic pur,
+                // apiKey pour un membre OpenSubsonic) — jamais les credentials
+                // de l'utilisateur final — plus le jeton HMAC du Hub (TTL
+                // court, scope contenu+utilisateur), ignoré par une feuille.
                 let token = StreamToken {
                     member: id.member.clone(),
                     content_id: id.local.clone(),
@@ -56,10 +61,9 @@ impl StreamRouter {
                         + time::Duration::seconds(self.ttl.as_secs() as i64),
                 };
                 let signed = token.sign(&self.secret);
-                let url = format!(
-                    "{}/rest/stream/{}?subnetToken={}",
-                    member.url, id.local, signed
-                );
+                let client = member.client();
+                let mut url = client.stream_url(&id.local.0)?;
+                url.push_str(&format!("&subnetToken={signed}"));
                 Ok(StreamDecision::RedirectSigned { url })
             }
             Transport::Relay => Ok(StreamDecision::Relay),

@@ -1,0 +1,60 @@
+# Manifeste de cluster minimal — issue #29 (A5) : un seul membre feuille,
+# le serveur Subsonic existant du NAS (noyau Subsonic 1.13+, aucune extension
+# OpenSubsonic). Copier en config.toml (gitignoré) et renseigner.
+#
+# Le manifeste signé (ed25519) est généré par le Hub à partir de cette config
+# au démarrage ; aucun membre n'est chargé « à titre indicatif ».
+
+# Adresse d'écoute de la facade OpenSubsonic (port Subsonic usuel).
+listen_addr = "0.0.0.0:4533"
+
+# Base SQLite de l'index global (créée si absente).
+database_url = "sqlite://subnet.db?mode=rwc"
+
+# Clé privée ed25519 (32 octets hex) pour signer le manifeste de cluster.
+# Génération : openssl rand -hex 32
+manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+
+# Secret HMAC des jetons de redirection 302 signées (flux audio).
+# Génération : openssl rand -hex 32
+stream_token_secret = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+
+# TTL des jetons de redirection signés (secondes) — court, jamais perpétuel.
+stream_token_ttl_secs = 300
+
+# Intervalle des scans périodiques du membre (secondes).
+scan_interval_secs = 3600
+
+# Timeout d'une requête vers le membre (secondes). 120 s par défaut : un NAS
+# derrière un reverse proxy (qui coupe souvent à 60 s → 504) ou en plein rescan
+# de sa bibliothèque peut être long à répondre. Le scan réessaie les 504/5xx.
+# Astuce : pointer le Hub directement sur l'IP LAN du NAS (http://192.168.x.x:4040),
+# pas sur l'URL publique derrière le proxy.
+# member_request_timeout_secs = 120
+
+# v1 : imbrication de clusters interdite (profondeur 1).
+allow_nested = false
+
+# Membre unique : le Subsonic du NAS. Compte de service dédié, à périmètre
+# réduit (créé côté Subsonic, ex. via l'admin : user "subnet") — jamais les
+# credentials des utilisateurs finaux.
+[[members]]
+id = "nas"
+# URL réelle du NAS en local — JAMAIS commitée (config.toml est gitignoré).
+url = "http://nas.example.local:4040"
+# "direct" : 302 signée vers le NAS (client joignable) ;
+# "relay"   : flux relayé via le Hub (NAS non joignable depuis l'extérieur, NAT).
+transport = "direct"
+service_user = "subnet"
+# Subsonic pur : PAS d'apiKey (extension OpenSubsonic inconnue de lui) →
+# auth token legacy (u/s/t) calculée depuis le mot de passe du compte de service.
+# Ne pas mettre d'api_key ici.
+password = "change-me"
+
+# Variante membre OpenSubsonic (Navidrome, Gonic récent…) : apiKey prioritaire.
+# [[members]]
+# id = "navidrome-maison"
+# url = "https://nd.example.tld"
+# transport = "direct"
+# service_user = "subnet"
+# api_key = "..."

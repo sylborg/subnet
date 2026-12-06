@@ -82,4 +82,10 @@ impl AppState {
             }
         });
     }
+
+    /// Scan immédiat de tous les membres sains (synchrone, utile en test
+    /// et pour un futur endpoint d'admin).
+    pub async fn scan_now(&self) -> Result<()> {
+        self.scanner.scan_all(&self.registry).await
+    }
 }
