@@ -4,7 +4,7 @@
 #   ./env/down.sh -v     → arrête ET supprime les volumes (reset complet)
 set -euo pipefail
 cd "$(dirname "$0")"
-if [ "${1:-}" = "-v" ]; then
+if [[ "${1:-}" = "-v" ]]; then
     docker compose down -v
 else
     docker compose down

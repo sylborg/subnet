@@ -29,7 +29,9 @@ SALT="envsalt01"                   # salt fixe : auth token reproductible
 
 # --- helpers ---------------------------------------------------------------
 
-md5hex() { printf '%s' "$1" | md5sum | awk '{print $1}'; }
+# MD5 requis par le protocole Subsonic legacy (t = md5hex(password+salt)) :
+# outillage de test local, jamais un stockage de mot de passe.
+md5hex() { printf '%s' "$1" | md5sum | awk '{print $1}'; } # NOSONAR (S4790: MD5 imposé par la spec Subsonic)
 
 json_get() { # <json> <clé> — extrait subsonic-response.<clé>
     local json=$1 key=$2
@@ -77,7 +79,7 @@ auth_ok() { # <url> <user> <pass>
     local out status
     out=$(api "$1" "$2" "$3" ping 2>/dev/null) || return 1
     status=$(json_get "$out" status)
-    [ "$status" = "ok" ]
+    [[ "$status" = "ok" ]]
 }
 
 # Crée l'admin Navidrome au premier boot (endpoint interne, voir header).
@@ -111,7 +113,7 @@ create_service_user() { # <url> <admin_user> <admin_pass>
         "jukeboxRole=false" \
         "shareRole=false" 2>/dev/null) || out='{"subsonic-response":{"status":"failed","error":{"code":0,"message":"createUser a échoué"}}}'
     status=$(json_get "$out" status)
-    if [ "$status" = "ok" ]; then
+    if [[ "$status" = "ok" ]]; then
         echo "  compte de service '$SERVICE_USER' créé"
     elif auth_ok "$url" "$SERVICE_USER" "$SERVICE_PASS"; then
         echo "  compte de service '$SERVICE_USER' déjà présent"

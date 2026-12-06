@@ -70,7 +70,14 @@ impl Auth {
 }
 
 /// `md5hex(data)` — schéma d'auth token de l'API Subsonic.
+///
+/// MD5 est **imposé par le protocole Subsonic legacy** (`t = md5hex(password+salt)`)
+/// : ce n'est pas un hash de stockage de mot de passe, et le client n'a aucun
+/// choix d'algorithme face à un serveur Subsonic pur. Ne pas "corriger" en SHA :
+/// le serveur refuserait le token (code 40).
 pub fn md5_hex(data: impl AsRef<[u8]>) -> String {
+    // NOSONAR (rust:S4790): MD5 requis par la spec Subsonic (auth token legacy),
+    // pas un hash de sécurité local — faux positif.
     let mut hasher = Md5::new();
     hasher.update(data.as_ref());
     hex::encode(hasher.finalize())
