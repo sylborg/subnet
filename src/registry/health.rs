@@ -40,7 +40,7 @@ impl HealthMonitor {
                         // Endpoint inconnu du serveur (Subsonic pur) : dégradation
                         // au noyau 1.13+, tracée en info — pas un warning bloquant.
                         tracing::info!(
-                            member = %member.id, %message,
+                            member = %member.id, err = %message,
                             "pas d'extensions OpenSubsonic annoncées : membre en mode noyau Subsonic 1.13+"
                         );
                         Vec::new()
@@ -55,7 +55,7 @@ impl HealthMonitor {
                         Vec::new()
                     }
                     Err(ClientError::Subsonic { code, message }) => {
-                        tracing::warn!(member = %member.id, code, %message, "extensions illisibles");
+                        tracing::warn!(member = %member.id, code, err = %message, "extensions illisibles");
                         Vec::new()
                     }
                     Err(e) => {

@@ -70,6 +70,20 @@ fn test_config(member_url: &str, transport: Transport) -> Config {
     }
 }
 
+/// Stub + Hub construits, santé rafraîchie (évite de dupliquer le setup dans
+/// chaque test).
+async fn hub_with_stub(
+    transport: Transport,
+) -> (String, std::sync::Arc<subsonic_stub::StubState>, AppState) {
+    let (stub_url, stub) =
+        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
+    let state = AppState::build(test_config(&stub_url, transport))
+        .await
+        .expect("build du Hub");
+    state.registry.refresh_health().await;
+    (stub_url, stub, state)
+}
+
 async fn spawn_hub(state: AppState) -> String {
     let app = subnet::facade::router(state);
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -125,11 +139,7 @@ fn assert_core_only(called: &[String]) {
 /// vides (mode noyau), et **aucun appel hors noyau** n'est tenté ensuite.
 #[tokio::test]
 async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .expect("build du Hub");
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
 
     // Manifeste signé chargé, un seul membre.
     let manifest = state.registry.signed_manifest();
@@ -180,12 +190,7 @@ async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
 /// (pas de crash) ; le scan ne touche pas le membre dégradé.
 #[tokio::test]
 async fn ping_ko_degrades_member_gracefully() {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
     let before = state.store.count().await.unwrap();
     assert_eq!(before, 5);
@@ -230,12 +235,7 @@ async fn ping_ko_degrades_member_gracefully() {
 /// `getAlbum` / `getCoverArt` acheminés vers le membre.
 #[tokio::test]
 async fn facade_serves_subsonic_member_with_composed_ids() {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
@@ -348,12 +348,8 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
 /// redirection et obtient le flux ; le jeton HMAC est vérifiable et scopé.
 #[tokio::test]
 async fn stream_302_signed_then_followed_by_client() {
-    let (stub_url, _stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let config = test_config(&stub_url, Transport::Direct);
-    let secret = config.stream_secret_bytes().unwrap();
-    let state = AppState::build(config).await.unwrap();
-    state.registry.refresh_health().await;
+    let (stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let secret = vec![0x11u8; 32]; // stream_token_secret du test_config
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
 
@@ -410,12 +406,7 @@ async fn stream_302_signed_then_followed_by_client() {
 /// relaye le flux lui-même, de bout en bout.
 #[tokio::test]
 async fn stream_relay_fallback_end_to_end() {
-    let (stub_url, _stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Relay))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
 
@@ -435,12 +426,7 @@ async fn stream_relay_fallback_end_to_end() {
 /// Le scan alimente l'index avec les bonnes entrées (détail par entrée).
 #[tokio::test]
 async fn scan_indexes_songs_with_heuristic_fallback_traced() {
-    let (stub_url, _stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
     let entries = state.store.search("", 100).await.unwrap();
     assert_eq!(entries.len(), 5);
@@ -472,12 +458,7 @@ async fn scan_indexes_songs_with_heuristic_fallback_traced() {
 /// un morceau disparu du membre disparaît de l'index).
 #[tokio::test]
 async fn rescan_replaces_member_entries() {
-    let (stub_url, _stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
     assert_eq!(state.store.count().await.unwrap(), 5);
     // Rescan : delete_member + réinsertion → toujours 5, pas de doublon.
@@ -575,12 +556,7 @@ async fn index_rejects_out_of_schema_segment() {
 /// proxy qui coupe à 60 s, NAS en plein rescan) est réessayé, le scan réussit.
 #[tokio::test]
 async fn scan_retries_on_transient_504() {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
     // Les 2 premiers appels du scan (getAlbumList2 page 0) prennent un 504.
     stub.fail_first_n.store(2, Ordering::SeqCst);
     state
@@ -595,12 +571,7 @@ async fn scan_retries_on_transient_504() {
 /// passer, le scan aboutit.
 #[tokio::test]
 async fn scan_tolerates_latency() {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
     stub.latency_ms.store(50, Ordering::SeqCst);
     state.scan_now().await.unwrap();
     assert_eq!(state.store.count().await.unwrap(), 5);
@@ -609,12 +580,7 @@ async fn scan_tolerates_latency() {
 /// La facade refuse proprement un id non composé (pas d'id « nu » accepté).
 #[tokio::test]
 async fn facade_rejects_bare_local_id() {
-    let (stub_url, _stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
     let resp = http
@@ -632,12 +598,7 @@ async fn facade_rejects_bare_local_id() {
 /// `getAlbumList` legacy (v1) aussi acheminé.
 #[tokio::test]
 async fn facade_serves_get_album_list_legacy() {
-    let (stub_url, _stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, Transport::Direct))
-        .await
-        .unwrap();
-    state.registry.refresh_health().await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
     let body = get_json(

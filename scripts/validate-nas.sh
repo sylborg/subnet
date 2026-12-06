@@ -20,7 +20,7 @@ pass=0
 fail=0
 
 check() { # check <libellé> <0=ok>
-  if [ "$2" -eq 0 ]; then
+  if [[ "$2" -eq 0 ]]; then
     echo "PASS  $1"
     pass=$((pass + 1))
   else
@@ -50,7 +50,7 @@ try:
     print(d[0]['id'] if d else '')
 except Exception:
     print('')" 2>/dev/null || true)
-if [ -z "$SONG" ]; then
+if [[ -z "$SONG" ]]; then
   # repli : query vide = tout le catalogue (accepté par la spec)
   SR=$(curl -sf "$HUB/rest/search3.view?$Q&query=&songCount=10" || true)
   SONG=$(echo "$SR" | python3 -c "
@@ -63,7 +63,7 @@ except Exception:
 fi
 if echo "$SR" | grep -q '"id":"nas\.'; then rc=0; else rc=1; fi
 check "search3 → IDs composés nas.<idLocal>" $rc
-if [ -n "$SONG" ] && [[ "$SONG" == nas.* ]]; then rc=0; else rc=1; fi
+if [[ -n "$SONG" ]] && [[ "$SONG" == nas.* ]]; then rc=0; else rc=1; fi
 check "search3 → morceau trouvé : $SONG" $rc
 
 # 4. getAlbumList2 : albums du NAS, IDs composés.
@@ -74,10 +74,10 @@ try:
     print(len(json.load(sys.stdin)['subsonic-response']['albumList2']['album']))
 except Exception:
     print(0)" 2>/dev/null || echo 0)
-if [ "$NALBUMS" -gt 0 ] && echo "$AL" | grep -q '"id":"nas\.'; then rc=0; else rc=1; fi
+if [[ "$NALBUMS" -gt 0 ]] && echo "$AL" | grep -q '"id":"nas\.'; then rc=0; else rc=1; fi
 check "getAlbumList2 → $NALBUMS album(s), IDs composés" $rc
 
-if [ -n "$SONG" ] && [[ "$SONG" == nas.* ]]; then
+if [[ -n "$SONG" ]] && [[ "$SONG" == nas.* ]]; then
   # 5. stream complet : 200 audio (transport=relay, flux Hub→NAS) ou 307 puis
   #    200 en suivant la 302 signée (transport=direct). On suit la redirect (-L).
   OUT=$(mktemp)
@@ -86,12 +86,12 @@ if [ -n "$SONG" ] && [[ "$SONG" == nas.* ]]; then
   CT=$(curl -sL -o /dev/null -w "%{content_type}" "$HUB/rest/stream?id=$SONG&$Q" || echo "")
   SIZE=$(stat -c%s "$OUT" 2>/dev/null || echo 0)
   rm -f "$OUT"
-  if [ "$CODE" = "200" ] && [[ "$CT" == audio/* ]] && [ "$SIZE" -gt 0 ]; then rc=0; else rc=1; fi
+  if [[ "$CODE" = "200" ]] && [[ "$CT" == audio/* ]] && [[ "$SIZE" -gt 0 ]]; then rc=0; else rc=1; fi
   check "stream $SONG → $FIRST puis $CODE $CT ${SIZE} octets" $rc
 
   # 6. stream avec Range → 206 Partial Content (redirects suivies).
   RCODE=$(curl -sL -o /dev/null -w "%{http_code}" -H "Range: bytes=0-1023" "$HUB/rest/stream?id=$SONG&$Q" || echo 000)
-  if [ "$RCODE" = "206" ]; then rc=0; else rc=1; fi
+  if [[ "$RCODE" = "206" ]]; then rc=0; else rc=1; fi
   check "stream Range bytes=0-1023 → 206" $rc
 
   # 7. getCoverArt (id composé) → 200 image.
@@ -102,10 +102,10 @@ try:
     print(s.get('coverArt') or '')
 except Exception:
     print('')" 2>/dev/null || true)
-  if [ -n "$COVER" ] && [[ "$COVER" == nas.* ]]; then
+  if [[ -n "$COVER" ]] && [[ "$COVER" == nas.* ]]; then
     CCODE=$(curl -s -o /dev/null -w "%{http_code}" "$HUB/rest/getCoverArt?id=$COVER&$Q" || echo 000)
     CCT=$(curl -s -o /dev/null -w "%{content_type}" "$HUB/rest/getCoverArt?id=$COVER&$Q" || echo "")
-    if [ "$CCODE" = "200" ] && [[ "$CCT" == image/* ]]; then rc=0; else rc=1; fi
+    if [[ "$CCODE" = "200" ]] && [[ "$CCT" == image/* ]]; then rc=0; else rc=1; fi
     check "getCoverArt $COVER → 200 $CCT" $rc
   else
     check "getCoverArt (pas de coverArt sur ce morceau)" 1
@@ -114,4 +114,4 @@ fi
 
 echo
 echo "Résultat : $pass PASS, $fail FAIL — Hub: $HUB"
-[ "$fail" -eq 0 ]
+[[ "$fail" -eq 0 ]]
