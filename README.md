@@ -114,6 +114,45 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 
 <!-- source: src/main.rs (sous-commande `scan`), src/index/scan.rs -->
 
+## Qualité du code (CI + SonarCloud)
+
+Le dépôt est **public** : les mesures de qualité tournent gratuitement sur
+**GitHub Actions** et **SonarCloud** (plan Free, analyse Rust incluse).
+
+[![Quality Gate](https://sonarcloud.io/api/project_badges/quality_gate.svg?project=sylborg_subnet)](https://sonarcloud.io/summary/overall?id=sylborg_subnet)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure.svg?project=sylborg_subnet&metric=coverage)](https://sonarcloud.io/summary/overall?id=sylborg_subnet)
+
+| Outil | Mesure | Où |
+|---|---|---|
+| `cargo fmt --check` | formatage | CI `fmt` |
+| `cargo clippy --all-targets -- -D warnings` | lint | CI `clippy` |
+| `cargo test --all-targets` | tests (stub Subsonic local, **aucun accès réseau externe**) | CI `test` |
+| `cargo audit` | vulnérabilités (base RustSec) | CI `audit` |
+| `cargo deny check` | licences (allow-list, copyleft fort exclu), crates yanked, sources, wildcards | CI `deny`, config `deny.toml` |
+| `cargo llvm-cov` | couverture LCOV | CI `coverage` + remontée SonarCloud |
+| **SonarCloud** (`cargo sonar-scanner`) | bugs, code smells, vulnérabilités, dette technique, couverture, quality gate | workflow `.github/workflows/sonar.yml` |
+
+En local, la même batterie qu'en CI (cf. `AGENTS.md`) :
+
+```bash
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo audit
+cargo deny check        # si cargo-deny est installé
+cargo llvm-cov --lcov --output-path lcov.info   # couverture locale
+```
+
+### Activer SonarCloud (une fois, côté compte GitHub)
+
+1. Sur [sonarcloud.io](https://sonarcloud.io), lier l'organisation GitHub
+   `sylborg` puis importer le dépôt `sylborg/subnet` — la clé projet
+   `sylborg_subnet` est déclarée dans `Cargo.toml` (`[package.metadata.sonar]`) ;
+2. Créer un token d'analyse (SonarCloud → *My Account → Security*) et
+   l'ajouter comme **secret de dépôt** `SONAR_TOKEN`
+   (*Settings → Secrets and variables → Actions*) ;
+3. Le workflow `.github/workflows/sonar.yml` tourne à chaque push sur
+   `main` et à chaque PR : il génère le LCOV (`cargo llvm-cov`) puis lance
+   `cargo sonar-scanner -Dsonar.rust.lcov.reportPaths=lcov.info`.
+   Le token n'est jamais logué ni commité.
+
 ## État
 
 Projet en phase de démarrage (v1, profondeur 1 : un agrégateur, des feuilles). Découpage agile par features et jalons dans les [issues](../../issues).
