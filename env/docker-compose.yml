@@ -1,0 +1,87 @@
+# Environnement de test multi-instances pour Subnet (issue #2 / A2).
+#
+# 2x Navidrome + 1x Gonic, hétérogènes, avec bibliothèques de test générées
+# par ./up.sh (doublons inter-membres, MBID absents, métadonnées incohérentes).
+#
+# Lancement : ./up.sh   (ou docker compose up -d depuis ce dossier)
+# Arrêt     : ./down.sh
+
+name: subnet-env
+
+services:
+  navidrome-1:
+    # Image épinglée pour la reproductibilité ; bump volontaire uniquement.
+    image: deluan/navidrome:0.64.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4533:4533"
+    environment:
+      ND_SCANSCHEDULE: "@every 1m"   # rescan fréquent pour les tests
+      ND_LOGLEVEL: "INFO"
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+    volumes:
+      # `shared/` est monté dans navidrome-1 ET navidrome-2 → doublons volontaires.
+      - ./library/shared:/music/shared:ro
+      - ./library/nd1:/music/nd1:ro
+      - nd1-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:4533/rest/ping.view?f=json"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  navidrome-2:
+    image: deluan/navidrome:0.64.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4534:4534"
+    environment:
+      ND_SCANSCHEDULE: "@every 1m"
+      ND_LOGLEVEL: "INFO"
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+    volumes:
+      - ./library/shared:/music/shared:ro
+      - ./library/nd2:/music/nd2:ro
+      - nd2-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:4534/rest/ping.view?f=json"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  gonic:
+    # Gonic écoute sur :80 dans le conteneur (paths par défaut /music, /data, /cache...).
+    image: sentriz/gonic:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4540:80"
+    volumes:
+      - ./library/gonic:/music:ro
+      - gonic-data:/data
+      - gonic-cache:/cache
+      - gonic-playlists:/playlists
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:80/rest/ping.view?f=json"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  # Génération de la bibliothèque de test (profil "tools" : ne démarre pas avec `up -d`).
+  library-gen:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: tools.Dockerfile
+    volumes:
+      - ./:/work
+    working_dir: /work
+    entrypoint: ["python3", "gen_library.py", "--out", "library"]
+
+volumes:
+  nd1-data:
+  nd2-data:
+  gonic-data:
+  gonic-cache:
+  gonic-playlists:
