@@ -451,32 +451,60 @@ async fn search3(
 async fn stream(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     if let Some(e) = gate(&state, "stream", &params).await {
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
-    stream_impl(id)
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    stream_impl(id, range.as_deref())
 }
 
 async fn stream_by_id(
     State(state): State<Arc<StubState>>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     if let Some(e) = gate(&state, "stream", &params).await {
         return e;
     }
-    stream_impl(id)
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    stream_impl(id, range.as_deref())
 }
 
-fn stream_impl(id: String) -> Response {
+fn stream_impl(id: String, range: Option<&str>) -> Response {
     if id.is_empty() || !all_songs().iter().any(|s| s["id"] == id) {
         return failed(70, "morceau introuvable");
     }
+    let body = format!("SUBSONIC-STUB-AUDIO-{id}").into_bytes();
+    let total = body.len();
+    // Range: bytes=a-b → 206 Partial Content (comme un vrai serveur Subsonic).
+    if let Some(r) = range.and_then(|r| r.strip_prefix("bytes=")) {
+        if let Some((a, b)) = r.split_once('-') {
+            if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                let b = b.min(total.saturating_sub(1));
+                let chunk = &body[a.min(total)..=b];
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header("content-type", "audio/mpeg")
+                    .header("content-range", format!("bytes {a}-{b}/{total}"))
+                    .header("content-length", chunk.len())
+                    .body(axum::body::Body::from(chunk.to_vec()))
+                    .expect("réponse 206");
+            }
+        }
+    }
     Response::builder()
         .header("content-type", "audio/mpeg")
-        .body(axum::body::Body::from(format!("SUBSONIC-STUB-AUDIO-{id}")))
+        .body(axum::body::Body::from(body))
         .expect("réponse stub construite")
 }
 

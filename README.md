@@ -106,6 +106,10 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 ./target/release/subnet --config config.toml    # facade sur listen_addr
 # → connecter le client au Hub, chercher un morceau, le lire
 #   (stream relayé via le Hub si transport = "relay", 302 signée sinon).
+
+# 6. Validation automatisée de la facade (ping, search3, getAlbumList2,
+#    stream 200/206, getCoverArt) — aucun secret requis :
+./scripts/validate-nas.sh http://<ip-du-hub>:4533
 ```
 
 <!-- source: src/main.rs (sous-commande `scan`), src/index/scan.rs -->
