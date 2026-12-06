@@ -33,7 +33,8 @@ allow_nested = false
 # credentials des utilisateurs finaux.
 [[members]]
 id = "nas"
-url = "http://192.168.1.10:4040"
+# URL réelle du NAS en local — JAMAIS commitée (config.toml est gitignoré).
+url = "http://nas.example.local:4040"
 # "direct" : 302 signée vers le NAS (client joignable) ;
 # "relay"   : flux relayé via le Hub (NAS non joignable depuis l'extérieur, NAT).
 transport = "direct"

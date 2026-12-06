@@ -30,7 +30,7 @@ allow_nested = false
 # Voir config.subsonic.example.toml pour un manifeste minimal mono-membre NAS.
 [[members]]
 id = "navidrome-maison"
-url = "https://nd.szklarek.fr"
+url = "https://nd.example.tld"
 transport = "direct"        # "direct" (302 signée) ou "relay" (flux via le Hub, ex. NAT)
 service_user = "subnet"
 # Auth machine-à-machine OpenSubsonic (apiKeyAuthentication).

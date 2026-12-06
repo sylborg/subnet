@@ -46,6 +46,11 @@ cluster. Le Hub se comporte alors comme un Subsonic ordinaire pour les clients.
    du NAS et le `password` du compte de service (Subsonic pur : pas d'`api_key`,
    auth token legacy `u`/`s`/`t`). `transport = "direct"` → 302 signée vers le
    NAS ; `"relay"` → flux relayé via le Hub (NAS derrière NAT).
+   <!-- source: config.subsonic.example.toml -->
+   **Ne jamais committer cette config réelle** : elle contient l'URL du NAS
+   et le secret du compte de service. `config.toml` et `*.local.toml` sont
+   gitignorés ; seuls les fichiers `*.example.toml` (placeholders) sont publiés.
+   <!-- source: .gitignore -->
 3. `cargo run -- --config config.toml` : la facade OpenSubsonic écoute sur
    `listen_addr` (ex. `0.0.0.0:4533`).
 4. Connecter un client Subsonic existant (Feishin, DSub…) **sans modification**
