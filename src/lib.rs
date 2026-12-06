@@ -1,7 +1,7 @@
 //! Subnet — surcouche de fédération pour serveurs Subsonic/OpenSubsonic.
 //!
 //! Le Hub agrège un cluster de serveurs membres (feuilles) et expose une
-//! unique facade OpenSubsonic. Les six briques (cf. ARCHITECTURE.md §4) :
+//! unique facade OpenSubsonic. Les six briques (cf. architecture.md §4) :
 //!
 //! 1. [`facade`] — facade OpenSubsonic (endpoints agrégés)
 //! 2. [`registry`] — registre du cluster (manifeste signé, capacités, santé)

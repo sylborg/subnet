@@ -51,7 +51,7 @@ Projet en phase de démarrage (v1, profondeur 1 : un agrégateur, des feuilles).
 - **Pas d'ActivityPub** en v1 : cluster fermé à confiance préétablie ; l'API OpenSubsonic + manifeste suffisent.
 - **Contrats récursifs, profondeur 1** : IDs composés avec provenance, manifeste acyclique, profondeur bornée — l'imbrication (`allowNested`) reste désactivée jusqu'à un cas d'usage réel de fédération inter-clusters.
 
-Détails : [ARCHITECTURE.md](ARCHITECTURE.md).
+Détails : [ARCHITECTURE.md](docs/ai/architecture.md).
 
 ## Avertissement
 
