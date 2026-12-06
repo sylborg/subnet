@@ -17,6 +17,12 @@ allow = [
   "CC0-1.0", "Unlicense", "OpenSSL", "CDLA-Permissive-2.0",
 ]
 
+# Notre propre crate est GPL-3.0-only (cf. Cargo.toml / LICENSE) : on l'autorise
+# explicitement pour elle seule, sans ouvrir le copyleft fort aux dépendances.
+[[licenses.exceptions]]
+crate = "subnet"
+allow = ["GPL-3.0-only"]
+
 [bans]
 # Versions dupliquées dans l'arbre de dépendances : avertissement (non bloquant en v1).
 multiple-versions = "warn"
