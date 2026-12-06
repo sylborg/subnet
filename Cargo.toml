@@ -1,0 +1,39 @@
+[package]
+name = "subnet"
+version = "0.1.0"
+edition = "2021"
+description = "Surcouche de fédération pour serveurs Subsonic/OpenSubsonic : agrège un cluster de bibliothèques musicales en une unique API OpenSubsonic."
+license = "GPL-3.0-only"
+repository = "https://github.com/sylborg/subnet"
+
+[dependencies]
+# Serveur HTTP (facade OpenSubsonic) + runtime async
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+# Client HTTP vers les membres (API OpenSubsonic)
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Persistance de l'index global (SQLite embarqué, binaire statique unique)
+# Pas de feature "macros" : requêtes dynamiques, aucun besoin de DB au build.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+# Sérialisation API Subsonic (REST/JSON) + config TOML
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+# Signature du manifeste de cluster (ed25519) et jetons de redirection (HMAC-SHA256)
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+# TTL des jetons signés
+time = { version = "0.3", features = ["serde"] }
+# CLI + logs + erreurs
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+
+[profile.release]
+# Binaire statique unique pour déploiement familial / ARM
+strip = true
+lto = true
+codegen-units = 1

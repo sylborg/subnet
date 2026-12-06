@@ -1,0 +1,41 @@
+# Configuration d'exemple — copier en config.toml (gitignoré).
+
+# Adresse d'écoute de la facade OpenSubsonic (port Subsonic usuel).
+listen_addr = "0.0.0.0:4533"
+
+# Base SQLite de l'index global (créée si absente).
+database_url = "sqlite://subnet.db?mode=rwc"
+
+# Clé privée ed25519 (32 octets hex) pour signer le manifeste de cluster.
+# Génération : openssl rand -hex 32
+manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+
+# Clé secrète HMAC pour les jetons de redirection 302 (flux audio).
+# Génération : openssl rand -hex 32
+stream_token_secret = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+
+# TTL des jetons de redirection signés (secondes).
+stream_token_ttl_secs = 300
+
+# Intervalle des scans périodiques des membres (secondes).
+scan_interval_secs = 3600
+
+# v1 : imbrication de clusters interdite (profondeur 1).
+allow_nested = false
+
+# Membres du cluster (feuilles). Chaque membre expose un compte de service
+# au périmètre réduit ; jamais les credentials des utilisateurs finaux.
+[[members]]
+id = "navidrome-maison"
+url = "https://navidrome.example.tld"
+transport = "direct"        # "direct" (302 signée) ou "relay" (flux via le Hub, ex. NAT)
+service_user = "subnet"
+# Auth machine-à-machine OpenSubsonic (apiKeyAuthentication) ou token legacy.
+api_key = "..."
+
+[[members]]
+id = "gonic-ami"
+url = "https://gonic.example.tld"
+transport = "relay"
+service_user = "subnet"
+api_key = "..."
