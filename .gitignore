@@ -2,5 +2,13 @@
 **/*.rs.bk
 subnet.db
 subnet.db-*
+subnet-env.db
+subnet-env.db-*
 config.toml
 .idea/
+# Environnement de test multi-instances (généré, contient des secrets de test)
+env/library/
+env/hub.config.toml
+env/members.env
+__pycache__/
+*.pyc
