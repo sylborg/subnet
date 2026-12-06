@@ -21,6 +21,11 @@ pub struct Config {
     pub stream_token_ttl_secs: u64,
     /// Intervalle des scans périodiques des membres (secondes).
     pub scan_interval_secs: u64,
+    /// Timeout d'une requête vers un membre (secondes). 120 s par défaut :
+    /// un NAS derrière un reverse proxy ou en plein rescan de sa bibliothèque
+    /// peut mettre plus de 60 s à répondre (504 du proxy à 60 s sinon).
+    #[serde(default = "default_member_request_timeout_secs")]
+    pub member_request_timeout_secs: u64,
     /// v1 : l'imbrication de clusters est interdite (profondeur 1).
     #[serde(default)]
     pub allow_nested: bool,
@@ -45,6 +50,10 @@ pub struct MemberConfig {
     /// Au moins un des deux (`api_key`, `password`) est requis.
     #[serde(default)]
     pub password: Option<String>,
+}
+
+fn default_member_request_timeout_secs() -> u64 {
+    120
 }
 
 impl Config {

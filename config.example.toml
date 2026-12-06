@@ -20,6 +20,9 @@ stream_token_ttl_secs = 300
 # Intervalle des scans périodiques des membres (secondes).
 scan_interval_secs = 3600
 
+# Timeout d'une requête vers un membre (secondes, défaut 120).
+# member_request_timeout_secs = 120
+
 # v1 : imbrication de clusters interdite (profondeur 1).
 allow_nested = false
 

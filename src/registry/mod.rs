@@ -29,10 +29,11 @@ pub struct Registry {
 
 impl Registry {
     pub fn from_config(config: &Config, signing_key: &SigningKey) -> Result<Self> {
+        let timeout = std::time::Duration::from_secs(config.member_request_timeout_secs);
         let members = config
             .members
             .iter()
-            .map(|m| (MemberId(m.id.clone()), Member::from_config(m)))
+            .map(|m| (MemberId(m.id.clone()), Member::from_config(m, timeout)))
             .collect();
         let manifest = SignedManifest::from_config(config, signing_key)?;
         Ok(Self {

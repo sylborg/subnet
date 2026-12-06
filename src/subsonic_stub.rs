@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, Query, State};
@@ -34,6 +34,11 @@ pub struct StubState {
     pub password: String,
     pub called: Mutex<Vec<String>>,
     pub fail_ping: AtomicBool,
+    /// Nombre de prochains appels qui recevront un 504 (simule un reverse
+    /// proxy qui coupe, ou un NAS en plein rescan).
+    pub fail_first_n: AtomicUsize,
+    /// Latence artificielle ajoutée à chaque réponse (ms).
+    pub latency_ms: AtomicU64,
 }
 
 impl StubState {
@@ -42,6 +47,8 @@ impl StubState {
             password: password.to_string(),
             called: Mutex::new(Vec::new()),
             fail_ping: AtomicBool::new(false),
+            fail_first_n: AtomicUsize::new(0),
+            latency_ms: AtomicU64::new(0),
         }
     }
 
@@ -97,15 +104,39 @@ fn failed(code: i64, message: &str) -> Response {
 
 /// Porte commune : params communs `v`/`c` requis, auth token requise.
 /// Retourne `Some(erreur)` si la requête est refusée.
-fn gate(state: &StubState, endpoint: &str, params: &HashMap<String, String>) -> Option<Response> {
+async fn gate(
+    state: &StubState,
+    endpoint: &str,
+    params: &HashMap<String, String>,
+) -> Option<Response> {
     state.record(endpoint);
+    apply_latency(state).await;
     if params.get("v").is_none() || params.get("c").is_none() {
         return Some(failed(10, "paramètre v ou c requis"));
     }
     if !state.auth_ok(params) {
         return Some(failed(40, "mauvais credentials"));
     }
+    // Simulation d'erreur transitoire : les `fail_first_n` prochains appels
+    // reçoivent un 504 comme un reverse proxy qui coupe à 60 s.
+    if state.fail_first_n.load(Ordering::SeqCst) > 0 {
+        state.fail_first_n.fetch_sub(1, Ordering::SeqCst);
+        return Some(
+            Response::builder()
+                .status(StatusCode::GATEWAY_TIMEOUT)
+                .body(axum::body::Body::from("504 Gateway Timeout (simulé)"))
+                .expect("réponse 504"),
+        );
+    }
     None
+}
+
+/// Latence artificielle (simule un NAS lent / en plein rescan).
+async fn apply_latency(state: &StubState) {
+    let ms = state.latency_ms.load(Ordering::SeqCst);
+    if ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
 }
 
 // --- Catalogue en dur (avec et sans MBID) ---
@@ -262,7 +293,7 @@ async fn ping(
     if state.fail_ping.load(Ordering::SeqCst) {
         return failed(0, "panne simulée");
     }
-    if let Some(e) = gate(&state, "ping", &params) {
+    if let Some(e) = gate(&state, "ping", &params).await {
         return e;
     }
     envelope_ok(json!({}))
@@ -272,7 +303,7 @@ async fn get_artists(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "getArtists", &params) {
+    if let Some(e) = gate(&state, "getArtists", &params).await {
         return e;
     }
     envelope_ok(json!({
@@ -290,7 +321,7 @@ async fn get_artist(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "getArtist", &params) {
+    if let Some(e) = gate(&state, "getArtist", &params).await {
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
@@ -314,7 +345,7 @@ async fn get_album(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "getAlbum", &params) {
+    if let Some(e) = gate(&state, "getAlbum", &params).await {
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
@@ -346,7 +377,7 @@ async fn get_album_list2(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "getAlbumList2", &params) {
+    if let Some(e) = gate(&state, "getAlbumList2", &params).await {
         return e;
     }
     let albums = all_albums();
@@ -358,7 +389,7 @@ async fn get_album_list(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "getAlbumList", &params) {
+    if let Some(e) = gate(&state, "getAlbumList", &params).await {
         return e;
     }
     let albums = all_albums();
@@ -370,7 +401,7 @@ async fn search3(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "search3", &params) {
+    if let Some(e) = gate(&state, "search3", &params).await {
         return e;
     }
     let query = params
@@ -421,7 +452,7 @@ async fn stream(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "stream", &params) {
+    if let Some(e) = gate(&state, "stream", &params).await {
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
@@ -433,7 +464,7 @@ async fn stream_by_id(
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(e) = gate(&state, "stream", &params) {
+    if let Some(e) = gate(&state, "stream", &params).await {
         return e;
     }
     stream_impl(id)
@@ -466,7 +497,7 @@ async fn cover_art_by_id(
 }
 
 async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) -> Response {
-    if let Some(e) = gate(&state, "getCoverArt", &params) {
+    if let Some(e) = gate(&state, "getCoverArt", &params).await {
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();

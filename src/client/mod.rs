@@ -139,6 +139,20 @@ impl OpenSubsonicClient {
         Self::with_client(base_url, auth, reqwest::Client::new())
     }
 
+    /// Client avec un timeout de requête explicite (évite d'attendre
+    /// indéfiniment un membre qui ne répond plus).
+    pub fn with_timeout(
+        base_url: impl Into<String>,
+        auth: Auth,
+        timeout: std::time::Duration,
+    ) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self::with_client(base_url, auth, http)
+    }
+
     pub fn with_client(base_url: impl Into<String>, auth: Auth, http: reqwest::Client) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),

@@ -56,6 +56,7 @@ fn test_config(member_url: &str, transport: Transport) -> Config {
         stream_token_secret: format!("hex:{}", "11".repeat(32)),
         stream_token_ttl_secs: 300,
         scan_interval_secs: 3600,
+        member_request_timeout_secs: 120,
         allow_nested: false,
         members: vec![MemberConfig {
             id: MEMBER_ID.to_string(),
@@ -568,6 +569,41 @@ async fn index_rejects_out_of_schema_segment() {
     let id: ComposedId = "nas.so-1".parse().unwrap();
     let found = store.find_by_composed(&id).await.unwrap();
     assert_eq!(found.len(), 1);
+}
+
+/// Robustesse du scan (issue #29, NAS réel) : un 504 transitoire (reverse
+/// proxy qui coupe à 60 s, NAS en plein rescan) est réessayé, le scan réussit.
+#[tokio::test]
+async fn scan_retries_on_transient_504() {
+    let (stub_url, stub) =
+        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
+    let state = AppState::build(test_config(&stub_url, Transport::Direct))
+        .await
+        .unwrap();
+    state.registry.refresh_health().await;
+    // Les 2 premiers appels du scan (getAlbumList2 page 0) prennent un 504.
+    stub.fail_first_n.store(2, Ordering::SeqCst);
+    state
+        .scan_now()
+        .await
+        .expect("scan OK malgré les 504 transitoires");
+    let entries = state.store.search("", 100).await.unwrap();
+    assert_eq!(entries.len(), 5, "le retry a permis de terminer le scan");
+}
+
+/// Latence artificielle (NAS lent) : le timeout par défaut (120 s) laisse
+/// passer, le scan aboutit.
+#[tokio::test]
+async fn scan_tolerates_latency() {
+    let (stub_url, stub) =
+        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
+    let state = AppState::build(test_config(&stub_url, Transport::Direct))
+        .await
+        .unwrap();
+    state.registry.refresh_health().await;
+    stub.latency_ms.store(50, Ordering::SeqCst);
+    state.scan_now().await.unwrap();
+    assert_eq!(state.store.count().await.unwrap(), 5);
 }
 
 /// La facade refuse proprement un id non composé (pas d'id « nu » accepté).

@@ -28,13 +28,15 @@ pub struct Member {
     /// Auth du compte de service : apiKey (membre OpenSubsonic) ou token
     /// legacy `u`/`s`/`t` (Subsonic pur, noyau 1.13+ sans extension).
     auth: Auth,
+    /// Timeout d'une requête vers ce membre.
+    request_timeout: std::time::Duration,
     /// Extensions OpenSubsonic annoncées (`getOpenSubsonicExtensions`).
     pub capabilities: Vec<OpenSubsonicExtension>,
     pub healthy: bool,
 }
 
 impl Member {
-    pub fn from_config(cfg: &MemberConfig) -> Self {
+    pub fn from_config(cfg: &MemberConfig, request_timeout: std::time::Duration) -> Self {
         // apiKey prioritaire si présent (auth machine-à-machine OpenSubsonic) ;
         // sinon token legacy calculé depuis le mot de passe du compte de service
         // (seule auth comprise par un serveur Subsonic pur).
@@ -51,14 +53,16 @@ impl Member {
             transport: cfg.transport,
             service_user: cfg.service_user.clone(),
             auth,
+            request_timeout,
             capabilities: Vec::new(),
             healthy: false,
         }
     }
 
-    /// Client OpenSubsonic typé vers ce membre (auth du compte de service).
+    /// Client OpenSubsonic typé vers ce membre (auth du compte de service,
+    /// timeout de requête explicite).
     pub fn client(&self) -> OpenSubsonicClient {
-        OpenSubsonicClient::new(self.url.clone(), self.auth.clone())
+        OpenSubsonicClient::with_timeout(self.url.clone(), self.auth.clone(), self.request_timeout)
     }
 
     /// Le membre annonce-t-il l'extension OpenSubsonic `name` ?
