@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::client::auth::Auth;
+use crate::client::OpenSubsonicClient;
 use crate::config::MemberConfig;
 use crate::domain::MemberId;
 
@@ -39,5 +41,10 @@ impl Member {
             capabilities: Vec::new(),
             healthy: false,
         }
+    }
+
+    /// Client OpenSubsonic typé vers ce membre (auth apiKey du compte de service).
+    pub fn client(&self) -> OpenSubsonicClient {
+        OpenSubsonicClient::new(self.url.clone(), Auth::api_key(self.api_key.clone()))
     }
 }

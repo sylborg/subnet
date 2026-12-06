@@ -27,7 +27,7 @@ allow_nested = false
 # au périmètre réduit ; jamais les credentials des utilisateurs finaux.
 [[members]]
 id = "navidrome-maison"
-url = "https://navidrome.example.tld"
+url = "https://nd.szklarek.fr"
 transport = "direct"        # "direct" (302 signée) ou "relay" (flux via le Hub, ex. NAT)
 service_user = "subnet"
 # Auth machine-à-machine OpenSubsonic (apiKeyAuthentication) ou token legacy.
