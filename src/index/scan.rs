@@ -29,6 +29,7 @@ impl Scanner {
     /// de morceaux indexés. Une erreur sur un artiste/album dégrade localement
     /// (on saute l'élément) sans faire tomber le scan.
     pub async fn scan_member(&self, member: &Member) -> Result<usize> {
+        tracing::info!(member = %member.id, "scan du membre démarré");
         let client = member.client();
         self.store.delete_member(&member.id).await?;
         let artists = client.get_artists().await?;

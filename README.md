@@ -77,6 +77,39 @@ Subsonic 1.13 pur** est fourni — `cargo run --bin subsonic_stub -- --listen
 <!-- source: src/subsonic_stub.rs:541, src/bin/subsonic_stub.rs -->
 Tests d'intégration : `cargo test --test a5_subsonic_member`.
 
+### Valider contre le NAS réel (test d'acceptation #29, hors CI)
+
+Critère : **scan complet < 15 min pour ~10k titres**, puis lecture depuis un
+vrai client. Tout se fait en local ; la config réelle (`config.toml`) reste
+gitignorée et n'est jamais publiée — ne partager que la durée et le nombre
+d'entrées, pas le fichier.
+
+```bash
+# 1. Config locale (gitignorée) : copier l'exemple et renseigner l'URL réelle
+#    du NAS + le mot de passe du compte de service. transport = "relay"
+#    recommandé : le NAS n'est alors contacté qu'en sortie par le Hub,
+#    aucune exposition entrante.
+cp config.subsonic.example.toml config.toml   # puis éditer url/password
+
+# 2. Build release (perfs réalistes).
+cargo build --release
+
+# 3. Scan chronométré (le Hub appelle le NAS en sortie : getArtists →
+#    getArtist → getAlbum → morceaux, noyau 1.13+ uniquement).
+./target/release/subnet scan --config config.toml
+# → affiche « scan terminé en 12m34.0s » + entrées par membre/statut.
+
+# 4. Cohérence : le nombre d'entrées doit égaler le nombre de morceaux du NAS.
+sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
+
+# 5. Lecture depuis un vrai client (Feishin, DSub…) sans modification :
+./target/release/subnet --config config.toml    # facade sur listen_addr
+# → connecter le client au Hub, chercher un morceau, le lire
+#   (stream relayé via le Hub si transport = "relay", 302 signée sinon).
+```
+
+<!-- source: src/main.rs (sous-commande `scan`), src/index/scan.rs -->
+
 ## État
 
 Projet en phase de démarrage (v1, profondeur 1 : un agrégateur, des feuilles). Découpage agile par features et jalons dans les [issues](../../issues).
