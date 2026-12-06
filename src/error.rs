@@ -35,6 +35,10 @@ impl IntoResponse for Error {
             Error::Client(_) | Error::Store(_) | Error::Http(_) => (StatusCode::BAD_GATEWAY, 0),
             Error::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, 0),
         };
-        (status, axum::Json(subsonic::failed(code, &self.to_string()))).into_response()
+        (
+            status,
+            axum::Json(subsonic::failed(code, &self.to_string())),
+        )
+            .into_response()
     }
 }

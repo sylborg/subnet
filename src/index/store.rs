@@ -4,7 +4,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 use super::model::{IndexEntry, MatchStatus};
 
@@ -17,6 +17,11 @@ impl IndexStore {
     pub async fn connect(database_url: &str) -> Result<Self> {
         let pool = SqlitePool::connect(database_url).await?;
         Ok(Self { pool })
+    }
+
+    /// Store adossé à un pool existant (ex. SQLite en mémoire pour les tests).
+    pub fn from_pool(pool: SqlitePool) -> Self {
+        Self { pool }
     }
 
     pub async fn migrate(&self) -> Result<()> {
@@ -42,6 +47,12 @@ impl IndexStore {
     }
 
     pub async fn upsert(&self, e: &IndexEntry) -> Result<()> {
+        // Invariant (docs/ai/invariants.md §1) : la provenance stockée en base
+        // respecte le schéma d'encodage — un segment invalide (vide, avec '.'
+        // ou un espace) est rejeté, jamais écrit.
+        e.composed_id()
+            .validate()
+            .map_err(|err| Error::Config(format!("id composé non stockable en base : {err}")))?;
         sqlx::query(
             r#"INSERT OR REPLACE INTO index_entries
                (mbid, member, local_id, title, artist, album, year, match_status)
@@ -120,9 +131,7 @@ fn row_to_entry(row: &SqliteRow) -> IndexEntry {
         _ => MatchStatus::WeakMatch,
     };
     IndexEntry {
-        mbid: row
-            .get::<Option<String>, _>("mbid")
-            .map(MusicBrainzId),
+        mbid: row.get::<Option<String>, _>("mbid").map(MusicBrainzId),
         member: MemberId(row.get("member")),
         local_id: LocalId(row.get("local_id")),
         title: row.get("title"),
@@ -130,5 +139,72 @@ fn row_to_entry(row: &SqliteRow) -> IndexEntry {
         album: row.get("album"),
         year: row.get("year"),
         match_status,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    /// Store en mémoire : une seule connexion, sinon chaque connexion
+    /// `sqlite::memory:` aurait sa propre base.
+    async fn in_memory_store() -> Result<IndexStore> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        let store = IndexStore::from_pool(pool);
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    fn entry(member: &str, local: &str) -> IndexEntry {
+        IndexEntry {
+            mbid: Some(MusicBrainzId("mbid-1".into())),
+            member: MemberId(member.into()),
+            local_id: LocalId(local.into()),
+            title: "Titre".into(),
+            artist: "Artiste".into(),
+            album: "Album".into(),
+            year: Some(2026),
+            match_status: MatchStatus::ExactMbid,
+        }
+    }
+
+    /// Critère issue #3 : round-trip id local <-> id composé, avec provenance
+    /// vérifiable en base (member/local_id stockés séparément, retrouvés via
+    /// l'id composé re-parsé depuis sa forme textuelle).
+    #[tokio::test]
+    async fn round_trip_composed_id_via_base() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let e = entry("navidrome1", "tr-42");
+        store.upsert(&e).await.expect("upsert");
+
+        // Forme textuelle sortante -> re-parse -> lookup en base.
+        let composed = e.composed_id();
+        let parsed: ComposedId = composed.to_string().parse().expect("parse valide");
+        assert_eq!(parsed, composed);
+
+        let found = store.find_by_composed(&parsed).await.expect("lookup");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].member, MemberId("navidrome1".into()));
+        assert_eq!(found[0].local_id, LocalId("tr-42".into()));
+        assert_eq!(found[0].composed_id(), parsed);
+    }
+
+    /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
+    #[tokio::test]
+    async fn upsert_rejette_un_segment_invalide() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let bad = entry("navidrome1", "tr.42");
+        let err = store
+            .upsert(&bad)
+            .await
+            .expect_err("segment invalide rejeté");
+        assert!(matches!(err, Error::Config(_)));
+        // Rien n'a été écrit.
+        let all = store.search("", 100).await.expect("search vide autorisée");
+        assert!(all.is_empty());
     }
 }

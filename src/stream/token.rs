@@ -32,32 +32,37 @@ impl StreamToken {
 
     /// `payload.signature-hex`.
     pub fn sign(&self, secret: &[u8]) -> String {
-        let mut mac =
-            <HmacSha256 as Mac>::new_from_slice(secret).expect("HMAC accepte toute longueur de clé");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(secret)
+            .expect("HMAC accepte toute longueur de clé");
         mac.update(self.payload().as_bytes());
-        format!("{}.{}", self.payload(), hex::encode(mac.finalize().into_bytes()))
+        format!(
+            "{}.{}",
+            self.payload(),
+            hex::encode(mac.finalize().into_bytes())
+        )
     }
 
     /// Vérifie la signature puis l'expiration. TTL bornée côté vérification.
     pub fn verify(raw: &str, secret: &[u8]) -> Result<Self> {
         let (payload, sig) = raw.rsplit_once('.').ok_or(Error::InvalidStreamToken)?;
-        let mut mac =
-            <HmacSha256 as Mac>::new_from_slice(secret).expect("HMAC accepte toute longueur de clé");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(secret)
+            .expect("HMAC accepte toute longueur de clé");
         mac.update(payload.as_bytes());
         let given = hex::decode(sig).map_err(|_| Error::InvalidStreamToken)?;
-        mac.verify_slice(&given).map_err(|_| Error::InvalidStreamToken)?;
+        mac.verify_slice(&given)
+            .map_err(|_| Error::InvalidStreamToken)?;
 
         let mut parts = payload.rsplitn(4, '.');
         let exp = parts.next().and_then(|v| v.parse::<i64>().ok());
         let user = parts.next();
         let content = parts.next();
         let member = parts.next();
-        let (Some(exp), Some(user), Some(content), Some(member)) =
-            (exp, user, content, member)
+        let (Some(exp), Some(user), Some(content), Some(member)) = (exp, user, content, member)
         else {
             return Err(Error::InvalidStreamToken);
         };
-        let exp = OffsetDateTime::from_unix_timestamp(exp).map_err(|_| Error::InvalidStreamToken)?;
+        let exp =
+            OffsetDateTime::from_unix_timestamp(exp).map_err(|_| Error::InvalidStreamToken)?;
         if exp < OffsetDateTime::now_utc() {
             return Err(Error::InvalidStreamToken);
         }

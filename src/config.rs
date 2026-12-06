@@ -66,7 +66,9 @@ impl Config {
         let hex_str = self
             .manifest_signing_key
             .strip_prefix("hex:")
-            .ok_or_else(|| Error::Config("manifest_signing_key doit commencer par 'hex:'".into()))?;
+            .ok_or_else(|| {
+                Error::Config("manifest_signing_key doit commencer par 'hex:'".into())
+            })?;
         let bytes = hex::decode(hex_str)
             .map_err(|e| Error::Config(format!("clé de signature invalide: {e}")))?;
         bytes

@@ -49,6 +49,10 @@ impl IdentityManager {
         self.mappings
             .get(user)
             .and_then(|m| m.get(member))
-            .or_else(|| self.mappings.get(&HubUser("*".into())).and_then(|m| m.get(member)))
+            .or_else(|| {
+                self.mappings
+                    .get(&HubUser("*".into()))
+                    .and_then(|m| m.get(member))
+            })
     }
 }

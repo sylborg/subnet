@@ -110,7 +110,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for SubsonicResponse<T> {
             None => None,
         };
         // Payload restant (vide pour `ping`) : on désérialise toujours, même un objet vide.
-        let data = Some(T::deserialize(serde_json::Value::Object(body)).map_err(de::Error::custom)?);
+        let data =
+            Some(T::deserialize(serde_json::Value::Object(body)).map_err(de::Error::custom)?);
         Ok(SubsonicResponse {
             status,
             version,
@@ -160,11 +161,7 @@ impl OpenSubsonicClient {
     }
 
     /// Appel JSON enveloppé d'un endpoint `/rest/<path>`.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra: &[(&str, String)],
-    ) -> Result<T> {
+    async fn call<T: DeserializeOwned>(&self, path: &str, extra: &[(&str, String)]) -> Result<T> {
         let url = format!("{}/rest/{}", self.base_url, path);
         let mut query = self.base_query();
         query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
@@ -177,12 +174,10 @@ impl OpenSubsonicClient {
         let body = resp.bytes().await?;
         let parsed: SubsonicResponse<T> = serde_json::from_slice(&body)?;
         match parsed.status {
-            Status::Ok => parsed
-                .data
-                .ok_or_else(|| ClientError::Subsonic {
-                    code: error_codes::GENERIC,
-                    message: "réponse ok sans payload".into(),
-                }),
+            Status::Ok => parsed.data.ok_or_else(|| ClientError::Subsonic {
+                code: error_codes::GENERIC,
+                message: "réponse ok sans payload".into(),
+            }),
             Status::Failed => {
                 let e = parsed.error.unwrap_or(SubsonicError {
                     code: error_codes::GENERIC,
@@ -330,7 +325,8 @@ impl OpenSubsonicClient {
     /// `stream` : flux audio d'un morceau (réponse binaire streamée).
     /// Forme canonique spec : `/rest/stream?id=...` (et non path param).
     pub async fn stream(&self, id: &str, range: Option<&str>) -> Result<reqwest::Response> {
-        self.binary("stream", &[("id", id.to_string())], range).await
+        self.binary("stream", &[("id", id.to_string())], range)
+            .await
     }
 
     /// `getCoverArt` : image de couverture (binaire). Forme canonique : `/rest/getCoverArt?id=...`.

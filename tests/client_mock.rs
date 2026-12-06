@@ -106,16 +106,21 @@ async fn get_artists(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    gate(&mock, &params, &headers, json!({
-        "artists": {
-            "ignoredArticles": "The El",
-            "index": [
-                { "name": "A", "artist": [
-                    { "id": "ar-1", "name": "Artiste A", "albumCount": 2, "musicBrainzId": "mbid-artiste-a" }
-                ]}
-            ]
-        }
-    }))
+    gate(
+        &mock,
+        &params,
+        &headers,
+        json!({
+            "artists": {
+                "ignoredArticles": "The El",
+                "index": [
+                    { "name": "A", "artist": [
+                        { "id": "ar-1", "name": "Artiste A", "albumCount": 2, "musicBrainzId": "mbid-artiste-a" }
+                    ]}
+                ]
+            }
+        }),
+    )
 }
 
 async fn get_album_list2(
@@ -123,16 +128,24 @@ async fn get_album_list2(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    assert_eq!(params.get("type").map(String::as_str), Some("alphabeticalByName"));
+    assert_eq!(
+        params.get("type").map(String::as_str),
+        Some("alphabeticalByName")
+    );
     assert_eq!(params.get("size").map(String::as_str), Some("10"));
     assert_eq!(params.get("offset").map(String::as_str), Some("0"));
-    gate(&mock, &params, &headers, json!({
-        "albumList2": {
-            "album": [
-                { "id": "al-1", "name": "Album Un", "artist": "Artiste A", "songCount": 3, "year": 2020, "musicBrainzId": "mbid-album-1" }
-            ]
-        }
-    }))
+    gate(
+        &mock,
+        &params,
+        &headers,
+        json!({
+            "albumList2": {
+                "album": [
+                    { "id": "al-1", "name": "Album Un", "artist": "Artiste A", "songCount": 3, "year": 2020, "musicBrainzId": "mbid-album-1" }
+                ]
+            }
+        }),
+    )
 }
 
 async fn search3(
@@ -141,18 +154,23 @@ async fn search3(
     headers: HeaderMap,
 ) -> Response {
     assert_eq!(params.get("query").map(String::as_str), Some("love"));
-    gate(&mock, &params, &headers, json!({
-        "searchResult3": {
-            "artist": [],
-            "album": [],
-            "song": [
-                { "id": "so-1", "parent": "al-1", "title": "Love Song", "album": "Album Un",
-                  "artist": "Artiste A", "track": 1, "year": 2020, "duration": 180,
-                  "size": 4000000, "suffix": "mp3", "contentType": "audio/mpeg",
-                  "musicBrainzId": "mbid-song-1" }
-            ]
-        }
-    }))
+    gate(
+        &mock,
+        &params,
+        &headers,
+        json!({
+            "searchResult3": {
+                "artist": [],
+                "album": [],
+                "song": [
+                    { "id": "so-1", "parent": "al-1", "title": "Love Song", "album": "Album Un",
+                      "artist": "Artiste A", "track": 1, "year": 2020, "duration": 180,
+                      "size": 4000000, "suffix": "mp3", "contentType": "audio/mpeg",
+                      "musicBrainzId": "mbid-song-1" }
+                ]
+            }
+        }),
+    )
 }
 
 async fn extensions(
@@ -160,12 +178,17 @@ async fn extensions(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    gate(&mock, &params, &headers, json!({
-        "openSubsonicExtensions": [
-            { "name": "apiKeyAuthentication", "versions": [1] },
-            { "name": "formPost", "versions": [1] }
-        ]
-    }))
+    gate(
+        &mock,
+        &params,
+        &headers,
+        json!({
+            "openSubsonicExtensions": [
+                { "name": "apiKeyAuthentication", "versions": [1] },
+                { "name": "formPost", "versions": [1] }
+            ]
+        }),
+    )
 }
 
 async fn stream(
@@ -249,7 +272,10 @@ async fn auth_token_md5_salt_is_sent_as_query_params() {
     let client = OpenSubsonicClient::new(&base, Auth::token_with_salt("alice", "secret", "abc123"));
     // Le mock exige u=alice, s=abc123, t=md5("secretabc123") (vecteur md5sum indépendant).
     client.ping().await.expect("ping avec auth token");
-    assert_eq!(EXPECTED_TOKEN, subnet::client::auth::md5_hex("secretabc123"));
+    assert_eq!(
+        EXPECTED_TOKEN,
+        subnet::client::auth::md5_hex("secretabc123")
+    );
 }
 
 #[tokio::test]
@@ -350,7 +376,8 @@ async fn stream_and_cover_unknown_id_yield_subsonic_error_70() {
 
 #[tokio::test]
 async fn subsonic_response_envelope_parsing() {
-    let raw = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","serverVersion":"0.58.0"}}"#;
+    let raw =
+        r#"{"subsonic-response":{"status":"ok","version":"1.16.1","serverVersion":"0.58.0"}}"#;
     let parsed: subnet::client::SubsonicResponse<Value> = serde_json::from_str(raw).unwrap();
     assert_eq!(parsed.status, Status::Ok);
     assert_eq!(parsed.version, "1.16.1");

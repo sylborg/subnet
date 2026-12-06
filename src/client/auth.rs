@@ -1,4 +1,3 @@
-
 //! Authentification du client : token legacy (MD5+salt) ou apiKey OpenSubsonic.
 
 use md5::{Digest, Md5};

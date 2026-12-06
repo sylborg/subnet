@@ -10,6 +10,12 @@ use super::member::Member;
 
 pub struct HealthMonitor;
 
+impl Default for HealthMonitor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HealthMonitor {
     pub fn new() -> Self {
         Self
