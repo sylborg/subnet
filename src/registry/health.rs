@@ -22,13 +22,38 @@ impl HealthMonitor {
     }
 
     /// Met à jour `healthy` et `capabilities` de chaque membre.
+    ///
+    /// Dégradation propre (invariant `docs/ai/invariants.md` §4) :
+    /// - `ping` KO → membre dégradé (`healthy=false`), capacités vidées,
+    ///   aucune requête ne lui sera adressée ;
+    /// - `getOpenSubsonicExtensions` absent/refusé (Subsonic pur, noyau 1.13+
+    ///   sans extension) → capacités vides, log `info` (pas un warning) :
+    ///   le Hub se restreint au noyau et ne tentera aucun appel hors noyau.
     pub async fn refresh(&self, members: &mut HashMap<MemberId, Member>) {
         for member in members.values_mut() {
             let client = member.client();
             member.healthy = client.ping().await.is_ok();
-            if member.healthy {
-                member.capabilities = match client.get_open_subsonic_extensions().await {
-                    Ok(exts) => exts.into_iter().map(|e| e.name).collect(),
+            member.capabilities = if member.healthy {
+                match client.get_open_subsonic_extensions().await {
+                    Ok(exts) => exts,
+                    Err(ClientError::Subsonic { code: 0, message }) => {
+                        // Endpoint inconnu du serveur (Subsonic pur) : dégradation
+                        // au noyau 1.13+, tracée en info — pas un warning bloquant.
+                        tracing::info!(
+                            member = %member.id, %message,
+                            "pas d'extensions OpenSubsonic annoncées : membre en mode noyau Subsonic 1.13+"
+                        );
+                        Vec::new()
+                    }
+                    Err(ClientError::HttpStatus(status))
+                        if status == reqwest::StatusCode::NOT_FOUND =>
+                    {
+                        tracing::info!(
+                            member = %member.id,
+                            "pas d'extensions OpenSubsonic annoncées : membre en mode noyau Subsonic 1.13+"
+                        );
+                        Vec::new()
+                    }
                     Err(ClientError::Subsonic { code, message }) => {
                         tracing::warn!(member = %member.id, code, %message, "extensions illisibles");
                         Vec::new()
@@ -37,8 +62,11 @@ impl HealthMonitor {
                         tracing::warn!(member = %member.id, error = %e, "extensions illisibles");
                         Vec::new()
                     }
-                };
-            }
+                }
+            } else {
+                tracing::warn!(member = %member.id, "ping KO : membre dégradé");
+                Vec::new()
+            };
             tracing::debug!(member = %member.id, healthy = member.healthy, "santé du membre");
         }
     }

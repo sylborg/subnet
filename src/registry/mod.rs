@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use ed25519_dalek::SigningKey;
 use tokio::sync::RwLock;
 
+use crate::client::models::OpenSubsonicExtension;
 use crate::config::Config;
 use crate::domain::MemberId;
 use crate::error::Result;
@@ -45,21 +46,44 @@ impl Registry {
         self.members.read().await.values().cloned().collect()
     }
 
+    /// Membres sains (`ping` OK) : seuls destinataires des requêtes du Hub.
+    pub async fn healthy_members(&self) -> Vec<Member> {
+        self.members
+            .read()
+            .await
+            .values()
+            .filter(|m| m.healthy)
+            .cloned()
+            .collect()
+    }
+
     pub async fn get(&self, id: &MemberId) -> Option<Member> {
         self.members.read().await.get(id).cloned()
     }
 
-    /// Capacités agrégées du cluster (union des extensions annoncées par les membres sains).
-    pub async fn capabilities(&self) -> Vec<String> {
+    /// Capacités agrégées du cluster : union des extensions annoncées par les
+    /// membres sains, versions fusionnées (max par nom).
+    pub async fn capabilities(&self) -> Vec<OpenSubsonicExtension> {
+        use std::collections::BTreeMap;
         let members = self.members.read().await;
-        let mut caps: Vec<String> = members
-            .values()
-            .filter(|m| m.healthy)
-            .flat_map(|m| m.capabilities.iter().cloned())
-            .collect();
-        caps.sort();
-        caps.dedup();
-        caps
+        let mut by_name: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for m in members.values().filter(|m| m.healthy) {
+            for ext in &m.capabilities {
+                let versions = by_name.entry(ext.name.clone()).or_default();
+                for v in &ext.versions {
+                    if !versions.contains(v) {
+                        versions.push(*v);
+                    }
+                }
+            }
+        }
+        by_name
+            .into_iter()
+            .map(|(name, mut versions)| {
+                versions.sort_unstable();
+                OpenSubsonicExtension { name, versions }
+            })
+            .collect()
     }
 
     pub fn signed_manifest(&self) -> &SignedManifest {

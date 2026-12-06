@@ -1,7 +1,7 @@
 //! Modèles typés de l'API OpenSubsonic 1.16.1 (champs de la spec uniquement,
 //! optionnels quand la spec les rend optionnels).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// `ping` : pas de payload.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -102,6 +102,46 @@ pub struct Album {
     pub starred: Option<String>,
 }
 
+/// `getArtist` → `artist` : artiste + ses albums (`AlbumID3`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ArtistDetail {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "coverArt")]
+    pub cover_art: Option<String>,
+    #[serde(rename = "albumCount")]
+    pub album_count: Option<i64>,
+    #[serde(rename = "musicBrainzId")]
+    pub music_brainz_id: Option<String>,
+    #[serde(default)]
+    pub album: Vec<Album>,
+}
+
+/// `getAlbum` → `album` : album + ses morceaux (`Child`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct AlbumDetail {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(rename = "artistId")]
+    pub artist_id: Option<String>,
+    #[serde(rename = "coverArt")]
+    pub cover_art: Option<String>,
+    #[serde(rename = "songCount")]
+    pub song_count: Option<i64>,
+    #[serde(default)]
+    pub duration: Option<i64>,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub genre: Option<String>,
+    #[serde(rename = "musicBrainzId")]
+    pub music_brainz_id: Option<String>,
+    #[serde(default)]
+    pub song: Vec<Child>,
+}
+
 /// `search3` → `searchResult3`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SearchResult3 {
@@ -157,7 +197,7 @@ pub struct Child {
 }
 
 /// Extension OpenSubsonic annoncée (`getOpenSubsonicExtensions`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenSubsonicExtension {
     pub name: String,
     #[serde(default)]

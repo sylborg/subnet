@@ -34,6 +34,44 @@ flowchart LR
     REG -. "ping / capacités" .-> M1 & M2 & M3
 ```
 
+## Démarrage rapide — un Subsonic existant (NAS) comme premier membre
+
+Cas de l'issue [#29 (A5)](../../issues/29) : intégrer son serveur **Subsonic**
+existant (noyau 1.13+, aucune extension OpenSubsonic) comme membre unique du
+cluster. Le Hub se comporte alors comme un Subsonic ordinaire pour les clients.
+
+1. Créer côté Subsonic un **compte de service** dédié à périmètre réduit
+   (ex. `subnet`) — jamais les credentials des utilisateurs finaux.
+2. Copier `config.subsonic.example.toml` en `config.toml`, renseigner `url`
+   du NAS et le `password` du compte de service (Subsonic pur : pas d'`api_key`,
+   auth token legacy `u`/`s`/`t`). `transport = "direct"` → 302 signée vers le
+   NAS ; `"relay"` → flux relayé via le Hub (NAS derrière NAT).
+3. `cargo run -- --config config.toml` : la facade OpenSubsonic écoute sur
+   `listen_addr` (ex. `0.0.0.0:4533`).
+4. Connecter un client Subsonic existant (Feishin, DSub…) **sans modification**
+   à l'adresse du Hub : `search3`, `getArtists`, `getAlbumList*`, `getAlbum`,
+   `getCoverArt`, `stream` sont acheminés vers le NAS, avec des IDs composés
+   `nas.<idLocal>` en retour. <!-- source: src/facade/router.rs:28-55, src/facade/proxy.rs -->
+
+Comportement attendu avec un membre Subsonic pur : <!-- source: src/registry/health.rs:44,53 -->
+
+- `getOpenSubsonicExtensions` absent/refusé → le Hub se restreint au **noyau
+  Subsonic 1.13+** et ne tente aucun appel hors noyau (vérifié par tests via un
+  stub qui trace les endpoints appelés) ;
+- l'index global se remplit par le **fallback heuristique** (titre/artiste/année),
+  entrées tracées « mode dégradé » (`MatchStatus::Heuristic`) ;
+  <!-- source: src/index/scan.rs:61 -->
+- `stream` : redirection 302 signée (auth du compte de service + jeton HMAC
+  court) vers le NAS, repli relais si `transport = "relay"`.
+  <!-- source: src/stream/router.rs:65 -->
+
+Pour valider sans NAS (CI / test manuel avec un vrai client) : un **stub
+Subsonic 1.13 pur** est fourni — `cargo run --bin subsonic_stub -- --listen
+127.0.0.1:4599 --password stub-password`, puis config du Hub pointant dessus
+(`id = "nas"`, `url = "http://127.0.0.1:4599"`, `password = "stub-password"`).
+<!-- source: src/subsonic_stub.rs:541, src/bin/subsonic_stub.rs -->
+Tests d'intégration : `cargo test --test a5_subsonic_member`.
+
 ## État
 
 Projet en phase de démarrage (v1, profondeur 1 : un agrégateur, des feuilles). Découpage agile par features et jalons dans les [issues](../../issues).

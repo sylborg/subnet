@@ -10,10 +10,19 @@ use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 pub enum MatchStatus {
     /// Réconcilié par `musicBrainzId`.
     ExactMbid,
-    /// Fallback heuristique (titre/artiste/année), score fiable.
+    /// Fallback heuristique (titre/artiste/année) — **mode dégradé** tracé
+    /// comme tel (invariant §5) : c'est le chemin nominal pour un membre
+    /// sans MBID (ex. Subsonic pur), pas un cas marginal.
     Heuristic,
     /// Match faible : à confirmer.
     WeakMatch,
+}
+
+impl MatchStatus {
+    /// Entrée indexée en mode dégradé (pas de pivot MBID disponible).
+    pub fn is_degraded(&self) -> bool {
+        matches!(self, MatchStatus::Heuristic | MatchStatus::WeakMatch)
+    }
 }
 
 /// Une occurrence d'un contenu sur un membre du cluster.

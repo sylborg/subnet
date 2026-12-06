@@ -36,7 +36,15 @@ pub struct MemberConfig {
     pub transport: Transport,
     /// Compte de service exposé par le membre au Hub.
     pub service_user: String,
-    pub api_key: String,
+    /// Extension OpenSubsonic `apiKeyAuthentication` (membres OpenSubsonic :
+    /// Navidrome, Gonic récent…). Absente d'un Subsonic pur : laisser vide.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Mot de passe du compte de service → auth token legacy (`u`/`s`/`t`),
+    /// seule auth comprise par un serveur Subsonic pur (noyau 1.13+).
+    /// Au moins un des deux (`api_key`, `password`) est requis.
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 impl Config {
@@ -57,6 +65,36 @@ impl Config {
         }
         if self.members.is_empty() {
             return Err(Error::Config("aucun membre déclaré".into()));
+        }
+        let mut ids = std::collections::HashSet::new();
+        for m in &self.members {
+            let id = crate::domain::MemberId(m.id.clone());
+            if !id.is_valid_segment() {
+                return Err(Error::Config(format!(
+                    "id de membre '{}' invalide : segment non vide, sans '.' ni espace",
+                    m.id
+                )));
+            }
+            if !ids.insert(m.id.clone()) {
+                return Err(Error::Config(format!("id de membre '{}' en double", m.id)));
+            }
+            if m.url.trim().is_empty() {
+                return Err(Error::Config(format!("url vide pour le membre '{}'", m.id)));
+            }
+            if m.service_user.trim().is_empty() {
+                return Err(Error::Config(format!(
+                    "service_user vide pour le membre '{}'",
+                    m.id
+                )));
+            }
+            let has_key = m.api_key.as_deref().is_some_and(|k| !k.is_empty());
+            let has_pass = m.password.as_deref().is_some_and(|p| !p.is_empty());
+            if !has_key && !has_pass {
+                return Err(Error::Config(format!(
+                    "membre '{}' : au moins un credential requis (api_key ou password du compte de service)",
+                    m.id
+                )));
+            }
         }
         Ok(())
     }

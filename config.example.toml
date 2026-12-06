@@ -25,17 +25,23 @@ allow_nested = false
 
 # Membres du cluster (feuilles). Chaque membre expose un compte de service
 # au périmètre réduit ; jamais les credentials des utilisateurs finaux.
+# Au moins un credential par membre : `api_key` (membre OpenSubsonic) ou
+# `password` (auth token legacy u/s/t — seule auth d'un Subsonic pur 1.13+).
+# Voir config.subsonic.example.toml pour un manifeste minimal mono-membre NAS.
 [[members]]
 id = "navidrome-maison"
 url = "https://nd.szklarek.fr"
 transport = "direct"        # "direct" (302 signée) ou "relay" (flux via le Hub, ex. NAT)
 service_user = "subnet"
-# Auth machine-à-machine OpenSubsonic (apiKeyAuthentication) ou token legacy.
+# Auth machine-à-machine OpenSubsonic (apiKeyAuthentication).
 api_key = "..."
+# password = "..."          # alternative : auth token legacy (Subsonic pur)
 
 [[members]]
 id = "gonic-ami"
 url = "https://gonic.example.tld"
 transport = "relay"
 service_user = "subnet"
-api_key = "..."
+# Gonic sans apiKeyAuthentication : laisser api_key absent, utiliser password.
+# api_key = "..."
+password = "..."

@@ -96,6 +96,38 @@ impl IndexStore {
         Ok(rows.iter().map(row_to_entry).collect())
     }
 
+    /// Supprime toutes les entrées d'un membre (rescan complet : l'index est
+    /// un cache, pas une source de vérité — invariant §5). Retourne le nombre
+    /// de lignes supprimées. Appelé aussi quand un membre quitte le cluster,
+    /// pour ne pas laisser d'entrées orphelines persistantes.
+    pub async fn delete_member(&self, member: &MemberId) -> Result<u64> {
+        let res = sqlx::query("DELETE FROM index_entries WHERE member = ?")
+            .bind(member.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Nombre total d'entrées de l'index.
+    pub async fn count(&self) -> Result<i64> {
+        let row = sqlx::query("SELECT COUNT(*) AS n FROM index_entries")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.get::<i64, _>("n"))
+    }
+
+    /// Nombre d'entrées d'un membre par statut de match (ex. mode dégradé).
+    pub async fn count_by_status(&self, member: &MemberId, status: MatchStatus) -> Result<i64> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) AS n FROM index_entries WHERE member = ? AND match_status = ?",
+        )
+        .bind(member.to_string())
+        .bind(match_status_str(status))
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.get::<i64, _>("n"))
+    }
+
     /// Recherche plein texte simple sur titre/artiste/album.
     pub async fn search(&self, query: &str, limit: i64) -> Result<Vec<IndexEntry>> {
         let like = format!("%{query}%");
