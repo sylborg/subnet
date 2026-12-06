@@ -119,8 +119,7 @@ impl Scanner {
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await.expect("semaphore");
                 let detail = with_retry("getAlbum", || client.get_album(&album_id)).await?;
-                let mut count = 0usize;
-                let mut degraded = 0usize;
+                let mut entries = Vec::with_capacity(detail.song.len());
                 for song in &detail.song {
                     let mbid = song.music_brainz_id.clone().map(MusicBrainzId);
                     let match_status = if mbid.is_some() {
@@ -130,10 +129,7 @@ impl Scanner {
                         // titre/artiste/année, tracé mode dégradé.
                         MatchStatus::Heuristic
                     };
-                    if match_status.is_degraded() {
-                        degraded += 1;
-                    }
-                    let entry = IndexEntry {
+                    entries.push(IndexEntry {
                         mbid,
                         member: member_id.clone(),
                         local_id: LocalId(song.id.clone()),
@@ -145,10 +141,15 @@ impl Scanner {
                         album: song.album.clone().unwrap_or_else(|| detail.name.clone()),
                         year: song.year.or(detail.year),
                         match_status,
-                    };
-                    store.upsert(&entry).await?;
-                    count += 1;
+                    });
                 }
+                let degraded = entries
+                    .iter()
+                    .filter(|e| e.match_status.is_degraded())
+                    .count();
+                let count = entries.len();
+                // Une transaction par album (commit groupé, cf. upsert_batch).
+                store.upsert_batch(&entries).await?;
                 Ok((count, degraded))
             });
         }

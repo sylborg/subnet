@@ -15,7 +15,15 @@ pub struct IndexStore {
 
 impl IndexStore {
     pub async fn connect(database_url: &str) -> Result<Self> {
-        let pool = SqlitePool::connect(database_url).await?;
+        // WAL + synchronous=NORMAL : un commit ne fsync plus à chaque requête
+        // (sinon ~1 s par INSERT sur disque lent → scan interminable).
+        // busy_timeout : évite les SQLITE_BUSY avec la concurrence du scan.
+        use std::str::FromStr;
+        let options = sqlx::sqlite::SqliteConnectOptions::from_str(database_url)?
+            .pragma("journal_mode", "WAL")
+            .pragma("synchronous", "NORMAL")
+            .pragma("busy_timeout", "5000");
+        let pool = SqlitePool::connect_with(options).await?;
         Ok(Self { pool })
     }
 
@@ -25,6 +33,15 @@ impl IndexStore {
     }
 
     pub async fn migrate(&self) -> Result<()> {
+        // Best-effort pour les pools passés via `from_pool` (tests en mémoire) ;
+        // `connect` pose déjà ces PRAGMA par connexion via SqliteConnectOptions.
+        for pragma in [
+            "PRAGMA journal_mode=WAL",
+            "PRAGMA synchronous=NORMAL",
+            "PRAGMA busy_timeout=5000",
+        ] {
+            let _ = sqlx::query(pragma).execute(&self.pool).await;
+        }
         sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS index_entries (
                 mbid TEXT,
@@ -47,27 +64,39 @@ impl IndexStore {
     }
 
     pub async fn upsert(&self, e: &IndexEntry) -> Result<()> {
+        self.upsert_batch(std::slice::from_ref(e)).await
+    }
+
+    /// Upsert d'un lot d'entrées dans **une seule transaction** (un commit
+    /// pour tout le lot) : indispensable pour la perf du scan (~10k+ entrées).
+    pub async fn upsert_batch(&self, entries: &[IndexEntry]) -> Result<()> {
         // Invariant (docs/ai/invariants.md §1) : la provenance stockée en base
         // respecte le schéma d'encodage — un segment invalide (vide, avec '.'
         // ou un espace) est rejeté, jamais écrit.
-        e.composed_id()
-            .validate()
-            .map_err(|err| Error::Config(format!("id composé non stockable en base : {err}")))?;
-        sqlx::query(
-            r#"INSERT OR REPLACE INTO index_entries
-               (mbid, member, local_id, title, artist, album, year, match_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
-        )
-        .bind(e.mbid.as_ref().map(|m| m.to_string()))
-        .bind(e.member.to_string())
-        .bind(e.local_id.to_string())
-        .bind(&e.title)
-        .bind(&e.artist)
-        .bind(&e.album)
-        .bind(e.year)
-        .bind(match_status_str(e.match_status))
-        .execute(&self.pool)
-        .await?;
+        for e in entries {
+            e.composed_id().validate().map_err(|err| {
+                Error::Config(format!("id composé non stockable en base : {err}"))
+            })?;
+        }
+        let mut tx = self.pool.begin().await?;
+        for e in entries {
+            sqlx::query(
+                r#"INSERT OR REPLACE INTO index_entries
+                   (mbid, member, local_id, title, artist, album, year, match_status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+            )
+            .bind(e.mbid.as_ref().map(|m| m.to_string()))
+            .bind(e.member.to_string())
+            .bind(e.local_id.to_string())
+            .bind(&e.title)
+            .bind(&e.artist)
+            .bind(&e.album)
+            .bind(e.year)
+            .bind(match_status_str(e.match_status))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -223,6 +252,56 @@ mod tests {
         assert_eq!(found[0].member, MemberId("navidrome1".into()));
         assert_eq!(found[0].local_id, LocalId("tr-42".into()));
         assert_eq!(found[0].composed_id(), parsed);
+    }
+
+    /// Lot de 500 entrées écrit en une transaction ; un segment invalide
+    /// dans le lot rejette tout le lot (rien n'est écrit).
+    #[tokio::test]
+    async fn upsert_batch_ecrit_le_lot_et_rejette_si_invalide() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let entries: Vec<IndexEntry> = (0..500)
+            .map(|i| IndexEntry {
+                local_id: LocalId(format!("so-{i}")),
+                ..entry("navidrome1", "x")
+            })
+            .collect();
+        store.upsert_batch(&entries).await.expect("batch");
+        assert_eq!(store.count().await.unwrap(), 500);
+
+        // Un lot contenant un segment invalide est rejeté intégralement.
+        let mut bad = entries.clone();
+        bad.push(IndexEntry {
+            local_id: LocalId("so.bad".into()),
+            ..entry("navidrome1", "x")
+        });
+        assert!(store.upsert_batch(&bad).await.is_err());
+        assert_eq!(store.count().await.unwrap(), 500, "lot invalide non écrit");
+    }
+
+    /// Bench manuel (pas un assert de temps) : 2000 entrées par lots de 100
+    /// dans une vraie base fichier (WAL) — à lancer avec
+    /// `cargo test --lib bench -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "bench manuel"]
+    async fn bench_upsert_batch_2000() {
+        let path = std::env::temp_dir().join(format!("subnet-bench-{}.db", std::process::id()));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let store = IndexStore::connect(&url).await.unwrap();
+        store.migrate().await.unwrap();
+        let entries: Vec<IndexEntry> = (0..2000)
+            .map(|i| IndexEntry {
+                local_id: LocalId(format!("so-{i}")),
+                ..entry("nas", "x")
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for chunk in entries.chunks(100) {
+            store.upsert_batch(chunk).await.unwrap();
+        }
+        let elapsed = start.elapsed();
+        println!("2000 entrées (20 lots de 100) en {elapsed:?}");
+        assert_eq!(store.count().await.unwrap(), 2000);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
