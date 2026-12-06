@@ -76,9 +76,7 @@ impl Auth {
 /// choix d'algorithme face à un serveur Subsonic pur. Ne pas "corriger" en SHA :
 /// le serveur refuserait le token (code 40).
 pub fn md5_hex(data: impl AsRef<[u8]>) -> String {
-    // NOSONAR (rust:S4790): MD5 requis par la spec Subsonic (auth token legacy),
-    // pas un hash de sécurité local — faux positif.
-    let mut hasher = Md5::new();
+    let mut hasher = Md5::new(); // NOSONAR (rust:S4790): MD5 imposé par la spec Subsonic legacy (auth token), faux positif
     hasher.update(data.as_ref());
     hex::encode(hasher.finalize())
 }
