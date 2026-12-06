@@ -46,8 +46,18 @@ fn targets() -> Vec<Target> {
             out.push(mk(name, &url, &user, &pass, &key));
         }
     };
-    push(&mut out, "navidrome", "SUBNET_TEST_NAVIDROME_URL", "SUBNET_TEST_NAVIDROME");
-    push(&mut out, "gonic", "SUBNET_TEST_GONIC_URL", "SUBNET_TEST_GONIC");
+    push(
+        &mut out,
+        "navidrome",
+        "SUBNET_TEST_NAVIDROME_URL",
+        "SUBNET_TEST_NAVIDROME",
+    );
+    push(
+        &mut out,
+        "gonic",
+        "SUBNET_TEST_GONIC_URL",
+        "SUBNET_TEST_GONIC",
+    );
     out
 }
 
@@ -60,7 +70,10 @@ async fn against_real_servers() {
         eprintln!("=== {} ({}) ===", t.name, t.client.base_url());
 
         // ping
-        t.client.ping().await.unwrap_or_else(|e| panic!("{}: ping: {e}", t.name));
+        t.client
+            .ping()
+            .await
+            .unwrap_or_else(|e| panic!("{}: ping: {e}", t.name));
 
         // getOpenSubsonicExtensions
         let exts = t
@@ -68,11 +81,23 @@ async fn against_real_servers() {
             .get_open_subsonic_extensions()
             .await
             .unwrap_or_else(|e| panic!("{}: extensions: {e}", t.name));
-        eprintln!("{}: extensions = {:?}", t.name, exts.iter().map(|e| &e.name).collect::<Vec<_>>());
+        eprintln!(
+            "{}: extensions = {:?}",
+            t.name,
+            exts.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
 
         // getArtists
-        let artists = t.client.get_artists().await.unwrap_or_else(|e| panic!("{}: getArtists: {e}", t.name));
-        eprintln!("{}: {} artiste(s)", t.name, artists.index.iter().map(|i| i.artist.len()).sum::<usize>());
+        let artists = t
+            .client
+            .get_artists()
+            .await
+            .unwrap_or_else(|e| panic!("{}: getArtists: {e}", t.name));
+        eprintln!(
+            "{}: {} artiste(s)",
+            t.name,
+            artists.index.iter().map(|i| i.artist.len()).sum::<usize>()
+        );
 
         // getAlbumList2
         let albums = t

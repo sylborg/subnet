@@ -22,7 +22,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/rest/ping", get(ping))
         .route("/rest/ping.view", get(ping))
-        .route("/rest/getOpenSubsonicExtensions", get(open_subsonic_extensions))
+        .route(
+            "/rest/getOpenSubsonicExtensions",
+            get(open_subsonic_extensions),
+        )
         .route("/rest/search3", get(search3))
         .route("/rest/stream", get(stream))
         .route("/rest/stream/{id}", get(stream_by_id))
@@ -41,7 +44,9 @@ async fn ping(State(_state): State<AppState>) -> Json<Value> {
 
 async fn open_subsonic_extensions(State(state): State<AppState>) -> Json<Value> {
     let extensions = state.registry.capabilities().await;
-    Json(subsonic::ok(json!({ "openSubsonicExtensions": extensions })))
+    Json(subsonic::ok(
+        json!({ "openSubsonicExtensions": extensions }),
+    ))
 }
 
 async fn search3(
@@ -50,7 +55,10 @@ async fn search3(
 ) -> Result<Json<Value>> {
     let query = params.get("query").cloned().unwrap_or_default();
     let parse = |k: &str, default: i64| {
-        params.get(k).and_then(|v| v.parse().ok()).unwrap_or(default)
+        params
+            .get(k)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
     };
     let results = state
         .query
@@ -95,7 +103,12 @@ async fn stream_id(
         .parse::<ComposedId>()
         .map_err(|e| Error::Config(format!("id invalide '{id}': {e}")))?;
     // v1 : l'utilisateur Hub vient du paramètre standard `u`.
-    let user = HubUser(params.get("u").cloned().unwrap_or_else(|| "anonymous".into()));
+    let user = HubUser(
+        params
+            .get("u")
+            .cloned()
+            .unwrap_or_else(|| "anonymous".into()),
+    );
     match state.stream.resolve(&composed, &user).await? {
         StreamDecision::RedirectSigned { url } => Ok(Redirect::temporary(&url).into_response()),
         StreamDecision::Relay => {
@@ -115,8 +128,8 @@ async fn notify(State(state): State<AppState>) -> Json<Value> {
 
 /// Convertit une réponse `reqwest` (flux amont) en réponse axum streamée.
 fn into_axum_response(upstream: reqwest::Response) -> Response {
-    let status = StatusCode::from_u16(upstream.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
     for (name, value) in upstream.headers() {
         builder = builder.header(name, value);

@@ -67,11 +67,7 @@ impl StreamRouter {
     }
 
     /// Relais : récupère le flux sur le membre et le stream vers le client.
-    pub async fn relay(
-        &self,
-        id: &ComposedId,
-        range: Option<&str>,
-    ) -> Result<reqwest::Response> {
+    pub async fn relay(&self, id: &ComposedId, range: Option<&str>) -> Result<reqwest::Response> {
         let member = self
             .registry
             .get(&id.member)
