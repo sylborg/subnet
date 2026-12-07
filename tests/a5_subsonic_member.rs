@@ -792,6 +792,79 @@ password = "x"
     }
 }
 
+/// Issue #36 (N1) : l'apiKey du compte de service ne doit jamais apparaître
+/// dans une erreur reqwest — l'URL (query comprise) est retirée à la
+/// conversion (`without_url`), donc ni les logs ni une réponse client ne
+/// peuvent la fuiter. Cible : 127.0.0.1:9 (port fermé), aucun membre réel.
+#[tokio::test]
+async fn client_error_never_contains_url_or_api_key() {
+    use subnet::client::auth::Auth;
+    use subnet::client::OpenSubsonicClient;
+
+    let client = OpenSubsonicClient::new("http://127.0.0.1:9", Auth::api_key("SECRET-SERVICE-KEY"));
+    let err = client
+        .fetch_binary("getCoverArt", &[("id", "al-1".to_string())], None)
+        .await
+        .expect_err("port 9 fermé → erreur transport");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("SECRET-SERVICE-KEY"),
+        "l'apiKey fuit dans l'erreur: {msg}"
+    );
+    assert!(
+        !msg.contains("apiKey"),
+        "la query fuit dans l'erreur: {msg}"
+    );
+    assert!(
+        !msg.contains("127.0.0.1:9"),
+        "l'URL fuit dans l'erreur: {msg}"
+    );
+}
+
+/// Issue #36 (N1), de bout en bout : membre injoignable (relay) → la 502
+/// renvoyée au client est générique et ne contient ni l'apiKey du compte de
+/// service, ni l'URL interne, ni aucun détail de l'erreur amont.
+#[tokio::test]
+async fn facade_error_response_does_not_leak_service_credentials() {
+    let mut cfg = test_config("http://127.0.0.1:9", Transport::Relay);
+    // Membre OpenSubsonic avec apiKey : c'est cette clé qu'il ne faut pas fuiter.
+    cfg.members[0].api_key = Some("SECRET-SERVICE-KEY".to_string());
+    cfg.members[0].password = None;
+    let state = AppState::build(cfg).await.expect("build du Hub");
+    let hub = spawn_hub(state).await;
+    let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
+
+    let resp = http
+        .get(format!(
+            "{hub}/rest/stream?id=nas.so-1&v=1.16.1&c=test&f=json&{auth}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 502, "membre injoignable → 502");
+    let body = resp.text().await.unwrap();
+    assert!(
+        !body.contains("SECRET-SERVICE-KEY"),
+        "l'apiKey fuit dans la réponse 502: {body}"
+    );
+    assert!(
+        !body.contains("apiKey"),
+        "la query fuit dans la réponse: {body}"
+    );
+    assert!(
+        !body.contains("127.0.0.1:9"),
+        "l'URL interne fuit dans la réponse: {body}"
+    );
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["subsonic-response"]["status"], "failed");
+    assert_eq!(v["subsonic-response"]["error"]["code"], 0);
+    assert_eq!(
+        v["subsonic-response"]["error"]["message"], "erreur interne du Hub",
+        "message générique attendu, pas le détail interne"
+    );
+}
+
 /// Helper de confort : construit une entrée d'index (évite la répétition).
 fn entry(member: &str, local: &str) -> IndexEntry {
     IndexEntry {
