@@ -192,29 +192,33 @@ Points sains du rapport initial **retirés ou nuancés** :
 
 ## Non évalués
 
-- **Création des issues GitHub** : non faite à ce stade. Le rapport initial signalait un 403 (`issues:write` absent). La liste ci-dessous est prête et sera créée après accord du propriétaire du dépôt.
 - **Comportement des membres réels face à une redirection ou à `subnetToken`** : non testé (interdiction d'appels réels). N2 est démontré par lecture des sources de reqwest, pas par exécution.
 - **Détails de RUSTSEC-2026-0620** au-delà du titre et de la version corrigée : la non-atteignabilité repose sur le `cfg(nightly)` du code 4.1.3, pas sur le texte de l'advisory.
 - **Fuzzing** de `ComposedId` et `StreamToken` : non réalisé.
 
 ## Issues créées
 
-Aucune pour l'instant (en attente d'accord, voir « Non évalués »). Issues à créer, une par constat, en remplacement de la liste du rapport initial :
+Le 2026-12-07, après re-confirmation des constats par relecture du code et accord du propriétaire du dépôt, les constats de sévérité **critique et élevée** ont été tracés en issues (labels `security`, `audit-2026-12-06`) :
 
-1. C1 (critique) — facade sans authentification : relais anonyme + énumération via `search3`.
-2. N1 (élevée) — apiKey du compte de service dans les réponses 502 et les logs (`reqwest::Error` affiche l'URL).
-3. N2 (élevée) — SSRF par redirection suivie lors du relais + header apiKey transmis à l'hôte de redirection.
-4. C4 (moyenne) — `StreamToken::verify` jamais appelé ; mode direct non fonctionnel.
-5. C10 (moyenne) — `/notify` non authentifié : amplification vers tous les membres.
-6. N3 (moyenne) — `search3` sans borne (`songCount=-1` déverse tout l'index).
-7. C3 (faible) — `id.local` non encodé dans la 302.
-8. C5 (faible, bloquant avant de câbler `verify`) — collision du payload HMAC, aggravée par `u`.
-9. C6 (faible) — TTL non borné, panic sur TTL énorme, secret HMAC vide ou nul accepté.
-10. C7 (faible) — header apiKey hors spec à supprimer (la spec définit seulement la query).
-11. C8 (faible) — `Debug` dérivé sur les secrets.
-12. C9 (faible) — relais : allowlist des headers.
-13. N4 (faible) — aucun timeout Hub→membre ; verrou en écriture du registre conservé pendant les pings.
-14. N5 (faible, conception) — interdire `stream_url()` (credentials du compte de service) dans la 302.
-15. C2 résiduel (faible) — valider `member.url` (https, IP non internes) avant tout manifeste externe.
-16. D1 (faible) — RUSTSEC-2026-0620 : montée majeure d'`ed25519-dalek` (pas de `cargo update` possible).
-17. D2 (faible) — RUSTSEC-2026-0459 : montée de `sqlx` (pas de `cargo update` possible).
+| Issue | Sévérité | Constat |
+|---|---|---|
+| [#35](https://github.com/sylborg/subnet/issues/35) | Critique | C1 — facade sans authentification : relais anonyme + énumération via `search3` |
+| [#36](https://github.com/sylborg/subnet/issues/36) | Élevée | N1 — apiKey du compte de service dans les réponses 502 et les logs |
+| [#37](https://github.com/sylborg/subnet/issues/37) | Élevée | N2 — SSRF par redirection suivie lors du relais + header apiKey transmis à l'hôte de redirection |
+
+Les constats de sévérité moyenne/faible restent à tracer (une issue par constat) :
+
+1. C4 (moyenne) — `StreamToken::verify` jamais appelé ; mode direct non fonctionnel.
+2. C10 (moyenne) — `/notify` non authentifié : amplification vers tous les membres.
+3. N3 (moyenne) — `search3` sans borne (`songCount=-1` déverse tout l'index).
+4. C3 (faible) — `id.local` non encodé dans la 302.
+5. C5 (faible, bloquant avant de câbler `verify`) — collision du payload HMAC, aggravée par `u`.
+6. C6 (faible) — TTL non borné, panic sur TTL énorme, secret HMAC vide ou nul accepté.
+7. C7 (faible) — header apiKey hors spec à supprimer (la spec définit seulement la query).
+8. C8 (faible) — `Debug` dérivé sur les secrets.
+9. C9 (faible) — relais : allowlist des headers.
+10. N4 (faible) — aucun timeout Hub→membre ; verrou en écriture du registre conservé pendant les pings.
+11. N5 (faible, conception) — interdire `stream_url()` (credentials du compte de service) dans la 302.
+12. C2 résiduel (faible) — valider `member.url` (https, IP non internes) avant tout manifeste externe.
+13. D1 (faible) — RUSTSEC-2026-0620 : montée majeure d'`ed25519-dalek` (pas de `cargo update` possible).
+14. D2 (faible) — RUSTSEC-2026-0459 : montée de `sqlx` (pas de `cargo update` possible).
