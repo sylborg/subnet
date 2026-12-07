@@ -35,6 +35,12 @@ scan_interval_secs = 3600
 # v1 : imbrication de clusters interdite (profondeur 1).
 allow_nested = false
 
+# Utilisateur du Hub (client final) : la facade exige une auth Subsonic
+# standard (token legacy u/s/t ou apiKey) sur tous les /rest/*.
+[[users]]
+name = "alice"
+password = "change-me"
+
 # Membre unique : le Subsonic du NAS. Compte de service dédié, à périmètre
 # réduit (créé côté Subsonic, ex. via l'admin : user "subnet") — jamais les
 # credentials des utilisateurs finaux.

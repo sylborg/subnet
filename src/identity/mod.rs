@@ -6,12 +6,34 @@
 
 use std::collections::HashMap;
 
+use crate::client::auth::md5_hex;
 use crate::config::Config;
 use crate::domain::MemberId;
 
 /// Utilisateur du Hub (vu par la facade).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HubUser(pub String);
+
+/// Credentials d'un utilisateur du Hub, côté facade.
+#[derive(Debug, Clone)]
+struct UserAuth {
+    password: Option<String>,
+    api_key: Option<String>,
+}
+
+/// Comparaison de chaînes en temps constant (évite la fuite par timing
+/// sur la vérification des tokens — invariant §3).
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut acc = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        acc |= x ^ y;
+    }
+    acc == 0
+}
 
 /// Compte de service d'un membre, utilisé par le Hub côté client.
 #[derive(Debug, Clone)]
@@ -25,12 +47,27 @@ pub struct ServiceAccount {
 }
 
 pub struct IdentityManager {
+    /// Credentials des utilisateurs du Hub (auth côté facade).
+    users: HashMap<HubUser, UserAuth>,
     /// user Hub → (membre → compte de service). `"*"` = mapping par défaut.
     mappings: HashMap<HubUser, HashMap<MemberId, ServiceAccount>>,
 }
 
 impl IdentityManager {
     pub fn from_config(config: &Config) -> Self {
+        let users = config
+            .users
+            .iter()
+            .map(|u| {
+                (
+                    HubUser(u.name.clone()),
+                    UserAuth {
+                        password: u.password.clone(),
+                        api_key: u.api_key.clone(),
+                    },
+                )
+            })
+            .collect();
         // v1 : un seul mapping par défaut, identique pour tous les users Hub :
         // le compte de service de chaque membre.
         let mut default: HashMap<MemberId, ServiceAccount> = HashMap::new();
@@ -45,7 +82,31 @@ impl IdentityManager {
         }
         let mut mappings = HashMap::new();
         mappings.insert(HubUser("*".into()), default);
-        Self { mappings }
+        Self { users, mappings }
+    }
+
+    /// Authentifie un client de la facade à partir des paramètres de la
+    /// requête : `apiKey` (extension OpenSubsonic) prioritaire, sinon token
+    /// legacy `u`/`s`/`t` avec `t = md5hex(password + s)`. Retourne
+    /// l'utilisateur Hub si les credentials sont valides, `None` sinon.
+    ///
+    /// Le `u` non authentifié ne sert jamais d'identité : sans vérification
+    /// de `s`/`t` ou `apiKey`, aucun utilisateur n'est résolu.
+    pub fn authenticate(&self, params: &HashMap<String, String>) -> Option<HubUser> {
+        if let Some(key) = params.get("apiKey").filter(|k| !k.is_empty()) {
+            return self
+                .users
+                .iter()
+                .find(|(_, auth)| auth.api_key.as_deref().is_some_and(|k| ct_eq(k, key)))
+                .map(|(user, _)| user.clone());
+        }
+        let user = params.get("u")?;
+        let salt = params.get("s")?;
+        let token = params.get("t")?;
+        let auth = self.users.get(&HubUser(user.clone()))?;
+        let password = auth.password.as_deref()?;
+        let expected = md5_hex(format!("{password}{salt}"));
+        ct_eq(&expected, token).then(|| HubUser(user.clone()))
     }
 
     /// Compte de service à utiliser pour `user` sur `member`.

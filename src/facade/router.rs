@@ -3,12 +3,17 @@
 //! v1 (profondeur 1) : les endpoints noyau sont acheminés vers les membres
 //! sains (proxy + réécriture des IDs en IDs composés, cf. [`super::proxy`]) ;
 //! `stream`/`download` passent par le routeur de flux (302 signée / relais).
+//!
+//! **Authentification** (issue #35) : toutes les routes `/rest/*` exigent un
+//! client authentifié (apiKey ou token legacy `u`/`s`/`t`, vérifié par
+//! [`crate::identity::IdentityManager`]) — middleware [`require_auth`].
 
 use std::collections::HashMap;
 
 use axum::body::Body;
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{FromRequestParts, OriginalUri, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -24,7 +29,10 @@ use super::proxy;
 use super::subsonic;
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    // Toutes les routes `/rest/*` passent par le middleware d'authentification
+    // (issue #35) : aucun endpoint de la facade n'est servi sans credentials
+    // valides. `/notify` (fédération inter-serveurs) est hors périmètre ici.
+    let api = Router::new()
         .route("/rest/ping", get(ping))
         .route("/rest/ping.view", get(ping))
         .route(
@@ -53,8 +61,92 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/download/{id}", get(stream_by_id))
         .route("/rest/getCoverArt", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+    Router::new()
+        .merge(api)
         .route("/notify", post(notify))
         .with_state(state)
+}
+
+/// Middleware d'authentification de la facade : résout l'utilisateur Hub via
+/// `IdentityManager::authenticate` (apiKey ou token legacy `u`/`s`/`t`) et
+/// l'insère dans les extensions de la requête. Sans credentials valides →
+/// 401, code Subsonic 40. Le `u` seul ne suffit jamais.
+async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let params = parse_query(req.uri().query().unwrap_or(""));
+    match state.identity.authenticate(&params) {
+        Some(user) => {
+            req.extensions_mut().insert(user);
+            next.run(req).await
+        }
+        None => Error::Unauthorized.into_response(),
+    }
+}
+
+/// Utilisateur Hub authentifié par le middleware [`require_auth`].
+pub struct AuthUser(pub HubUser);
+
+impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
+    type Rejection = Error;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self> {
+        parts
+            .extensions
+            .get::<HubUser>()
+            .cloned()
+            .map(AuthUser)
+            .ok_or(Error::Unauthorized)
+    }
+}
+
+/// Parse une query string (`a=1&b=hello%20world`) en map, avec décodage
+/// percent-encoding et `+` → espace.
+fn parse_query(query: &str) -> HashMap<String, String> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (percent_decode(k), percent_decode(v))
+        })
+        .collect()
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let decoded = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+                match decoded {
+                    Some(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    None => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 async fn ping(State(_state): State<AppState>) -> Json<Value> {
@@ -173,6 +265,7 @@ async fn search3(
 
 async fn stream(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response> {
@@ -180,34 +273,30 @@ async fn stream(
         .get("id")
         .cloned()
         .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
-    stream_id(state, &id, &params, &headers).await
+    stream_id(state, auth.0, &id, &headers).await
 }
 
 async fn stream_by_id(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(_params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    stream_id(state, &id, &params, &headers).await
+    stream_id(state, auth.0, &id, &headers).await
 }
 
 async fn stream_id(
     state: AppState,
+    user: HubUser,
     id: &str,
-    params: &HashMap<String, String>,
     headers: &HeaderMap,
 ) -> Result<Response> {
     let composed = id
         .parse::<ComposedId>()
         .map_err(|e| Error::BadRequest(format!("id invalide '{id}': {e}")))?;
-    // v1 : l'utilisateur Hub vient du paramètre standard `u`.
-    let user = HubUser(
-        params
-            .get("u")
-            .cloned()
-            .unwrap_or_else(|| "anonymous".into()),
-    );
+    // L'utilisateur Hub est l'utilisateur **authentifié** par le middleware
+    // (jamais le `u` brut de la requête).
     match state.stream.resolve(&composed, &user).await? {
         StreamDecision::RedirectSigned { url } => Ok(Redirect::temporary(&url).into_response()),
         StreamDecision::Relay => {
