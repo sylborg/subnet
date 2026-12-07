@@ -2,9 +2,6 @@
 
 use md5::{Digest, Md5};
 use rand_core::{OsRng, RngCore};
-use reqwest::RequestBuilder;
-
-use super::API_KEY_HEADER;
 
 #[derive(Debug, Clone)]
 pub enum Auth {
@@ -14,9 +11,10 @@ pub enum Auth {
         salt: String,
         token: String,
     },
-    /// Extension OpenSubsonic `apiKeyAuthentication` : envoyée en query param
-    /// `apiKey` **et** en header `x-open-subsonic-api-key` (Navidrome lit le query
-    /// param et refuse tout autre credential — notamment `u` — avec apiKey).
+    /// Extension OpenSubsonic `apiKeyAuthentication` : envoyée **uniquement**
+    /// en query param `apiKey` — seule forme définie par la spec (aucun
+    /// header). Un header custom hors spec serait transmis tel quel par
+    /// reqwest à l'hôte d'une redirection (SSRF, issue #37).
     ApiKey(String),
 }
 
@@ -57,14 +55,6 @@ impl Auth {
                 ("t".to_string(), token.clone()),
             ],
             Auth::ApiKey(key) => vec![("apiKey".to_string(), key.clone())],
-        }
-    }
-
-    /// Headers apportés par l'auth (apiKey, pour les serveurs spec-only header).
-    pub fn apply_headers(&self, req: RequestBuilder) -> RequestBuilder {
-        match self {
-            Auth::ApiKey(key) => req.header(API_KEY_HEADER, key),
-            Auth::Token { .. } => req,
         }
     }
 }

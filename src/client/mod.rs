@@ -7,7 +7,13 @@
 //! Deux modes d'auth :
 //! - [`Auth::Token`] : auth legacy Subsonic (`u` + `s` + `t = md5(password+salt)`)
 //! - [`Auth::ApiKey`] : extension OpenSubsonic `apiKeyAuthentication`
-//!   (header `x-open-subsonic-api-key`, auth machine-à-machine)
+//!   (paramètre query `apiKey` — seule forme définie par la spec, aucun header)
+//!
+//! **Anti-SSRF (issue #37)** : le client HTTP du Hub ne suit **jamais** les
+//! redirections (`redirect::Policy::none()`) et toute réponse 3xx d'un membre
+//! est refusée ([`ClientError::RedirectRefused`]) — un membre compromis ne
+//! peut pas faire interroger au Hub des adresses internes (169.254.169.254,
+//! admin local…) ni exfiltrer de credentials via une redirection.
 
 pub mod auth;
 pub mod models;
@@ -22,8 +28,6 @@ use models::*;
 
 /// Version de l'API demandée dans le paramètre `v`.
 pub const API_VERSION: &str = "1.16.1";
-/// Header OpenSubsonic pour l'auth par apiKey.
-pub const API_KEY_HEADER: &str = "x-open-subsonic-api-key";
 
 /// Codes d'erreur standard de l'API Subsonic.
 pub mod error_codes {
@@ -44,6 +48,10 @@ pub enum ClientError {
     HttpStatus(reqwest::StatusCode),
     #[error("transport : {0}")]
     Http(reqwest::Error),
+    #[error(
+        "redirection {0} refusée (anti-SSRF) : le Hub ne suit jamais les redirections d'un membre"
+    )]
+    RedirectRefused(reqwest::StatusCode),
     #[error("décodage de la réponse : {0}")]
     Decode(#[from] serde_json::Error),
 }
@@ -147,7 +155,15 @@ pub struct OpenSubsonicClient {
 
 impl OpenSubsonicClient {
     pub fn new(base_url: impl Into<String>, auth: Auth) -> Self {
-        Self::with_client(base_url, auth, reqwest::Client::new())
+        Self::with_client(base_url, auth, Self::safe_http_client())
+    }
+
+    /// Client HTTP du Hub : **aucune redirection suivie** (anti-SSRF, #37).
+    fn safe_http_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
     }
 
     /// Client avec un timeout de requête explicite (évite d'attendre
@@ -158,9 +174,10 @@ impl OpenSubsonicClient {
         timeout: std::time::Duration,
     ) -> Self {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| Self::safe_http_client());
         Self::with_client(base_url, auth, http)
     }
 
@@ -193,9 +210,13 @@ impl OpenSubsonicClient {
         let url = format!("{}/rest/{}", self.base_url, path);
         let mut query = self.base_query();
         query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
-        let mut req = self.http.get(&url).query(&query);
-        req = self.auth.apply_headers(req);
+        let req = self.http.get(&url).query(&query);
         let resp = req.send().await?;
+        // Anti-SSRF (#37) : une redirection d'un membre n'est jamais suivie
+        // ni transmise telle quelle — refus propre.
+        if resp.status().is_redirection() {
+            return Err(ClientError::RedirectRefused(resp.status()));
+        }
         if !resp.status().is_success() {
             return Err(ClientError::HttpStatus(resp.status()));
         }
@@ -254,12 +275,15 @@ impl OpenSubsonicClient {
         query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
         // Un flux binaire ne demande pas f=json, mais le garder ne change rien côté spec.
         let mut req = self.http.get(&url).query(&query);
-        req = self.auth.apply_headers(req);
         if let Some(range) = range {
             req = req.header(reqwest::header::RANGE, range);
         }
         let resp = req.send().await?;
         let status = resp.status();
+        // Anti-SSRF (#37) : idem, aucune redirection suivie.
+        if status.is_redirection() {
+            return Err(ClientError::RedirectRefused(status));
+        }
         let is_json = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)

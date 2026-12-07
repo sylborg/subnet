@@ -865,6 +865,66 @@ async fn facade_error_response_does_not_leak_service_credentials() {
     );
 }
 
+/// Issue #37 (N2) : validation anti-SSRF des `member.url` à la config —
+/// https accepté, http uniquement en local, link-local/multicast refusés,
+/// schémas exotiques refusés.
+#[tokio::test]
+async fn config_member_url_is_validated_against_ssrf() {
+    let dir = std::env::temp_dir();
+    let base = |url: &str| {
+        format!(
+            r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite://test.db?mode=rwc"
+manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+allow_nested = false
+
+[[users]]
+name = "alice"
+password = "x"
+
+[[members]]
+id = "m"
+url = "{url}"
+transport = "direct"
+service_user = "subnet"
+password = "x"
+"#
+        )
+    };
+    let refused = [
+        "http://example.com:4040",         // http vers hôte public
+        "http://169.254.169.254/latest",   // métadonnées cloud en http
+        "https://169.254.169.254/latest",  // idem en https : toujours refusé
+        "http://[fe80::1]:4040",           // link-local v6
+        "http://0.0.0.0:4040",             // non spécifiée
+        "ftp://127.0.0.1:4040",            // schéma refusé
+        "http://192.168.1.10.nip.io:4040", // hostname public malgré IP privée en littéral
+    ];
+    for (i, url) in refused.iter().enumerate() {
+        let path = dir.join(format!("subnet-url-{}-{}.toml", std::process::id(), i));
+        std::fs::write(&path, base(url)).unwrap();
+        let err = Config::load(&path).expect_err(&format!("{url} doit être refusée"));
+        assert!(err.to_string().contains("membre 'm'"), "{url}: {err}");
+        std::fs::remove_file(&path).ok();
+    }
+    let accepted = [
+        "https://nd.example.tld",
+        "http://127.0.0.1:4599",    // loopback (tests / stub local)
+        "http://192.168.1.10:4040", // RFC1918 (NAS en LAN)
+        "http://nas.local:4040",    // mDNS
+    ];
+    for (i, url) in accepted.iter().enumerate() {
+        let path = dir.join(format!("subnet-url-ok-{}-{}.toml", std::process::id(), i));
+        std::fs::write(&path, base(url)).unwrap();
+        Config::load(&path).unwrap_or_else(|e| panic!("{url} doit être acceptée: {e}"));
+        std::fs::remove_file(&path).ok();
+    }
+}
+
 /// Helper de confort : construit une entrée d'index (évite la répétition).
 fn entry(member: &str, local: &str) -> IndexEntry {
     IndexEntry {
