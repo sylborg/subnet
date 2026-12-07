@@ -9,6 +9,8 @@ pub enum Error {
     Config(String),
     #[error("requête invalide : {0}")]
     BadRequest(String),
+    #[error("non autorisé : credentials invalides ou absents")]
+    Unauthorized,
     #[error("membre inconnu : {0}")]
     UnknownMember(String),
     #[error("aucun membre sain disponible (tous les membres sont dégradés)")]
@@ -34,6 +36,8 @@ impl IntoResponse for Error {
         let (status, code) = match &self {
             Error::Config(_) => (StatusCode::BAD_REQUEST, 0),
             Error::BadRequest(_) => (StatusCode::BAD_REQUEST, 10),
+            // Code Subsonic 40 : mauvais username/password (ou apiKey invalide).
+            Error::Unauthorized => (StatusCode::UNAUTHORIZED, 40),
             Error::UnknownMember(_) => (StatusCode::NOT_FOUND, 0),
             Error::NoHealthyMember => (StatusCode::SERVICE_UNAVAILABLE, 0),
             Error::InvalidStreamToken => (StatusCode::FORBIDDEN, 70),

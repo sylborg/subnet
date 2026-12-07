@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{json, Value};
 
 use subnet::app::AppState;
-use subnet::config::{Config, MemberConfig};
+use subnet::client::auth::md5_hex;
+use subnet::config::{Config, MemberConfig, UserConfig};
 use subnet::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use subnet::index::{IndexEntry, MatchStatus};
 use subnet::registry::member::Transport;
@@ -30,6 +31,22 @@ use subnet::subsonic_stub;
 
 const STUB_PASSWORD: &str = "stub-password";
 const MEMBER_ID: &str = "nas";
+
+// Utilisateurs du Hub côté facade (issue #35) : token legacy ou apiKey.
+const ALICE_PASS: &str = "alice-pass";
+const BOB_PASS: &str = "bob-pass";
+const CAROL_API_KEY: &str = "carol-api-key";
+/// Salt fixe pour des tokens reproductibles dans les tests.
+const AUTH_SALT: &str = "abc123";
+
+/// Query d'auth facade pour un utilisateur au mot de passe :
+/// `u`/`s`/`t` avec `t = md5hex(password + s)`.
+fn auth_q(user: &str, pass: &str) -> String {
+    format!(
+        "u={user}&s={AUTH_SALT}&t={}",
+        md5_hex(format!("{pass}{AUTH_SALT}"))
+    )
+}
 
 // --- Helpers ---
 
@@ -58,6 +75,23 @@ fn test_config(member_url: &str, transport: Transport) -> Config {
         scan_interval_secs: 3600,
         member_request_timeout_secs: 120,
         allow_nested: false,
+        users: vec![
+            UserConfig {
+                name: "alice".to_string(),
+                password: Some(ALICE_PASS.to_string()),
+                api_key: None,
+            },
+            UserConfig {
+                name: "bob".to_string(),
+                password: Some(BOB_PASS.to_string()),
+                api_key: None,
+            },
+            UserConfig {
+                name: "carol".to_string(),
+                password: None,
+                api_key: Some(CAROL_API_KEY.to_string()),
+            },
+        ],
         members: vec![MemberConfig {
             id: MEMBER_ID.to_string(),
             url: member_url.to_string(),
@@ -205,9 +239,10 @@ async fn ping_ko_degrades_member_gracefully() {
     // Requête via la facade : enveloppe `failed` propre, pas de crash.
     let hub = spawn_hub(state.clone()).await;
     let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
     let resp = http
         .get(format!(
-            "{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&u=alice"
+            "{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"
         ))
         .send()
         .await
@@ -239,11 +274,12 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     state.scan_now().await.unwrap();
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
 
     // ping de la facade.
     let body = get_json(
         &http,
-        &format!("{hub}/rest/ping.view?v=1.16.1&c=test&f=json"),
+        &format!("{hub}/rest/ping.view?v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
@@ -251,7 +287,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     // getOpenSubsonicExtensions : liste vide (aucune extension côté membre).
     let body = get_json(
         &http,
-        &format!("{hub}/rest/getOpenSubsonicExtensions.view?v=1.16.1&c=test&f=json"),
+        &format!("{hub}/rest/getOpenSubsonicExtensions.view?v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     assert_eq!(
@@ -263,7 +299,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     // search3 : résultats du membre, id composé `nas.so-1`, MBID conservé quand présent.
     let body = get_json(
         &http,
-        &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&u=alice"),
+        &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     let songs = body["subsonic-response"]["searchResult3"]["song"]
@@ -278,7 +314,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     // search3 sans MBID requis : query vide → tout le catalogue, ids composés.
     let body = get_json(
         &http,
-        &format!("{hub}/rest/search3.view?query=&v=1.16.1&c=test&f=json&u=alice"),
+        &format!("{hub}/rest/search3.view?query=&v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     let songs = body["subsonic-response"]["searchResult3"]["song"]
@@ -292,7 +328,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     // getArtists.
     let body = get_json(
         &http,
-        &format!("{hub}/rest/getArtists.view?v=1.16.1&c=test&f=json&u=alice"),
+        &format!("{hub}/rest/getArtists.view?v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     let artists = &body["subsonic-response"]["artists"]["index"][0]["artist"];
@@ -302,7 +338,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     let body = get_json(
         &http,
         &format!(
-            "{hub}/rest/getAlbumList2.view?type=alphabeticalByName&size=10&offset=0&v=1.16.1&c=test&f=json&u=alice"
+            "{hub}/rest/getAlbumList2.view?type=alphabeticalByName&size=10&offset=0&v=1.16.1&c=test&f=json&{auth}"
         ),
     )
     .await;
@@ -316,7 +352,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     // getAlbum (id composé en entrée).
     let body = get_json(
         &http,
-        &format!("{hub}/rest/getAlbum.view?id=nas.al-1&v=1.16.1&c=test&f=json&u=alice"),
+        &format!("{hub}/rest/getAlbum.view?id=nas.al-1&v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     assert_eq!(body["subsonic-response"]["album"]["id"], "nas.al-1");
@@ -329,7 +365,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     // getCoverArt (id composé) → binaire proxied.
     let resp = http
         .get(format!(
-            "{hub}/rest/getCoverArt?id=nas.al-1&size=300&v=1.16.1&c=test&f=json&u=alice"
+            "{hub}/rest/getCoverArt?id=nas.al-1&size=300&v=1.16.1&c=test&f=json&{auth}"
         ))
         .send()
         .await
@@ -352,10 +388,11 @@ async fn stream_302_signed_then_followed_by_client() {
     let secret = vec![0x11u8; 32]; // stream_token_secret du test_config
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
 
     let resp = http
         .get(format!(
-            "{hub}/rest/stream?id=nas.so-1&v=1.16.1&c=test&f=json&u=alice"
+            "{hub}/rest/stream?id=nas.so-1&v=1.16.1&c=test&f=json&{auth}"
         ))
         .send()
         .await
@@ -409,10 +446,11 @@ async fn stream_relay_fallback_end_to_end() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
+    let auth = auth_q("bob", BOB_PASS);
 
     let resp = http
         .get(format!(
-            "{hub}/rest/stream?id=nas.so-2&v=1.16.1&c=test&f=json&u=bob"
+            "{hub}/rest/stream?id=nas.so-2&v=1.16.1&c=test&f=json&{auth}"
         ))
         .send()
         .await
@@ -482,6 +520,10 @@ stream_token_secret = "hex:11111111111111111111111111111111111111111111111111111
 stream_token_ttl_secs = 300
 scan_interval_secs = 3600
 allow_nested = false
+
+[[users]]
+name = "alice"
+password = "change-me"
 
 [[members]]
 id = "nas"
@@ -583,9 +625,10 @@ async fn facade_rejects_bare_local_id() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
     let resp = http
         .get(format!(
-            "{hub}/rest/stream?id=so-1&v=1.16.1&c=test&f=json&u=alice"
+            "{hub}/rest/stream?id=so-1&v=1.16.1&c=test&f=json&{auth}"
         ))
         .send()
         .await
@@ -601,10 +644,11 @@ async fn facade_serves_get_album_list_legacy() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
     let body = get_json(
         &http,
         &format!(
-            "{hub}/rest/getAlbumList.view?type=alphabeticalByName&size=10&offset=0&v=1.16.1&c=test&f=json&u=alice"
+            "{hub}/rest/getAlbumList.view?type=alphabeticalByName&size=10&offset=0&v=1.16.1&c=test&f=json&{auth}"
         ),
     )
     .await;
@@ -613,6 +657,139 @@ async fn facade_serves_get_album_list_legacy() {
         .unwrap();
     assert_eq!(albums.len(), 2);
     assert_eq!(albums[0]["id"], "nas.al-1");
+}
+
+/// Issue #35 (C1) : la facade exige une authentification sur **tous** les
+/// endpoints `/rest/*` — sans credentials, avec `u` seul, ou avec un mauvais
+/// token/apiKey → 401 + code Subsonic 40. Le `u` non vérifié ne suffit pas.
+#[tokio::test]
+async fn facade_rejects_unauthenticated_requests() {
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let hub = spawn_hub(state).await;
+    let http = http_no_redirect();
+
+    let bad_urls = [
+        // aucun credential
+        format!("{hub}/rest/ping.view?v=1.16.1&c=test&f=json"),
+        format!("{hub}/rest/search3.view?query=&v=1.16.1&c=test&f=json"),
+        format!("{hub}/rest/stream?id=nas.so-1&v=1.16.1&c=test&f=json"),
+        // `u` seul, sans s/t ni apiKey : jamais suffisant
+        format!("{hub}/rest/search3.view?query=&v=1.16.1&c=test&f=json&u=alice"),
+        // mauvais token
+        format!("{hub}/rest/search3.view?query=&v=1.16.1&c=test&f=json&u=alice&s=abc123&t=00"),
+        // mauvais mot de passe (token calculé avec un autre secret)
+        format!(
+            "{hub}/rest/ping.view?v=1.16.1&c=test&f=json&u=alice&s=abc123&t={}",
+            md5_hex("wrong-passabc123")
+        ),
+        // apiKey inconnue
+        format!("{hub}/rest/ping.view?v=1.16.1&c=test&f=json&apiKey=nope"),
+        // utilisateur inconnu
+        format!(
+            "{hub}/rest/ping.view?v=1.16.1&c=test&f=json&u=mallory&s=abc123&t={}",
+            md5_hex("mallory-passabc123")
+        ),
+    ];
+    for url in &bad_urls {
+        let resp = http.get(url).send().await.unwrap();
+        assert_eq!(resp.status(), 401, "401 attendu pour {url}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["subsonic-response"]["status"], "failed", "{url}");
+        assert_eq!(
+            body["subsonic-response"]["error"]["code"], 40,
+            "code Subsonic 40 pour {url}"
+        );
+    }
+}
+
+/// Issue #35 : un token legacy valide ou une apiKey valide authentifie le
+/// client sur la facade (y compris `search3` et `stream`).
+#[tokio::test]
+async fn facade_accepts_valid_token_and_api_key() {
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let hub = spawn_hub(state).await;
+    let http = http_no_redirect();
+
+    // Token legacy valide (alice).
+    let body = get_json(
+        &http,
+        &format!(
+            "{hub}/rest/ping.view?v=1.16.1&c=test&f=json&{}",
+            auth_q("alice", ALICE_PASS)
+        ),
+    )
+    .await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+
+    // apiKey valide (carol, extension OpenSubsonic).
+    let body = get_json(
+        &http,
+        &format!("{hub}/rest/ping.view?v=1.16.1&c=test&f=json&apiKey={CAROL_API_KEY}"),
+    )
+    .await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+
+    // search3 authentifié fonctionne (bob).
+    let body = get_json(
+        &http,
+        &format!(
+            "{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{}",
+            auth_q("bob", BOB_PASS)
+        ),
+    )
+    .await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    let songs = body["subsonic-response"]["searchResult3"]["song"]
+        .as_array()
+        .unwrap();
+    assert_eq!(songs.len(), 1);
+}
+
+/// Config : la facade exige au moins un utilisateur déclaré ([[users]]),
+/// avec un credential et un nom valide (sans '.' — payload du jeton HMAC).
+#[tokio::test]
+async fn config_requires_valid_users() {
+    let dir = std::env::temp_dir();
+    let base = r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite://test.db?mode=rwc"
+manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+allow_nested = false
+
+[[members]]
+id = "nas"
+url = "http://127.0.0.1:4599"
+transport = "direct"
+service_user = "subnet"
+password = "x"
+"#;
+    let cases = [
+        ("aucun [[users]]", base.to_string(), "utilisateur"),
+        (
+            "user sans credential",
+            format!("{base}\n[[users]]\nname = \"alice\"\n"),
+            "credential",
+        ),
+        (
+            "nom avec '.' (payload jeton HMAC)",
+            format!("{base}\n[[users]]\nname = \"a.b\"\npassword = \"x\"\n"),
+            "invalide",
+        ),
+    ];
+    for (i, (label, content, needle)) in cases.iter().enumerate() {
+        let path = dir.join(format!(
+            "subnet-users-test-{}-{}.toml",
+            std::process::id(),
+            i
+        ));
+        std::fs::write(&path, content).unwrap();
+        let err = Config::load(&path).expect_err(label);
+        assert!(err.to_string().contains(needle), "{label}: {err}");
+        std::fs::remove_file(&path).ok();
+    }
 }
 
 /// Helper de confort : construit une entrée d'index (évite la répétition).

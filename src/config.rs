@@ -29,8 +29,24 @@ pub struct Config {
     /// v1 : l'imbrication de clusters est interdite (profondeur 1).
     #[serde(default)]
     pub allow_nested: bool,
+    /// Utilisateurs du Hub autorisés à appeler la facade (clients finaux).
+    #[serde(default)]
+    pub users: Vec<UserConfig>,
     /// Membres du cluster (feuilles).
     pub members: Vec<MemberConfig>,
+}
+
+/// Utilisateur du Hub (client final), authentifié côté facade par token
+/// legacy `u`/`s`/`t` (mot de passe) ou par `apiKey` (extension OpenSubsonic).
+#[derive(Debug, Clone, Deserialize)]
+pub struct UserConfig {
+    pub name: String,
+    /// Mot de passe : auth token legacy `t = md5hex(password + s)`.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// apiKey OpenSubsonic (alternative au mot de passe).
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -71,6 +87,37 @@ impl Config {
             return Err(Error::Config(
                 "allow_nested=true est interdit en v1 (déploiement profondeur 1)".into(),
             ));
+        }
+        if self.users.is_empty() {
+            return Err(Error::Config(
+                "aucun utilisateur déclaré (section [[users]] requise : la facade exige une auth)"
+                    .into(),
+            ));
+        }
+        let mut user_names = std::collections::HashSet::new();
+        for u in &self.users {
+            // Le nom d'utilisateur entre dans le payload du jeton HMAC scopé
+            // utilisateur (séparateur '.') : un '.' casserait le parsage (C5).
+            if u.name.trim().is_empty() || u.name.contains('.') || u.name.contains(' ') {
+                return Err(Error::Config(format!(
+                    "nom d'utilisateur '{}' invalide : non vide, sans '.' ni espace",
+                    u.name
+                )));
+            }
+            if !user_names.insert(u.name.clone()) {
+                return Err(Error::Config(format!(
+                    "utilisateur '{}' déclaré en double",
+                    u.name
+                )));
+            }
+            let has_key = u.api_key.as_deref().is_some_and(|k| !k.is_empty());
+            let has_pass = u.password.as_deref().is_some_and(|p| !p.is_empty());
+            if !has_key && !has_pass {
+                return Err(Error::Config(format!(
+                    "utilisateur '{}' : au moins un credential requis (password ou api_key)",
+                    u.name
+                )));
+            }
         }
         if self.members.is_empty() {
             return Err(Error::Config("aucun membre déclaré".into()));
