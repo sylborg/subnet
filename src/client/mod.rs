@@ -43,9 +43,20 @@ pub enum ClientError {
     #[error("HTTP {0}")]
     HttpStatus(reqwest::StatusCode),
     #[error("transport : {0}")]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
     #[error("décodage de la réponse : {0}")]
     Decode(#[from] serde_json::Error),
+}
+
+impl From<reqwest::Error> for ClientError {
+    fn from(e: reqwest::Error) -> Self {
+        // Issue #36 (N1) : l'URL de la requête — query comprise — peut porter
+        // des credentials du compte de service (apiKey, token u/s/t). Elle est
+        // retirée ici, à la conversion : l'erreur ne contient plus jamais ni
+        // l'URL ni le secret, donc ni les logs ni une éventuelle réponse au
+        // client ne peuvent les fuiter.
+        ClientError::Http(e.without_url())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
