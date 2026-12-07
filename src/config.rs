@@ -72,6 +72,86 @@ fn default_member_request_timeout_secs() -> u64 {
     120
 }
 
+/// Validation anti-SSRF de l'URL d'un membre (issue #37) :
+/// - `https://` accepté (tout hôte), sauf IP link-local / non spécifiée /
+///   multicast (métadonnées cloud 169.254.169.254 incluse) ;
+/// - `http://` toléré **uniquement en local** (loopback, IP privée RFC1918,
+///   `*.local`/`*.lan`/`*.home.arpa`, hostname simple) — jamais vers un hôte
+///   public en clair ;
+/// - tout autre schéma refusé.
+///
+/// Note : cette validation porte sur la forme littérale de l'URL. Un nom de
+/// domaine local peut théoriquement résoudre vers une IP interne (rebinding
+/// DNS) : hors scope v1, le client Hub ne suit de toute façon aucune
+/// redirection (voir `OpenSubsonicClient`).
+fn validate_member_url(url: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| Error::Config(format!("url invalide '{url}': {e}")))?;
+    if let Some(host) = parsed.host_str() {
+        if let Some(ip) = host_ip(host) {
+            if ip_is_forbidden(ip) {
+                return Err(Error::Config(format!(
+                    "adresse {ip} refusée (link-local/multicast/non spécifiée)"
+                )));
+            }
+        }
+    }
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => match parsed.host_str() {
+            Some(host) if is_local_host(host) => Ok(()),
+            _ => Err(Error::Config(format!(
+                "url '{url}' : http accepté uniquement vers une cible locale (loopback, IP privée, .local/.lan) — https requis sinon"
+            ))),
+        },
+        other => Err(Error::Config(format!(
+            "url '{url}' : schéma '{other}' refusé (https, ou http en local)"
+        ))),
+    }
+}
+
+/// Hôte considéré comme local : IP loopback/privée, `localhost`, suffixes
+/// mDNS/locaux, ou hostname simple (sans point).
+/// Parse un hôte littéral en IP (les IPv6 ont des crochets dans l'URL).
+fn host_ip(host: &str) -> Option<std::net::IpAddr> {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+}
+
+fn is_local_host(host: &str) -> bool {
+    if let Some(ip) = host_ip(host) {
+        return ip_is_local(ip);
+    }
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".home.arpa")
+        || !h.contains('.')
+}
+
+/// IP jamais autorisée comme cible d'un membre (métadonnées cloud, etc.).
+fn ip_is_forbidden(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => v.is_link_local() || v.is_unspecified() || v.is_multicast(),
+        IpAddr::V6(v) => v.is_unicast_link_local() || v.is_unspecified() || v.is_multicast(),
+    }
+}
+
+/// IP considérée comme locale (loopback ou privée RFC1918 / ULA fc00::/7).
+fn ip_is_local(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => v.is_loopback() || v.is_private(),
+        // Ipv6Addr n'a pas is_private : ULA = fc00::/7 (premier segment & 0xfe00 == 0xfc00).
+        IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
@@ -137,6 +217,8 @@ impl Config {
             if m.url.trim().is_empty() {
                 return Err(Error::Config(format!("url vide pour le membre '{}'", m.id)));
             }
+            validate_member_url(&m.url)
+                .map_err(|e| Error::Config(format!("membre '{}' : {e}", m.id)))?;
             if m.service_user.trim().is_empty() {
                 return Err(Error::Config(format!(
                     "service_user vide pour le membre '{}'",

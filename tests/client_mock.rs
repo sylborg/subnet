@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use subnet::client::auth::Auth;
 use subnet::client::models::AlbumListType;
-use subnet::client::{ClientError, OpenSubsonicClient, Status, API_KEY_HEADER};
+use subnet::client::{ClientError, OpenSubsonicClient, Status};
 
 /// Vecteur indépendant : `md5sum` de "secretabc123".
 const EXPECTED_TOKEN: &str = "f22ae4f5eacb35c993e910606a413410";
@@ -25,6 +25,27 @@ const API_KEY: &str = "test-api-key";
 
 struct Mock {
     saw_api_key_header: Mutex<bool>,
+    /// Compteur d'appels sur la route « cible interne » (anti-SSRF).
+    target_hits: Mutex<usize>,
+}
+
+/// Répond 302 vers une cible interne : un membre malveillant tente de faire
+/// suivre la redirection au Hub (SSRF, issue #37).
+async fn redirect_evil() -> Response {
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header("location", "http://169.254.169.254/latest/meta-data/")
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// Cible interne : ne doit JAMAIS être atteinte par le client du Hub.
+async fn target(State(mock): State<Arc<Mock>>) -> Response {
+    *mock.target_hits.lock().unwrap() += 1;
+    Response::builder()
+        .header("content-type", "text/plain")
+        .body(Body::from("SECRET-METADATA"))
+        .unwrap()
 }
 
 fn failed(code: i64, message: &str) -> Response {
@@ -64,14 +85,15 @@ fn check_common(params: &HashMap<String, String>) -> Option<Response> {
     None
 }
 
-/// Auth exigée : token u=alice,s=abc123,t=md5("secretabc123") OU header apiKey.
+/// Auth exigée : token u=alice,s=abc123,t=md5("secretabc123") OU apiKey en query.
+/// (La spec apiKeyAuthentication ne définit que le query param `apiKey` —
+/// aucun header, supprimé côté client en #37.)
 fn auth_ok(params: &HashMap<String, String>, headers: &HeaderMap, mock: &Mock) -> bool {
     let via_token = params.get("u").map(String::as_str) == Some("alice")
         && params.get("s").map(String::as_str) == Some("abc123")
         && params.get("t").map(String::as_str) == Some(EXPECTED_TOKEN);
-    let via_key = headers.get(API_KEY_HEADER).and_then(|v| v.to_str().ok()) == Some(API_KEY)
-        || params.get("apiKey").map(String::as_str) == Some(API_KEY);
-    if via_key {
+    let via_key = params.get("apiKey").map(String::as_str) == Some(API_KEY);
+    if headers.get("x-open-subsonic-api-key").is_some() {
         *mock.saw_api_key_header.lock().unwrap() = true;
     }
     via_token || via_key
@@ -244,6 +266,7 @@ async fn cover_art(
 async fn spawn_mock() -> (String, Arc<Mock>) {
     let mock = Arc::new(Mock {
         saw_api_key_header: Mutex::new(false),
+        target_hits: Mutex::new(0),
     });
     let app = Router::new()
         .route("/rest/ping.view", get(ping))
@@ -255,6 +278,8 @@ async fn spawn_mock() -> (String, Arc<Mock>) {
         .route("/rest/getOpenSubsonicExtensions", get(extensions))
         .route("/rest/stream", get(stream))
         .route("/rest/getCoverArt", get(cover_art))
+        .route("/rest/redirect-evil", get(redirect_evil))
+        .route("/rest/target", get(target))
         .with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -279,11 +304,16 @@ async fn auth_token_md5_salt_is_sent_as_query_params() {
 }
 
 #[tokio::test]
-async fn auth_api_key_is_sent_as_header() {
+async fn auth_api_key_is_sent_as_query_param_only() {
     let (base, mock) = spawn_mock().await;
     let client = OpenSubsonicClient::new(&base, Auth::api_key(API_KEY));
-    client.ping().await.expect("ping avec auth apiKey");
-    assert!(*mock.saw_api_key_header.lock().unwrap());
+    // Auth acceptée via le query param apiKey (seule forme spec).
+    client.ping().await.expect("ping avec auth apiKey (query)");
+    // Aucun header hors spec ne doit partir (transmis aux hôtes de redirection sinon — #37).
+    assert!(
+        !*mock.saw_api_key_header.lock().unwrap(),
+        "le header x-open-subsonic-api-key ne doit plus être envoyé"
+    );
 }
 
 #[tokio::test]
@@ -388,4 +418,27 @@ async fn subsonic_response_envelope_parsing() {
     let parsed: subnet::client::SubsonicResponse<Value> = serde_json::from_str(raw).unwrap();
     assert_eq!(parsed.status, Status::Failed);
     assert_eq!(parsed.error.unwrap().code, 40);
+}
+
+/// Issue #37 (N2, SSRF par redirection) : le client du Hub ne suit JAMAIS une
+/// redirection de membre — la 3xx est refusée et la cible interne n'est pas
+/// contactée.
+#[tokio::test]
+async fn redirect_from_member_is_refused_and_not_followed() {
+    let (base, mock) = spawn_mock().await;
+    let client = OpenSubsonicClient::new(&base, Auth::token_with_salt("alice", "secret", "abc123"));
+
+    let err = client
+        .fetch_binary("redirect-evil", &[], None)
+        .await
+        .expect_err("une redirection de membre doit être refusée");
+    match err {
+        ClientError::RedirectRefused(status) => assert_eq!(status, StatusCode::FOUND),
+        other => panic!("attendu RedirectRefused, reçu {other:?}"),
+    }
+    assert_eq!(
+        *mock.target_hits.lock().unwrap(),
+        0,
+        "la cible de la redirection ne doit jamais être contactée"
+    );
 }
