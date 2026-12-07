@@ -34,29 +34,43 @@ flowchart LR
     REG -. "ping / capacités" .-> M1 & M2 & M3
 ```
 
-## Démarrage rapide — un Subsonic existant (NAS) comme premier membre
+## Démarrage & compatibilité
 
-Cas de l'issue [#29 (A5)](../../issues/29) : intégrer son serveur **Subsonic**
-existant (noyau 1.13+, aucune extension OpenSubsonic) comme membre unique du
-cluster. Le Hub se comporte alors comme un Subsonic ordinaire pour les clients.
+### Démarrer avec un premier membre
 
-1. Créer côté Subsonic un **compte de service** dédié à périmètre réduit
+La procédure est identique quel que soit le serveur membre — Navidrome,
+Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
+
+1. Créer côté serveur un **compte de service** dédié à périmètre réduit
    (ex. `subnet`) — jamais les credentials des utilisateurs finaux.
-2. Copier `config.subsonic.example.toml` en `config.toml`, renseigner `url`
-   du NAS et le `password` du compte de service (Subsonic pur : pas d'`api_key`,
-   auth token legacy `u`/`s`/`t`). `transport = "direct"` → 302 signée vers le
-   NAS ; `"relay"` → flux relayé via le Hub (NAS derrière NAT).
-   <!-- source: config.subsonic.example.toml -->
-   **Ne jamais committer cette config réelle** : elle contient l'URL du NAS
+2. Copier un fichier d'exemple en `config.toml` et renseigner :
+   - au moins un `[[users]]` (utilisateur du Hub : `password` pour l'auth
+     token legacy `u`/`s`/`t`, ou `api_key` OpenSubsonic) — la facade exige une
+     authentification valide sur **tous** les `/rest/*` (sinon 401, code 40) ;
+   - pour chaque `[[members]]`, l'`url` du serveur et les credentials du compte
+     de service : `config.example.toml` pour un membre OpenSubsonic,
+     `config.subsonic.example.toml` pour un Subsonic pur.
+   `transport = "direct"` → redirection 302 signée vers
+   le membre ; `"relay"` → flux relayé via le Hub (membre derrière NAT).
+   <!-- source: config.example.toml, config.subsonic.example.toml -->
+   **Ne jamais committer cette config réelle** : elle contient l'URL du serveur
    et le secret du compte de service. `config.toml` et `*.local.toml` sont
    gitignorés ; seuls les fichiers `*.example.toml` (placeholders) sont publiés.
    <!-- source: .gitignore -->
 3. `cargo run -- --config config.toml` : la facade OpenSubsonic écoute sur
    `listen_addr` (ex. `0.0.0.0:4533`).
-4. Connecter un client Subsonic existant (Feishin, DSub…) **sans modification**
-   à l'adresse du Hub : `search3`, `getArtists`, `getAlbumList*`, `getAlbum`,
-   `getCoverArt`, `stream` sont acheminés vers le NAS, avec des IDs composés
-   `nas.<idLocal>` en retour. <!-- source: src/facade/router.rs:28-55, src/facade/proxy.rs -->
+4. Connecter un client Subsonic existant (Symfonium, Feishin, Ultrasonic,
+   DSub…) **sans modification** à l'adresse du Hub : `search3`, `getArtists`,
+   `getAlbumList*`, `getAlbum`, `getCoverArt`, `stream` sont acheminés vers le
+   membre, avec des IDs composés `<membre>.<idLocal>` en retour.
+   <!-- source: src/facade/router.rs:28-55, src/facade/proxy.rs -->
+
+### Compatibilité des serveurs membres
+
+| Serveur membre | Authentification | Capacités utilisées |
+|---|---|---|
+| OpenSubsonic (Navidrome, Gonic récent, Airsonic-Advanced, serveur OpenSubsonic…) | `api_key` | Extensions découvertes via `getOpenSubsonicExtensions` |
+| Subsonic pur ≥ 1.13 | token legacy `u`/`s`/`t` (pas d'`api_key`) | noyau Subsonic 1.13+ uniquement |
 
 Comportement attendu avec un membre Subsonic pur : <!-- source: src/registry/health.rs:44,53 -->
 
@@ -67,17 +81,18 @@ Comportement attendu avec un membre Subsonic pur : <!-- source: src/registry/hea
   entrées tracées « mode dégradé » (`MatchStatus::Heuristic`) ;
   <!-- source: src/index/scan.rs:61 -->
 - `stream` : redirection 302 signée (auth du compte de service + jeton HMAC
-  court) vers le NAS, repli relais si `transport = "relay"`.
+  court) vers le membre, repli relais si `transport = "relay"`.
   <!-- source: src/stream/router.rs:65 -->
 
-Pour valider sans NAS (CI / test manuel avec un vrai client) : un **stub
-Subsonic 1.13 pur** est fourni — `cargo run --bin subsonic_stub -- --listen
-127.0.0.1:4599 --password stub-password`, puis config du Hub pointant dessus
-(`id = "nas"`, `url = "http://127.0.0.1:4599"`, `password = "stub-password"`).
+### Valider sans serveur réel (CI / test manuel)
+
+Un **stub Subsonic 1.13 pur** est fourni — `cargo run --bin subsonic_stub --
+--listen 127.0.0.1:4599 --password stub-password`, puis config du Hub pointant
+dessus (`id = "stub"`, `url = "http://127.0.0.1:4599"`, `password = "stub-password"`).
 <!-- source: src/subsonic_stub.rs:541, src/bin/subsonic_stub.rs -->
 Tests d'intégration : `cargo test --test a5_subsonic_member`.
 
-### Valider contre le NAS réel (test d'acceptation #29, hors CI)
+### Valider contre un vrai serveur (hors CI)
 
 Critère : **scan complet < 15 min pour ~10k titres**, puis lecture depuis un
 vrai client. Tout se fait en local ; la config réelle (`config.toml`) reste
@@ -86,30 +101,30 @@ d'entrées, pas le fichier.
 
 ```bash
 # 1. Config locale (gitignorée) : copier l'exemple et renseigner l'URL réelle
-#    du NAS + le mot de passe du compte de service. transport = "relay"
-#    recommandé : le NAS n'est alors contacté qu'en sortie par le Hub,
+#    du serveur + les credentials du compte de service. transport = "relay"
+#    recommandé : le serveur n'est alors contacté qu'en sortie par le Hub,
 #    aucune exposition entrante.
-cp config.subsonic.example.toml config.toml   # puis éditer url/password
+cp config.example.toml config.toml   # puis éditer url + credentials
 
 # 2. Build release (perfs réalistes).
 cargo build --release
 
-# 3. Scan chronométré (le Hub appelle le NAS en sortie : getArtists →
-#    getArtist → getAlbum → morceaux, noyau 1.13+ uniquement).
+# 3. Scan chronométré (le Hub appelle le membre en sortie : getArtists →
+#    getArtist → getAlbum → morceaux).
 ./target/release/subnet scan --config config.toml
 # → affiche « scan terminé en 12m34.0s » + entrées par membre/statut.
 
-# 4. Cohérence : le nombre d'entrées doit égaler le nombre de morceaux du NAS.
+# 4. Cohérence : le nombre d'entrées doit égaler le nombre de morceaux du membre.
 sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 
-# 5. Lecture depuis un vrai client (Feishin, DSub…) sans modification :
+# 5. Lecture depuis un vrai client (Symfonium, Feishin, DSub…) sans modification :
 ./target/release/subnet --config config.toml    # facade sur listen_addr
 # → connecter le client au Hub, chercher un morceau, le lire
 #   (stream relayé via le Hub si transport = "relay", 302 signée sinon).
 
 # 6. Validation automatisée de la facade (ping, search3, getAlbumList2,
 #    stream 200/206, getCoverArt) — aucun secret requis :
-./scripts/validate-nas.sh http://<ip-du-hub>:4533
+./scripts/validate-nas.sh http://<adresse-du-hub>:4533
 ```
 
 <!-- source: src/main.rs (sous-commande `scan`), src/index/scan.rs -->
