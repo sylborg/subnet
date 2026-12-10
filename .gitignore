@@ -5,6 +5,11 @@ subnet.db-*
 subnet-env.db
 subnet-env.db-*
 config.toml
+# Manifeste de cluster signé réel (issue #5) : contient les vraies URL des
+# membres — jamais commité (les credentials restent en env, hors dépôt).
+/manifest.json
+env/manifest.json
+env/manifest.unsigned.json
 .idea/
 # Environnement de test multi-instances (généré, contient des secrets de test)
 env/library/

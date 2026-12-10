@@ -43,21 +43,41 @@ Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
 
 1. Créer côté serveur un **compte de service** dédié à périmètre réduit
    (ex. `subnet`) — jamais les credentials des utilisateurs finaux.
-2. Copier un fichier d'exemple en `config.toml` et renseigner :
+2. Copier `config.example.toml` en `config.toml` (gitignoré) et renseigner :
    - au moins un `[[users]]` (utilisateur du Hub : `password` pour l'auth
      token legacy `u`/`s`/`t`, ou `api_key` OpenSubsonic) — la facade exige une
      authentification valide sur **tous** les `/rest/*` (sinon 401, code 40) ;
-   - pour chaque `[[members]]`, l'`url` du serveur et les credentials du compte
-     de service : `config.example.toml` pour un membre OpenSubsonic,
-     `config.subsonic.example.toml` pour un Subsonic pur.
-   `transport = "direct"` → redirection 302 signée vers
-   le membre ; `"relay"` → flux relayé via le Hub (membre derrière NAT).
-   <!-- source: config.example.toml, config.subsonic.example.toml -->
-   **Ne jamais committer cette config réelle** : elle contient l'URL du serveur
-   et le secret du compte de service. `config.toml` et `*.local.toml` sont
-   gitignorés ; seuls les fichiers `*.example.toml` (placeholders) sont publiés.
+   - `manifest_hmac_secret` : secret HMAC (≥ 16 octets hex, `openssl rand -hex 32`)
+     pour signer/vérifier le manifeste de cluster.
+   <!-- source: config.example.toml -->
+   **Ne jamais committer cette config réelle** : `config.toml` et
+   `*.local.toml` sont gitignorés ; seuls les fichiers `*.example.toml`
+   (placeholders) sont publiés.
    <!-- source: .gitignore -->
-3. `cargo run -- --config config.toml` : la facade OpenSubsonic écoute sur
+3. Déclarer les membres dans le **manifeste de cluster signé** (JSON versionné
+   v1, HMAC-SHA256 — issue #5) : copier `manifest.example.json`, renseigner
+   `url`, `transport` (`"direct"` → 302 signée vers le membre ; `"relay"` →
+   flux relayé via le Hub, ex. NAT) et `contact` de chaque membre, puis signer :
+   ```bash
+   cargo run --bin subnet -- --config config.toml manifest sign \
+       --input manifest.example.json --output manifest.json
+   # vérifier à tout moment : subnet manifest verify --path manifest.json
+   ```
+   **Aucun credential en clair dans le dépôt** : chaque membre référence une
+   variable d'environnement (`"credential": {"type": "api_key", "env":
+   "SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY"}` — `api_key` pour un membre
+   OpenSubsonic, `password` pour un Subsonic pur), résolue au chargement.
+   `manifest.json` (signé, contient les vraies URL) est gitignoré ; seul
+   `manifest.example.json` (placeholders `env:`) est publié.
+   Au démarrage, le Hub charge le manifeste, **vérifie sa signature HMAC**
+   (comparaison en temps constant) et le rejette intégralement si elle est
+   invalide, puis valide le schéma (version, champs inconnus, règles de domaine).
+   <!-- source: src/registry/manifest.rs, manifest.example.json, .gitignore -->
+4. Fournir les credentials des comptes de service via l'environnement, ex. :
+   ```bash
+   export SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY="..."
+   ```
+5. `cargo run -- --config config.toml` : la facade OpenSubsonic écoute sur
    `listen_addr` (ex. `0.0.0.0:4533`).
 4. Connecter un client Subsonic existant (Symfonium, Feishin, Ultrasonic,
    DSub…) **sans modification** à l'adresse du Hub : `search3`, `getArtists`,
@@ -87,9 +107,11 @@ Comportement attendu avec un membre Subsonic pur : <!-- source: src/registry/hea
 ### Valider sans serveur réel (CI / test manuel)
 
 Un **stub Subsonic 1.13 pur** est fourni — `cargo run --bin subsonic_stub --
---listen 127.0.0.1:4599 --password stub-password`, puis config du Hub pointant
-dessus (`id = "stub"`, `url = "http://127.0.0.1:4599"`, `password = "stub-password"`).
-<!-- source: src/subsonic_stub.rs:541, src/bin/subsonic_stub.rs -->
+--listen 127.0.0.1:4599 --password stub-password`, puis un manifeste signé
+pointant dessus (`id = "stub"`, `url = "http://127.0.0.1:4599"`,
+`credential = {"type": "password", "env": "SUBNET_MEMBER_STUB_PASSWORD"}` avec
+`export SUBNET_MEMBER_STUB_PASSWORD=stub-password`).
+<!-- source: src/subsonic_stub.rs:541, src/bin/subsonic_stub.rs, manifest.example.json -->
 Tests d'intégration : `cargo test --test a5_subsonic_member`.
 
 ### Valider contre un vrai serveur (hors CI)
@@ -100,11 +122,16 @@ gitignorée et n'est jamais publiée — ne partager que la durée et le nombre
 d'entrées, pas le fichier.
 
 ```bash
-# 1. Config locale (gitignorée) : copier l'exemple et renseigner l'URL réelle
-#    du serveur + les credentials du compte de service. transport = "relay"
-#    recommandé : le serveur n'est alors contacté qu'en sortie par le Hub,
-#    aucune exposition entrante.
-cp config.example.toml config.toml   # puis éditer url + credentials
+# 1. Config locale (gitignorée) : copier l'exemple, renseigner manifest_hmac_secret.
+#    Manifeste signé (gitignoré) : copier manifest.example.json, renseigner
+#    l'URL réelle + transport = "relay" recommandé (le serveur n'est alors
+#    contacté qu'en sortie par le Hub, aucune exposition entrante), signer,
+#    et fournir le credential du compte de service via l'environnement.
+cp config.example.toml config.toml
+cp manifest.example.json manifest.unsigned.json   # éditer url/transport/id
+cargo run --bin subnet -- --config config.toml manifest sign \
+    --input manifest.unsigned.json --output manifest.json
+export SUBNET_MEMBER_NAS_PASSWORD="..."            # credential du compte de service
 
 # 2. Build release (perfs réalistes).
 cargo build --release

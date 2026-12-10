@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 
 use crate::client::auth::md5_hex;
-use crate::config::Config;
+use crate::config::UserConfig;
 use crate::domain::MemberId;
+use crate::registry::manifest::{Credential, ResolvedMember};
 
 /// Utilisateur du Hub (vu par la facade).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -54,9 +55,11 @@ pub struct IdentityManager {
 }
 
 impl IdentityManager {
-    pub fn from_config(config: &Config) -> Self {
-        let users = config
-            .users
+    /// Construit le gestionnaire depuis les utilisateurs de la config TOML et
+    /// les membres du manifeste signé résolus (credentials issus de
+    /// l'environnement, issue #5).
+    pub fn from_resolved(users_cfg: &[UserConfig], resolved: &[ResolvedMember]) -> Self {
+        let users = users_cfg
             .iter()
             .map(|u| {
                 (
@@ -71,12 +74,16 @@ impl IdentityManager {
         // v1 : un seul mapping par défaut, identique pour tous les users Hub :
         // le compte de service de chaque membre.
         let mut default: HashMap<MemberId, ServiceAccount> = HashMap::new();
-        for member in &config.members {
+        for r in resolved {
+            let (api_key, password) = match &r.credential {
+                Credential::ApiKey(k) => (Some(k.clone()), None),
+                Credential::Password(p) => (None, Some(p.clone())),
+            };
             let account = ServiceAccount {
-                member: MemberId(member.id.clone()),
-                user: member.service_user.clone(),
-                api_key: member.api_key.clone(),
-                password: member.password.clone(),
+                member: MemberId(r.def.id.clone()),
+                user: r.def.service_user.clone(),
+                api_key,
+                password,
             };
             default.insert(account.member.clone(), account);
         }

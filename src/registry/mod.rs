@@ -1,24 +1,24 @@
 //! Brique 2 — Registre du cluster.
 //!
-//! Manifeste signé (membres, endpoints, capacités, mode de transport),
-//! capacités découvertes via `getOpenSubsonicExtensions`, santé via `ping`.
+//! Manifeste de cluster v1 chargé depuis un JSON versionné signé HMAC (membres,
+//! endpoints, transport, contact — issue #5), capacités découvertes via
+//! `getOpenSubsonicExtensions`, santé via `ping`.
 
 pub mod health;
 pub mod manifest;
 pub mod member;
 
 use std::collections::HashMap;
+use std::path::Path;
 
-use ed25519_dalek::SigningKey;
 use tokio::sync::RwLock;
 
 use crate::client::models::OpenSubsonicExtension;
-use crate::config::Config;
 use crate::domain::MemberId;
 use crate::error::Result;
 
 use health::HealthMonitor;
-use manifest::SignedManifest;
+use manifest::{ResolvedMember, SignedManifest};
 use member::Member;
 
 pub struct Registry {
@@ -28,14 +28,37 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn from_config(config: &Config, signing_key: &SigningKey) -> Result<Self> {
-        let timeout = std::time::Duration::from_secs(config.member_request_timeout_secs);
-        let members = config
-            .members
+    /// Charge le manifeste signé depuis `manifest_path` (vérification HMAC +
+    /// validation stricte, refus intégral si invalide), résout les credentials
+    /// depuis l'environnement, construit le registre.
+    pub fn load(
+        manifest_path: &Path,
+        secret: &[u8],
+        request_timeout: std::time::Duration,
+    ) -> Result<Self> {
+        let signed = SignedManifest::load(manifest_path, secret)?;
+        let resolved = signed.resolve_members()?;
+        Self::from_resolved(signed, &resolved, request_timeout)
+    }
+
+    /// Construit le registre depuis un manifeste déjà chargé/vérifié et ses
+    /// membres résolus (les deux issus du même `SignedManifest::load`).
+    pub fn from_resolved(
+        manifest: SignedManifest,
+        resolved: &[ResolvedMember],
+        request_timeout: std::time::Duration,
+    ) -> Result<Self> {
+        // Defense in depth : re-validation du schéma (load l'a déjà validé).
+        manifest.manifest.validate()?;
+        let members = resolved
             .iter()
-            .map(|m| (MemberId(m.id.clone()), Member::from_config(m, timeout)))
+            .map(|r| {
+                (
+                    MemberId(r.def.id.clone()),
+                    Member::from_manifest(&r.def, &r.credential, request_timeout),
+                )
+            })
             .collect();
-        let manifest = SignedManifest::from_config(config, signing_key)?;
         Ok(Self {
             members: RwLock::new(members),
             manifest,
@@ -95,5 +118,135 @@ impl Registry {
     pub async fn refresh_health(&self) {
         let mut members = self.members.write().await;
         self.health.refresh(&mut members).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::models::OpenSubsonicExtension;
+    use crate::registry::manifest::{Credential, ManifestBody, ManifestMember, SignedManifest};
+    use crate::registry::member::Transport;
+
+    const SECRET: &[u8] = &[0x42u8; 32];
+
+    fn def(id: &str, url: &str) -> ManifestMember {
+        ManifestMember {
+            id: id.to_string(),
+            url: url.to_string(),
+            transport: Transport::Direct,
+            service_user: "subnet".to_string(),
+            contact: None,
+            credential: crate::registry::manifest::CredentialRef::ApiKey {
+                env: format!("SUBNET_TEST_{}_API_KEY", id.to_ascii_uppercase()),
+            },
+        }
+    }
+
+    fn resolved(defs: &[ManifestMember]) -> Vec<ResolvedMember> {
+        defs.iter()
+            .map(|d| ResolvedMember {
+                def: d.clone(),
+                credential: Credential::ApiKey("k".to_string()),
+            })
+            .collect()
+    }
+
+    fn body(defs: Vec<ManifestMember>) -> ManifestBody {
+        ManifestBody {
+            version: 1,
+            cluster: "test".to_string(),
+            allow_nested: false,
+            members: defs,
+        }
+    }
+
+    #[tokio::test]
+    async fn from_resolved_construit_les_membres() {
+        let defs = vec![
+            def("a", "https://a.example.tld/"),
+            def("b", "https://b.example.tld"),
+        ];
+        let signed = SignedManifest::sign(&body(defs.clone()), SECRET).unwrap();
+        let reg =
+            Registry::from_resolved(signed, &resolved(&defs), std::time::Duration::from_secs(1))
+                .expect("from_resolved OK");
+
+        let members = reg.members().await;
+        assert_eq!(members.len(), 2);
+        let a = reg.get(&MemberId("a".into())).await.expect("membre 'a'");
+        assert_eq!(a.url, "https://a.example.tld", "trailing slash trimmée");
+        assert_eq!(a.transport, Transport::Direct);
+        assert_eq!(a.service_user, "subnet");
+        assert!(!a.healthy, "non sondé = pas sain");
+        assert!(reg.healthy_members().await.is_empty());
+        assert!(reg.get(&MemberId("inconnu".into())).await.is_none());
+        // Le manifeste signé reste exposé tel quel.
+        assert_eq!(reg.signed_manifest().manifest.members.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn from_resolved_rejette_un_manifeste_non_valide() {
+        let mut b = body(vec![def("a", "https://a.example.tld")]);
+        b.allow_nested = true; // interdit en v1
+        let signed = SignedManifest::sign(&b, SECRET).unwrap();
+        let err = Registry::from_resolved(
+            signed,
+            &resolved(&b.members),
+            std::time::Duration::from_secs(1),
+        )
+        .err()
+        .expect("allow_nested=true → rejet");
+        assert!(err.to_string().contains("allow_nested"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn capabilities_agrege_union_des_extensions_des_membres_sains() {
+        let defs = vec![
+            def("a", "https://a.example.tld"),
+            def("b", "https://b.example.tld"),
+        ];
+        let signed = SignedManifest::sign(&body(defs.clone()), SECRET).unwrap();
+        let reg =
+            Registry::from_resolved(signed, &resolved(&defs), std::time::Duration::from_secs(1))
+                .unwrap();
+
+        {
+            let mut members = reg.members.write().await;
+            let a = members.get_mut(&MemberId("a".into())).unwrap();
+            a.healthy = true;
+            a.capabilities = vec![
+                OpenSubsonicExtension {
+                    name: "lyrics".into(),
+                    versions: vec![1, 3],
+                },
+                OpenSubsonicExtension {
+                    name: "apiKeyAuthentication".into(),
+                    versions: vec![1],
+                },
+            ];
+            let b = members.get_mut(&MemberId("b".into())).unwrap();
+            b.healthy = true;
+            b.capabilities = vec![OpenSubsonicExtension {
+                name: "lyrics".into(),
+                versions: vec![2],
+            }];
+            // 'b' sain mais sans extensions ne doit pas empêcher 'a'.
+        }
+
+        let caps = reg.capabilities().await;
+        let lyrics = caps.iter().find(|c| c.name == "lyrics").expect("lyrics");
+        assert_eq!(lyrics.versions, vec![1, 2, 3], "union triée des versions");
+        assert!(caps.iter().any(|c| c.name == "apiKeyAuthentication"));
+
+        // Un membre dégradé disparaît de l'agrégation.
+        {
+            let mut members = reg.members.write().await;
+            members.get_mut(&MemberId("a".into())).unwrap().healthy = false;
+        }
+        let caps = reg.capabilities().await;
+        let lyrics = caps.iter().find(|c| c.name == "lyrics").expect("lyrics");
+        assert_eq!(lyrics.versions, vec![2], "seul le membre sain contribue");
+        assert!(!caps.iter().any(|c| c.name == "apiKeyAuthentication"));
     }
 }

@@ -19,8 +19,10 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-# Signature du manifeste de cluster (ed25519) et jetons de redirection (HMAC-SHA256)
-ed25519-dalek = { version = "3", features = ["rand_core"] }
+# Signature du manifeste de cluster (HMAC-SHA256, issue #5) et jetons de
+# redirection 302 (HMAC-SHA256). Cluster fermé à confiance préétablie en v1 :
+# un secret partagé suffit, pas de PKI (ed25519 retiré — advisory RUSTSEC
+# sur curve25519-dalek, cf. docs/reports/security/2026-12-06-audit.md D1).
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"

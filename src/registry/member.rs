@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::client::auth::Auth;
 use crate::client::models::OpenSubsonicExtension;
 use crate::client::OpenSubsonicClient;
-use crate::config::MemberConfig;
 use crate::domain::MemberId;
+use crate::error::{Error, Result};
+
+use super::manifest::{Credential, ManifestMember};
 
 /// Mode de transport du flux audio vers ce membre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,22 +38,25 @@ pub struct Member {
 }
 
 impl Member {
-    pub fn from_config(cfg: &MemberConfig, request_timeout: std::time::Duration) -> Self {
-        // apiKey prioritaire si présent (auth machine-à-machine OpenSubsonic) ;
-        // sinon token legacy calculé depuis le mot de passe du compte de service
+    /// Construit un membre depuis sa déclaration du manifeste (signé et vérifié)
+    /// et son credential résolu depuis l'environnement (issue #5, B1).
+    pub fn from_manifest(
+        def: &ManifestMember,
+        credential: &Credential,
+        request_timeout: std::time::Duration,
+    ) -> Self {
+        // apiKey prioritaire (auth machine-à-machine OpenSubsonic) ; sinon
+        // token legacy calculé depuis le mot de passe du compte de service
         // (seule auth comprise par un serveur Subsonic pur).
-        let auth = match cfg.api_key.as_deref() {
-            Some(k) if !k.is_empty() => Auth::api_key(k),
-            _ => Auth::token(
-                cfg.service_user.clone(),
-                cfg.password.clone().unwrap_or_default(),
-            ),
+        let auth = match credential {
+            Credential::ApiKey(k) => Auth::api_key(k),
+            Credential::Password(p) => Auth::token(def.service_user.clone(), p),
         };
         Self {
-            id: MemberId(cfg.id.clone()),
-            url: cfg.url.trim_end_matches('/').to_string(),
-            transport: cfg.transport,
-            service_user: cfg.service_user.clone(),
+            id: MemberId(def.id.clone()),
+            url: def.url.trim_end_matches('/').to_string(),
+            transport: def.transport,
+            service_user: def.service_user.clone(),
             auth,
             request_timeout,
             capabilities: Vec::new(),
@@ -68,5 +73,165 @@ impl Member {
     /// Le membre annonce-t-il l'extension OpenSubsonic `name` ?
     pub fn supports(&self, name: &str) -> bool {
         self.capabilities.iter().any(|e| e.name == name)
+    }
+}
+
+/// Validation anti-SSRF de l'URL d'un membre (issue #37) :
+/// - `https://` accepté (tout hôte), sauf IP link-local / non spécifiée /
+///   multicast (métadonnées cloud 169.254.169.254 incluse) ;
+/// - `http://` toléré **uniquement en local** (loopback, IP privée RFC1918,
+///   `*.local`/`*.lan`/`*.home.arpa`, hostname simple) — jamais vers un hôte
+///   public en clair ;
+/// - tout autre schéma refusé.
+///
+/// Note : cette validation porte sur la forme littérale de l'URL. Un nom de
+/// domaine local peut théoriquement résoudre vers une IP interne (rebinding
+/// DNS) : hors scope v1, le client Hub ne suit de toute façon aucune
+/// redirection (voir `OpenSubsonicClient`).
+pub(crate) fn validate_member_url(url: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| Error::Config(format!("url invalide '{url}': {e}")))?;
+    if let Some(host) = parsed.host_str() {
+        if let Some(ip) = host_ip(host) {
+            if ip_is_forbidden(ip) {
+                return Err(Error::Config(format!(
+                    "adresse {ip} refusée (link-local/multicast/non spécifiée)"
+                )));
+            }
+        }
+    }
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => match parsed.host_str() {
+            Some(host) if is_local_host(host) => Ok(()),
+            _ => Err(Error::Config(format!(
+                "url '{url}' : http accepté uniquement vers une cible locale (loopback, IP privée, .local/.lan) — https requis sinon"
+            ))),
+        },
+        other => Err(Error::Config(format!(
+            "url '{url}' : schéma '{other}' refusé (https, ou http en local)"
+        ))),
+    }
+}
+
+/// Hôte considéré comme local : IP loopback/privée, `localhost`, suffixes
+/// mDNS/locaux, ou hostname simple (sans point).
+/// Parse un hôte littéral en IP (les IPv6 ont des crochets dans l'URL).
+fn host_ip(host: &str) -> Option<std::net::IpAddr> {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+}
+
+fn is_local_host(host: &str) -> bool {
+    if let Some(ip) = host_ip(host) {
+        return ip_is_local(ip);
+    }
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".home.arpa")
+        || !h.contains('.')
+}
+
+/// IP jamais autorisée comme cible d'un membre (métadonnées cloud, etc.).
+fn ip_is_forbidden(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => v.is_link_local() || v.is_unspecified() || v.is_multicast(),
+        IpAddr::V6(v) => v.is_unicast_link_local() || v.is_unspecified() || v.is_multicast(),
+    }
+}
+
+/// IP considérée comme locale (loopback ou privée RFC1918 / ULA fc00::/7).
+fn ip_is_local(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => v.is_loopback() || v.is_private(),
+        // Ipv6Addr n'a pas is_private : ULA = fc00::/7 (premier segment & 0xfe00 == 0xfc00).
+        IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::manifest::CredentialRef;
+
+    fn def() -> ManifestMember {
+        ManifestMember {
+            id: "nas".to_string(),
+            url: "https://nd.example.tld/".to_string(), // trailing slash à trim
+            transport: Transport::Relay,
+            service_user: "subnet".to_string(),
+            contact: Some("ops@example.tld".to_string()),
+            credential: CredentialRef::ApiKey {
+                env: "SUBNET_TEST_NAS_API_KEY".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn from_manifest_api_key_et_trim_url() {
+        let m = Member::from_manifest(
+            &def(),
+            &Credential::ApiKey("cle-secrete".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(m.id, MemberId("nas".into()));
+        assert_eq!(m.url, "https://nd.example.tld", "trailing slash trimmée");
+        assert_eq!(m.transport, Transport::Relay);
+        assert_eq!(m.service_user, "subnet");
+        let params = m.auth.query_params();
+        assert_eq!(
+            params,
+            vec![("apiKey".to_string(), "cle-secrete".to_string())]
+        );
+    }
+
+    #[test]
+    fn from_manifest_password_vers_token_legacy() {
+        let d = def();
+        let m = Member::from_manifest(
+            &d,
+            &Credential::Password("mot-de-passe".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        // Auth token legacy u/s/t (seule auth d'un Subsonic pur 1.13+).
+        let params = m.auth.query_params();
+        let keys: Vec<&str> = params.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["u", "s", "t"]);
+        assert_eq!(params[0].1, "subnet", "user = service_user du manifeste");
+    }
+
+    #[test]
+    fn supports_reflete_les_capacites_annoncees() {
+        let mut m = Member::from_manifest(
+            &def(),
+            &Credential::ApiKey("k".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        assert!(!m.supports("lyrics"));
+        m.capabilities = vec![OpenSubsonicExtension {
+            name: "lyrics".to_string(),
+            versions: vec![1],
+        }];
+        assert!(m.supports("lyrics"));
+        assert!(!m.supports("transcoding"));
+    }
+
+    #[test]
+    fn validate_member_url_cas_limites() {
+        // https public accepté.
+        assert!(validate_member_url("https://nd.example.tld").is_ok());
+        // http public refusé.
+        assert!(validate_member_url("http://example.com").is_err());
+        // URL mal formée refusée.
+        assert!(validate_member_url("pas une url").is_err());
+        // Sans schéma refusé.
+        assert!(validate_member_url("nd.example.tld").is_err());
     }
 }

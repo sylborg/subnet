@@ -7,8 +7,10 @@
 # - crée une apiKey OpenSubsonic (`createApiKey`) quand le membre déclare
 #   l'extension apiKeyAuthentication (Navidrome oui, Gonic non) ;
 # - déclenche un scan complet de chaque bibliothèque (`startScan`) ;
-# - écrit env/hub.config.toml (config prête pour le Hub) et env/members.env
-#   (variables SUBNET_TEST_* pour tests/client_integration.rs).
+# - écrit env/hub.config.toml (config prête pour le Hub), env/manifest.json
+#   (manifeste de cluster signé HMAC, issue #5) et env/members.env
+#   (variables SUBNET_TEST_* pour tests/client_integration.rs + SUBNET_MEMBER_*
+#   pour les credentials des comptes de service, lus au chargement).
 #
 # Note : la création du premier admin Navidrome au premier boot passe par
 # POST /auth/createAdmin (endpoint interne Navidrome, accepté uniquement tant
@@ -164,47 +166,57 @@ api "$ND1_URL" "$ADMIN_USER" "$ADMIN_PASS" startScan "fullScan=true" >/dev/null 
 api "$ND2_URL" "$ADMIN_USER" "$ADMIN_PASS" startScan "fullScan=true" >/dev/null 2>&1 || true
 api "$GONIC_URL" admin admin startScan >/dev/null 2>&1 || true
 
-echo "==> écriture de hub.config.toml et members.env"
+echo "==> écriture de hub.config.toml, manifest signé et members.env"
 rand_hex() { openssl rand -hex 32 2>/dev/null || python3 -c "import secrets;print(secrets.token_hex(32))"; }
+HUB_HMAC_SECRET=$(rand_hex)
 
+# --- Config TOML du Hub (secrets du Hub uniquement ; les membres sont dans le
+# manifeste signé, issue #5). NE PAS COMMITTER (gitignorée).
 cat > hub.config.toml <<EOF
 # Config Hub générée pour l'environnement de test local (issue #2 / A2).
-# NE PAS COMMITTER (gitignorée) : contient les apiKey de test locales.
+# NE PAS COMMITTER (gitignorée).
 # Lancer le Hub depuis la racine du dépôt :
 #   cargo run -- --config env/hub.config.toml
 
 listen_addr = "127.0.0.1:4567"
 database_url = "sqlite://subnet-env.db?mode=rwc"
-manifest_signing_key = "hex:$(rand_hex)"
+manifest_path = "env/manifest.json"
+manifest_hmac_secret = "hex:${HUB_HMAC_SECRET}"
 stream_token_secret = "hex:$(rand_hex)"
 stream_token_ttl_secs = 300
 scan_interval_secs = 60
-allow_nested = false
 
-[[members]]
-id = "navidrome-1"
-url = "$ND1_URL"
-transport = "direct"
-service_user = "$SERVICE_USER"
-api_key = "$ND1_KEY"
-
-[[members]]
-id = "navidrome-2"
-url = "$ND2_URL"
-transport = "direct"
-service_user = "$SERVICE_USER"
-api_key = "$ND2_KEY"
-
-[[members]]
-id = "gonic"
-url = "$GONIC_URL"
-transport = "direct"
-service_user = "$SERVICE_USER"
-# Gonic ne déclare pas l'extension apiKeyAuthentication : pas d'apiKey.
-# Le Hub devra utiliser l'auth token (u/s/t) pour ce membre (piste J1/J2).
-api_key = ""
+[[users]]
+name = "alice"
+password = "alice-env-test"
 EOF
 
+# --- Manifeste de cluster (corps non signé) : les credentials ne sont JAMAIS
+# en clair, le manifeste ne porte que des références env: (issue #5).
+# Gonic ne déclare pas apiKeyAuthentication -> credential "password".
+python3 - "$ND1_URL" "$ND2_URL" "$GONIC_URL" "$SERVICE_USER" <<'PY'
+import json, sys
+nd1, nd2, gonic, user = sys.argv[1:5]
+members = [
+    {"id": "navidrome-1", "url": nd1, "transport": "direct", "service_user": user,
+     "contact": "env-test", "credential": {"type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_1_API_KEY"}},
+    {"id": "navidrome-2", "url": nd2, "transport": "direct", "service_user": user,
+     "contact": "env-test", "credential": {"type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_2_API_KEY"}},
+    {"id": "gonic", "url": gonic, "transport": "direct", "service_user": user,
+     "contact": "env-test", "credential": {"type": "password", "env": "SUBNET_MEMBER_GONIC_PASSWORD"}},
+]
+body = {"version": 1, "cluster": "env-test", "allow_nested": False, "members": members}
+with open("manifest.unsigned.json", "w") as f:
+    json.dump(body, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+PY
+
+# --- Signature HMAC du manifeste via le binaire du Hub (depuis la racine).
+(cd .. && cargo run -q --bin subnet -- --config env/hub.config.toml \
+    manifest sign --input env/manifest.unsigned.json --output env/manifest.json)
+
+# --- Variables d'environnement : credentials des comptes de service (membres)
+# + variables SUBNET_TEST_* pour tests/client_integration.rs (issue #2).
 cat > members.env <<EOF
 # Variables pour tests/client_integration.rs (env de test local, issue #2).
 # Usage : set -a; . env/members.env; set +a
@@ -216,9 +228,16 @@ export SUBNET_TEST_NAVIDROME_APIKEY="$ND1_KEY"
 export SUBNET_TEST_GONIC_URL="$GONIC_URL"
 export SUBNET_TEST_GONIC_USER="$SERVICE_USER"
 export SUBNET_TEST_GONIC_PASSWORD="$SERVICE_PASS"
+
+# Credentials des comptes de service lus par le Hub au chargement du manifeste
+# signé (issue #5) — jamais en clair dans le dépôt.
+export SUBNET_MEMBER_NAVIDROME_1_API_KEY="$ND1_KEY"
+export SUBNET_MEMBER_NAVIDROME_2_API_KEY="$ND2_KEY"
+export SUBNET_MEMBER_GONIC_PASSWORD="$SERVICE_PASS"
 EOF
 
 echo "==> OK. Membres provisionnés :"
 echo "    navidrome-1 : $ND1_URL   navidrome-2 : $ND2_URL   gonic : $GONIC_URL"
 echo "    compte de service : $SERVICE_USER / $SERVICE_PASS (jamais les credentials finaux)"
-echo "    config Hub : env/hub.config.toml   tests : env/members.env"
+echo "    config Hub : env/hub.config.toml   manifeste signé : env/manifest.json"
+echo "    variables : env/members.env (set -a; . env/members.env; set +a)"

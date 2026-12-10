@@ -22,9 +22,10 @@ use serde_json::{json, Value};
 
 use subnet::app::AppState;
 use subnet::client::auth::md5_hex;
-use subnet::config::{Config, MemberConfig, UserConfig};
+use subnet::config::{Config, UserConfig};
 use subnet::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use subnet::index::{IndexEntry, MatchStatus};
+use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
 use subnet::registry::member::Transport;
 use subnet::stream::token::StreamToken;
 use subnet::subsonic_stub;
@@ -65,16 +66,60 @@ fn temp_db_url() -> String {
     format!("sqlite://{}?mode=rwc", p.display())
 }
 
-fn test_config(member_url: &str, transport: Transport) -> Config {
+/// Secret HMAC du manifeste de test (32 octets = "11" x 32 en hex).
+const MANIFEST_SECRET_HEX: &str =
+    "1111111111111111111111111111111111111111111111111111111111111111";
+/// Variables d'environnement des credentials de membre de test (issue #5 :
+/// aucun credential en clair, le manifeste ne porte que des références env).
+const ENV_NAS_PASSWORD: &str = "SUBNET_A5_TEST_NAS_PASSWORD";
+const ENV_NAS_API_KEY: &str = "SUBNET_A5_TEST_NAS_API_KEY";
+
+/// Écrit un manifeste de cluster v1 signé (HMAC) temporaire, mono-membre,
+/// et retourne son chemin.
+fn write_signed_manifest(
+    member_url: &str,
+    transport: Transport,
+    credential: CredentialRef,
+) -> String {
+    let body = ManifestBody {
+        version: 1,
+        cluster: "test".to_string(),
+        allow_nested: false,
+        members: vec![ManifestMember {
+            id: MEMBER_ID.to_string(),
+            url: member_url.to_string(),
+            transport,
+            service_user: "subnet".to_string(),
+            contact: None,
+            credential,
+        }],
+    };
+    let secret = hex::decode(MANIFEST_SECRET_HEX).unwrap();
+    let signed = SignedManifest::sign(&body, &secret).expect("sign");
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "subnet-a5-manifest-{}-{}-{nanos}.json",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&path, serde_json::to_string_pretty(&signed).unwrap()).unwrap();
+    path.display().to_string()
+}
+
+fn test_config_with(member_url: &str, transport: Transport, credential: CredentialRef) -> Config {
     Config {
         listen_addr: "127.0.0.1:0".to_string(),
         database_url: temp_db_url(),
-        manifest_signing_key: format!("hex:{}", "00".repeat(32)),
+        manifest_path: write_signed_manifest(member_url, transport, credential),
+        manifest_hmac_secret: format!("hex:{MANIFEST_SECRET_HEX}"),
         stream_token_secret: format!("hex:{}", "11".repeat(32)),
         stream_token_ttl_secs: 300,
         scan_interval_secs: 3600,
         member_request_timeout_secs: 120,
-        allow_nested: false,
         users: vec![
             UserConfig {
                 name: "alice".to_string(),
@@ -92,16 +137,20 @@ fn test_config(member_url: &str, transport: Transport) -> Config {
                 api_key: Some(CAROL_API_KEY.to_string()),
             },
         ],
-        members: vec![MemberConfig {
-            id: MEMBER_ID.to_string(),
-            url: member_url.to_string(),
-            transport,
-            service_user: "subnet".to_string(),
-            // Subsonic pur : pas d'apiKey, auth token legacy via le mot de passe.
-            api_key: None,
-            password: Some(STUB_PASSWORD.to_string()),
-        }],
     }
+}
+
+/// Config de test avec un membre Subsonic pur : pas d'apiKey, auth token legacy
+/// via le mot de passe du compte de service (résolu depuis l'env, issue #5).
+fn test_config(member_url: &str, transport: Transport) -> Config {
+    std::env::set_var(ENV_NAS_PASSWORD, STUB_PASSWORD);
+    test_config_with(
+        member_url,
+        transport,
+        CredentialRef::Password {
+            env: ENV_NAS_PASSWORD.to_string(),
+        },
+    )
 }
 
 /// Stub + Hub construits, santé rafraîchie (évite de dupliquer le setup dans
@@ -504,38 +553,29 @@ async fn rescan_replaces_member_entries() {
     assert_eq!(state.store.count().await.unwrap(), 5);
 }
 
-/// Config : un membre Subsonic pur déclare son compte de service par mot de
-/// passe (pas d'apiKey) ; un membre sans aucun credential est rejeté.
+/// Issue #5 (B1) : le credential d'un membre n'est jamais en clair — le
+/// manifeste ne porte qu'une référence `env:` ; si la variable d'environnement
+/// est absente au chargement, le build du Hub échoue (refus intégral).
 #[tokio::test]
-async fn config_requires_a_service_credential() {
-    let dir = std::env::temp_dir();
-    let path = dir.join(format!("subnet-a5-config-{}.toml", std::process::id()));
-    std::fs::write(
-        &path,
-        r#"
-listen_addr = "127.0.0.1:0"
-database_url = "sqlite://test.db?mode=rwc"
-manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
-stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
-stream_token_ttl_secs = 300
-scan_interval_secs = 3600
-allow_nested = false
-
-[[users]]
-name = "alice"
-password = "change-me"
-
-[[members]]
-id = "nas"
-url = "http://127.0.0.1:4599"
-transport = "direct"
-service_user = "subnet"
-"#,
-    )
-    .unwrap();
-    let err = Config::load(&path).expect_err("membre sans api_key ni password → rejeté");
-    assert!(err.to_string().contains("credential"), "{err}");
-    std::fs::remove_file(&path).ok();
+async fn build_fails_quand_variable_env_credential_absente() {
+    let var = "SUBNET_A5_TEST_CRED_ABSENT";
+    std::env::remove_var(var);
+    let cfg = test_config_with(
+        "http://127.0.0.1:4599",
+        Transport::Direct,
+        CredentialRef::Password {
+            env: var.to_string(),
+        },
+    );
+    let err = AppState::build(cfg)
+        .await
+        .err()
+        .expect("variable d'env du credential absente → build refusé");
+    assert!(err.to_string().contains(var), "{err}");
+    assert!(
+        !err.to_string().contains(STUB_PASSWORD),
+        "pas de secret: {err}"
+    );
 }
 
 /// Jetons HMAC : round-trip sign/verify, mauvais secret rejeté, expiration
@@ -753,18 +793,11 @@ async fn config_requires_valid_users() {
     let base = r#"
 listen_addr = "127.0.0.1:0"
 database_url = "sqlite://test.db?mode=rwc"
-manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+manifest_path = "manifest.json"
+manifest_hmac_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
 stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
 stream_token_ttl_secs = 300
 scan_interval_secs = 3600
-allow_nested = false
-
-[[members]]
-id = "nas"
-url = "http://127.0.0.1:4599"
-transport = "direct"
-service_user = "subnet"
-password = "x"
 "#;
     let cases = [
         ("aucun [[users]]", base.to_string(), "utilisateur"),
@@ -826,10 +859,16 @@ async fn client_error_never_contains_url_or_api_key() {
 /// service, ni l'URL interne, ni aucun détail de l'erreur amont.
 #[tokio::test]
 async fn facade_error_response_does_not_leak_service_credentials() {
-    let mut cfg = test_config("http://127.0.0.1:9", Transport::Relay);
-    // Membre OpenSubsonic avec apiKey : c'est cette clé qu'il ne faut pas fuiter.
-    cfg.members[0].api_key = Some("SECRET-SERVICE-KEY".to_string());
-    cfg.members[0].password = None;
+    // Membre OpenSubsonic avec apiKey (résolue depuis l'env, issue #5) :
+    // c'est cette clé qu'il ne faut pas fuiter.
+    std::env::set_var(ENV_NAS_API_KEY, "SECRET-SERVICE-KEY");
+    let cfg = test_config_with(
+        "http://127.0.0.1:9",
+        Transport::Relay,
+        CredentialRef::ApiKey {
+            env: ENV_NAS_API_KEY.to_string(),
+        },
+    );
     let state = AppState::build(cfg).await.expect("build du Hub");
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
@@ -863,66 +902,6 @@ async fn facade_error_response_does_not_leak_service_credentials() {
         v["subsonic-response"]["error"]["message"], "erreur interne du Hub",
         "message générique attendu, pas le détail interne"
     );
-}
-
-/// Issue #37 (N2) : validation anti-SSRF des `member.url` à la config —
-/// https accepté, http uniquement en local, link-local/multicast refusés,
-/// schémas exotiques refusés.
-#[tokio::test]
-async fn config_member_url_is_validated_against_ssrf() {
-    let dir = std::env::temp_dir();
-    let base = |url: &str| {
-        format!(
-            r#"
-listen_addr = "127.0.0.1:0"
-database_url = "sqlite://test.db?mode=rwc"
-manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
-stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
-stream_token_ttl_secs = 300
-scan_interval_secs = 3600
-allow_nested = false
-
-[[users]]
-name = "alice"
-password = "x"
-
-[[members]]
-id = "m"
-url = "{url}"
-transport = "direct"
-service_user = "subnet"
-password = "x"
-"#
-        )
-    };
-    let refused = [
-        "http://example.com:4040",         // http vers hôte public
-        "http://169.254.169.254/latest",   // métadonnées cloud en http
-        "https://169.254.169.254/latest",  // idem en https : toujours refusé
-        "http://[fe80::1]:4040",           // link-local v6
-        "http://0.0.0.0:4040",             // non spécifiée
-        "ftp://127.0.0.1:4040",            // schéma refusé
-        "http://192.168.1.10.nip.io:4040", // hostname public malgré IP privée en littéral
-    ];
-    for (i, url) in refused.iter().enumerate() {
-        let path = dir.join(format!("subnet-url-{}-{}.toml", std::process::id(), i));
-        std::fs::write(&path, base(url)).unwrap();
-        let err = Config::load(&path).expect_err(&format!("{url} doit être refusée"));
-        assert!(err.to_string().contains("membre 'm'"), "{url}: {err}");
-        std::fs::remove_file(&path).ok();
-    }
-    let accepted = [
-        "https://nd.example.tld",
-        "http://127.0.0.1:4599",    // loopback (tests / stub local)
-        "http://192.168.1.10:4040", // RFC1918 (NAS en LAN)
-        "http://nas.local:4040",    // mDNS
-    ];
-    for (i, url) in accepted.iter().enumerate() {
-        let path = dir.join(format!("subnet-url-ok-{}-{}.toml", std::process::id(), i));
-        std::fs::write(&path, base(url)).unwrap();
-        Config::load(&path).unwrap_or_else(|e| panic!("{url} doit être acceptée: {e}"));
-        std::fs::remove_file(&path).ok();
-    }
 }
 
 /// Helper de confort : construit une entrée d'index (évite la répétition).

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
@@ -33,6 +33,32 @@ enum Commands {
     /// et le nombre d'entrées indexées par membre. Test d'acceptation #29 :
     /// scan complet du NAS < 15 min pour ~10k titres.
     Scan,
+    /// Opérations sur le manifeste de cluster signé (JSON versionné, HMAC — issue #5).
+    Manifest {
+        #[command(subcommand)]
+        action: ManifestAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ManifestAction {
+    /// Signe un manifeste non signé (corps JSON) → écrit l'enveloppe signée
+    /// `{ "manifest": ..., "signature": "hex:..." }`. Le secret HMAC est lu
+    /// depuis la config (`manifest_hmac_secret`).
+    Sign {
+        /// Fichier JSON du corps du manifeste (ex. manifest.example.json).
+        #[arg(long)]
+        input: PathBuf,
+        /// Fichier de sortie signé (ex. manifest.json, gitignoré).
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Vérifie un manifeste signé (signature HMAC + schéma) sans démarrer le Hub.
+    Verify {
+        /// Manifeste signé à vérifier (défaut : `manifest_path` de la config).
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -45,6 +71,20 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let config = Config::load(&cli.config)?;
+
+    if let Some(Commands::Manifest { action }) = &cli.command {
+        let secret = config.manifest_secret_bytes()?;
+        return match action {
+            ManifestAction::Sign { input, output } => manifest_sign(&secret, input, output),
+            ManifestAction::Verify { path } => {
+                let path = path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from(&config.manifest_path));
+                manifest_verify(&secret, &path)
+            }
+        };
+    }
+
     let state = AppState::build(config).await?;
 
     // Premier passage de santé/capacités, puis scans périodiques en arrière-plan.
@@ -64,6 +104,58 @@ async fn main() -> Result<()> {
         "Subnet démarré"
     );
     axum::serve(listener, app.into_make_service()).await?;
+    Ok(())
+}
+
+/// `subnet manifest sign` : signe le corps JSON `input` (schéma strict validé)
+/// et écrit l'enveloppe signée dans `output`. Aucun credential n'est requis :
+/// le manifeste ne contient que des références `env:`.
+fn manifest_sign(secret: &[u8], input: &Path, output: &Path) -> Result<()> {
+    use subnet::registry::manifest::{ManifestBody, SignedManifest};
+    let raw = std::fs::read_to_string(input).map_err(|e| {
+        subnet::error::Error::Config(format!("lecture de {}: {e}", input.display()))
+    })?;
+    let body: ManifestBody = serde_json::from_str(&raw).map_err(|e| {
+        subnet::error::Error::Config(format!(
+            "corps de manifeste {} non conforme au schéma: {e}",
+            input.display()
+        ))
+    })?;
+    body.validate()?;
+    let signed = SignedManifest::sign(&body, secret)?;
+    let json = serde_json::to_string_pretty(&signed)
+        .map_err(|e| subnet::error::Error::Config(format!("sérialisation: {e}")))?;
+    std::fs::write(output, format!("{json}\n")).map_err(|e| {
+        subnet::error::Error::Config(format!("écriture de {}: {e}", output.display()))
+    })?;
+    println!(
+        "manifeste signé : cluster '{}', {} membre(s) → {}",
+        body.cluster,
+        body.members.len(),
+        output.display()
+    );
+    Ok(())
+}
+
+/// `subnet manifest verify` : vérifie la signature HMAC et le schéma d'un
+/// manifeste signé (refus intégral si invalide), affiche son résumé.
+fn manifest_verify(secret: &[u8], path: &Path) -> Result<()> {
+    use subnet::registry::manifest::SignedManifest;
+    let signed = SignedManifest::load(path, secret)?;
+    println!(
+        "manifeste {} valide : version {}, cluster '{}', {} membre(s) : {}",
+        path.display(),
+        signed.manifest.version,
+        signed.manifest.cluster,
+        signed.manifest.members.len(),
+        signed
+            .manifest
+            .members
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     Ok(())
 }
 

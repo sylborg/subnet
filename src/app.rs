@@ -1,9 +1,8 @@
 //! État partagé entre les briques du Hub.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-use ed25519_dalek::SigningKey;
 
 use crate::config::Config;
 use crate::error::Result;
@@ -11,6 +10,7 @@ use crate::identity::IdentityManager;
 use crate::index::scan::Scanner;
 use crate::index::store::IndexStore;
 use crate::query::engine::QueryEngine;
+use crate::registry::manifest::SignedManifest;
 use crate::registry::Registry;
 use crate::stream::router::StreamRouter;
 
@@ -33,9 +33,15 @@ pub struct AppState {
 
 impl AppState {
     pub async fn build(config: Config) -> Result<Self> {
-        let signing_key = SigningKey::from_bytes(&config.signing_key_bytes()?);
-        let registry = Arc::new(Registry::from_config(&config, &signing_key)?);
-        let identity = Arc::new(IdentityManager::from_config(&config));
+        // Manifeste de cluster v1 (issue #5) : chargé, signature HMAC vérifiée,
+        // schéma validé (refus intégral si invalide), credentials résolus depuis
+        // l'environnement — aucun credential en clair dans le dépôt.
+        let manifest_secret = config.manifest_secret_bytes()?;
+        let signed = SignedManifest::load(Path::new(&config.manifest_path), &manifest_secret)?;
+        let resolved = signed.resolve_members()?;
+        let timeout = Duration::from_secs(config.member_request_timeout_secs);
+        let registry = Arc::new(Registry::from_resolved(signed, &resolved, timeout)?);
+        let identity = Arc::new(IdentityManager::from_resolved(&config.users, &resolved));
         let store = IndexStore::connect(&config.database_url).await?;
         store.migrate().await?;
         let query = Arc::new(QueryEngine::new(store.clone()));
