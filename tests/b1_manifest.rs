@@ -1,0 +1,344 @@
+//! Tests dédiés de l'issue #5 (B1) — Manifeste de cluster v1.
+//!
+//! Couvre les critères d'acceptation :
+//! - schéma versionné, validation stricte (champs inconnus, version, règles de domaine) ;
+//! - signature HMAC vérifiée au chargement, refus intégral si invalide ;
+//! - aucun credential en clair dans le dépôt (références `env:` uniquement,
+//!   résolues au chargement depuis l'environnement).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{json, Value};
+
+use subnet::registry::manifest::{
+    CredentialRef, ManifestBody, ManifestMember, SignedManifest, MANIFEST_VERSION,
+};
+use subnet::registry::member::Transport;
+use subnet::registry::Registry;
+
+/// Secret HMAC de test (32 octets).
+const SECRET: &[u8] = &[0x42u8; 32];
+
+fn member(id: &str, url: &str, transport: Transport, credential: CredentialRef) -> ManifestMember {
+    ManifestMember {
+        id: id.to_string(),
+        url: url.to_string(),
+        transport,
+        service_user: "subnet".to_string(),
+        contact: Some("ops@example.tld".to_string()),
+        credential,
+    }
+}
+
+fn sample_body() -> ManifestBody {
+    ManifestBody {
+        version: MANIFEST_VERSION,
+        cluster: "famille".to_string(),
+        allow_nested: false,
+        members: vec![member(
+            "nas",
+            "https://nd.example.tld",
+            Transport::Direct,
+            CredentialRef::ApiKey {
+                env: "SUBNET_B1_TEST_NAS_API_KEY".to_string(),
+            },
+        )],
+    }
+}
+
+fn write_temp(name: &str, content: &str) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "subnet-b1-{name}-{}-{}-{nanos}.json",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&path, content).unwrap();
+    path
+}
+
+/// Écrit un manifeste signé sur disque, retourne son chemin.
+fn write_signed(name: &str, body: &ManifestBody) -> PathBuf {
+    let signed = SignedManifest::sign(body, SECRET).expect("sign");
+    write_temp(name, &serde_json::to_string_pretty(&signed).unwrap())
+}
+
+// --- Critère 1 : schéma versionné, validation stricte ---
+
+#[test]
+fn schema_versionne_rejette_les_versions_inconnues() {
+    // version absente → champ requis, rejet au parsing.
+    let mut v = json!({
+        "manifest": { "cluster": "c", "allow_nested": false, "members": [] },
+        "signature": "hex:00"
+    });
+    let raw = serde_json::to_string(&v).unwrap();
+    let err = serde_json::from_str::<SignedManifest>(&raw).expect_err("version requise");
+    assert!(err.to_string().contains("version"), "{err}");
+
+    // version 2 signée correctement → signature OK mais schéma rejeté.
+    let mut body = sample_body();
+    body.version = 2;
+    let path = write_signed("version2", &body);
+    let err = SignedManifest::load(&path, SECRET).expect_err("version 2 non supportée");
+    assert!(err.to_string().contains("non supportée"), "{err}");
+    std::fs::remove_file(&path).ok();
+
+    // v1 acceptée.
+    let path = write_signed("version1", &sample_body());
+    let signed = SignedManifest::load(&path, SECRET).expect("v1 acceptée");
+    assert_eq!(signed.manifest.version, MANIFEST_VERSION);
+    std::fs::remove_file(&path).ok();
+    v.as_object_mut().unwrap().clear();
+}
+
+#[test]
+fn validation_stricte_rejette_champs_inconnus_et_regles_de_domaine() {
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "champ inconnu au niveau racine",
+            json!({"version": 1, "cluster": "c", "allow_nested": false, "members": [], "foo": 1}),
+        ),
+        (
+            "champ inconnu dans un membre",
+            json!({"version": 1, "cluster": "c", "members": [{"id": "a", "url": "https://a.example.tld", "transport": "direct", "service_user": "s", "credential": {"type": "api_key", "env": "E"}, "foo": 1}]}),
+        ),
+        (
+            "credential en clair (champ 'value') interdit par le schéma",
+            json!({"version": 1, "cluster": "c", "members": [{"id": "a", "url": "https://a.example.tld", "transport": "direct", "service_user": "s", "credential": {"type": "api_key", "value": "SECRET-EN-CLAIR"}}]}),
+        ),
+        (
+            "type de credential inconnu",
+            json!({"version": 1, "cluster": "c", "members": [{"id": "a", "url": "https://a.example.tld", "transport": "direct", "service_user": "s", "credential": {"type": "kerberos", "env": "E"}}]}),
+        ),
+        (
+            "transport inconnu",
+            json!({"version": 1, "cluster": "c", "members": [{"id": "a", "url": "https://a.example.tld", "transport": "pigeon", "service_user": "s", "credential": {"type": "api_key", "env": "E"}}]}),
+        ),
+        (
+            "champ credential requis",
+            json!({"version": 1, "cluster": "c", "members": [{"id": "a", "url": "https://a.example.tld", "transport": "direct", "service_user": "s"}]}),
+        ),
+    ];
+    for (label, body_json) in cases {
+        let raw = json!({"manifest": body_json, "signature": "hex:00"}).to_string();
+        let err = serde_json::from_str::<SignedManifest>(&raw)
+            .expect_err(&format!("{label} doit être rejeté au parsing strict"));
+        assert!(
+            !err.to_string().is_empty(),
+            "{label}: parsing strict attendu, got {err}"
+        );
+    }
+
+    // Règles de domaine (body signé valide, puis validate).
+    let mut body = sample_body();
+    let mut check = |label: &str, mutate: &dyn Fn(&mut ManifestBody)| {
+        let mut b = sample_body();
+        mutate(&mut b);
+        let err = b.validate().expect_err(label);
+        assert!(!err.to_string().is_empty(), "{label}: {err}");
+        let _ = &mut body;
+    };
+    check("members vide", &|b| b.members.clear());
+    check("cluster vide", &|b| b.cluster = "  ".into());
+    check("allow_nested=true interdit en v1", &|b| {
+        b.allow_nested = true
+    });
+    check("id avec '.' invalide", &|b| b.members[0].id = "a.b".into());
+    check("id vide", &|b| b.members[0].id = String::new());
+    check("id en double", &|b| {
+        b.members.push(b.members[0].clone());
+    });
+    check("url vide", &|b| b.members[0].url = " ".into());
+    check("service_user vide", &|b| {
+        b.members[0].service_user = "".into()
+    });
+    check("contact vide", &|b| b.members[0].contact = Some("".into()));
+    check("nom de var d'env invalide", &|b| {
+        b.members[0].credential = CredentialRef::Password { env: "A B".into() };
+    });
+    // Corps sain accepté.
+    sample_body().validate().expect("body sain valide");
+}
+
+/// Validation anti-SSRF des URL de membres, déplacée du chargement de la
+/// config vers le chargement du manifeste (issue #37 + #5).
+#[test]
+fn url_membre_validee_contre_ssrf_au_chargement() {
+    let refused = [
+        "http://example.com:4040",         // http vers hôte public
+        "http://169.254.169.254/latest",   // métadonnées cloud en http
+        "https://169.254.169.254/latest",  // idem en https : toujours refusé
+        "http://[fe80::1]:4040",           // link-local v6
+        "http://0.0.0.0:4040",             // non spécifiée
+        "ftp://127.0.0.1:4040",            // schéma refusé
+        "http://192.168.1.10.nip.io:4040", // hostname public malgré IP privée en littéral
+    ];
+    for (i, url) in refused.iter().enumerate() {
+        let mut body = sample_body();
+        body.members[0].url = url.to_string();
+        let path = write_signed(&format!("ssrf-ref-{i}"), &body);
+        let err =
+            SignedManifest::load(&path, SECRET).expect_err(&format!("{url} doit être refusée"));
+        assert!(err.to_string().contains("membre 'nas'"), "{url}: {err}");
+        std::fs::remove_file(&path).ok();
+    }
+    let accepted = [
+        "https://nd.example.tld",
+        "http://127.0.0.1:4599",    // loopback (tests / stub local)
+        "http://192.168.1.10:4040", // RFC1918 (NAS en LAN)
+        "http://nas.local:4040",    // mDNS
+    ];
+    for (i, url) in accepted.iter().enumerate() {
+        let mut body = sample_body();
+        body.members[0].url = url.to_string();
+        let path = write_signed(&format!("ssrf-ok-{i}"), &body);
+        SignedManifest::load(&path, SECRET)
+            .unwrap_or_else(|e| panic!("{url} doit être acceptée: {e}"));
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+// --- Critère 2 : signature vérifiée au chargement, refus si invalide ---
+
+#[test]
+fn round_trip_sign_load_verify() {
+    let path = write_signed("roundtrip", &sample_body());
+    let signed = SignedManifest::load(&path, SECRET).expect("load OK");
+    signed.verify(SECRET).expect("verify OK");
+    assert_eq!(signed.manifest.cluster, "famille");
+    assert_eq!(signed.manifest.members.len(), 1);
+    assert_eq!(signed.manifest.members[0].id, "nas");
+    assert_eq!(signed.manifest.members[0].transport, Transport::Direct);
+    assert_eq!(
+        signed.manifest.members[0].contact.as_deref(),
+        Some("ops@example.tld")
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn signature_invalide_ou_altere_rejet_integral() {
+    // 1. Manifeste signé puis modifié (cluster renommé) : signature ne colle plus.
+    let path = write_signed("tampered", &sample_body());
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let mut v: Value = serde_json::from_str(&raw).unwrap();
+    v["manifest"]["cluster"] = json!("pirate");
+    let tampered = write_temp("tampered2", &serde_json::to_string(&v).unwrap());
+    let err = SignedManifest::load(&tampered, SECRET).expect_err("manifeste altéré → refus");
+    assert!(err.to_string().contains("signature"), "{err}");
+
+    // 2. Mauvais secret → refus.
+    let err = SignedManifest::load(&path, &[0x00u8; 32]).expect_err("mauvais secret → refus");
+    assert!(err.to_string().contains("signature"), "{err}");
+
+    // 3. Signature absente → champ requis, rejet au parsing.
+    let raw =
+        serde_json::to_string(&json!({"manifest": serde_json::to_value(sample_body()).unwrap()}))
+            .unwrap();
+    let err = serde_json::from_str::<SignedManifest>(&raw).expect_err("signature requise");
+    assert!(err.to_string().contains("signature"), "{err}");
+
+    // 4. Signature mal préfixée / non hex → refus propre.
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["signature"] = json!("abcd1234"); // sans 'hex:'
+    let p = write_temp("noprefix", &v.to_string());
+    let err = SignedManifest::load(&p, SECRET).expect_err("préfixe hex: requis");
+    assert!(err.to_string().contains("hex:"), "{err}");
+    v["signature"] = json!("hex:zz");
+    let p = write_temp("badhex", &v.to_string());
+    assert!(SignedManifest::load(&p, SECRET).is_err());
+
+    // 5. Refus intégral au niveau registre : aucun membre n'est chargé.
+    let registry = Registry::load(&tampered, SECRET, std::time::Duration::from_secs(1));
+    assert!(registry.is_err(), "registre : refus intégral attendu");
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&tampered).ok();
+    std::fs::remove_file(&p).ok();
+}
+
+#[test]
+fn secret_hmac_trop_court_rejete() {
+    assert!(SignedManifest::sign(&sample_body(), &[0x01u8; 8]).is_err());
+    assert!(SignedManifest::load(&write_signed("short", &sample_body()), &[0x01u8; 8]).is_err());
+}
+
+// --- Critère 3 : aucun credential en clair dans le dépôt ---
+
+#[test]
+fn credentials_resolus_depuis_env_et_jamais_loggues() {
+    let body = sample_body();
+    let cred_ref = body.members[0].credential.clone();
+    let var = cred_ref.env_var().to_string();
+
+    // Variable absente → erreur de config explicite (sans la valeur).
+    std::env::remove_var(&var);
+    let err = cred_ref.resolve("nas").expect_err("env absente → rejet");
+    assert!(err.to_string().contains(&var), "{err}");
+
+    // Variable vide → rejet.
+    std::env::set_var(&var, "");
+    assert!(cred_ref.resolve("nas").is_err());
+
+    // Variable fournie → credential résolu, Debug masqué (invariant §3).
+    std::env::set_var(&var, "SUPER-SECRET-KEY");
+    let cred = cred_ref.resolve("nas").expect("résolu depuis env");
+    let debug = format!("{cred:?}");
+    assert!(
+        !debug.contains("SUPER-SECRET-KEY"),
+        "secret fuité dans Debug: {debug}"
+    );
+    match cred {
+        subnet::registry::manifest::Credential::ApiKey(k) => assert_eq!(k, "SUPER-SECRET-KEY"),
+        _ => panic!("api_key attendu"),
+    }
+    std::env::remove_var(&var);
+
+    // Le registre complet exige que chaque var d'env existe.
+    let path = write_signed("resolve", &body);
+    assert!(SignedManifest::load(&path, SECRET)
+        .expect("load OK")
+        .resolve_members()
+        .is_err());
+    std::env::set_var(&var, "SUPER-SECRET-KEY");
+    let resolved = SignedManifest::load(&path, SECRET)
+        .expect("load OK")
+        .resolve_members()
+        .expect("tous les credentials résolus");
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].def.id, "nas");
+    std::env::remove_var(&var);
+    std::fs::remove_file(&path).ok();
+}
+
+/// Régression « aucun credential en clair dans le dépôt » : le manifeste
+/// d'exemple commité (`manifest.example.json`) ne contient que des références
+/// `env:` — jamais de valeur de secret.
+#[test]
+fn exemple_du_depot_ne_contient_aucun_secret_en_clair() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("manifest.example.json");
+    let raw = std::fs::read_to_string(&path).expect("manifest.example.json présent");
+    let v: Value = serde_json::from_str(&raw).expect("exemple = corps de manifeste JSON valide");
+    let members = v["members"].as_array().expect("members présents");
+    assert!(!members.is_empty());
+    for m in members {
+        let cred = &m["credential"];
+        let obj = cred.as_object().expect("credential = objet");
+        // Exactement {"type", "env"} : aucune valeur en clair possible.
+        let mut keys: Vec<&String> = obj.keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![&"env".to_string(), &"type".to_string()],
+            "credential doit être une référence env uniquement : {cred}"
+        );
+        assert!(obj["env"].as_str().unwrap().starts_with("SUBNET_"));
+        assert_ne!(obj["type"].as_str().unwrap(), "");
+    }
+}

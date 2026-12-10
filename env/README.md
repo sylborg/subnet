@@ -18,7 +18,8 @@ qui enchaîne :
    `library-gen` du compose, ou en local si `ffmpeg` + `python3` sont présents) ;
 2. `docker compose up -d` : `navidrome-1`, `navidrome-2`, `gonic` ;
 3. provisionnement (`setup_members.sh`) : comptes de service, apiKeys, scans,
-   et écriture de `env/hub.config.toml` + `env/members.env`.
+   et écriture de `env/hub.config.toml`, `env/manifest.json` (manifeste de
+   cluster signé HMAC, issue #5) + `env/members.env`.
 
 Arrêt : `./env/down.sh` (`-v` pour aussi supprimer les volumes et repartir de zéro).
 
@@ -61,21 +62,26 @@ Quand le membre déclare l'extension `apiKeyAuthentication`
   n'existe). C'est de l'outillage de test local : les briques du Hub ne parlent
   que la spec OpenSubsonic.
 - Gonic : login `admin/admin` par défaut ; **Gonic ne déclare pas
-  `apiKeyAuthentication`** → pas d'apiKey pour ce membre. Conséquence : le Hub
-  devra supporter l'auth token (u/s/t) par membre, pas seulement l'apiKey
-  (piste J1/J2, hors scope A2). `env/hub.config.toml` laisse donc `api_key = ""`
-  pour gonic.
+  `apiKeyAuthentication`** → pas d'apiKey pour ce membre : le manifeste signé
+  déclare son credential en `{"type": "password", "env":
+  "SUBNET_MEMBER_GONIC_PASSWORD"}` (auth token u/s/t). Aucun credential en
+  clair dans le dépôt (issue #5) : `env/members.env` porte les variables
+  `SUBNET_MEMBER_*`.
 
 ## Fichiers générés (gitignorés)
 
 - `env/library/` : bibliothèque de test (régénérer : `rm -rf env/library && ./env/gen_library.sh`)
-- `env/hub.config.toml` : config prête pour le Hub (clés aléatoires locales)
-- `env/members.env` : variables `SUBNET_TEST_*` (contient les mots de passe de test)
+- `env/hub.config.toml` : config prête pour le Hub (secrets du Hub, clés aléatoires locales)
+- `env/manifest.unsigned.json` + `env/manifest.json` : manifeste de cluster v1
+  (corps + enveloppe signée HMAC, issue #5) — les vraies URL des membres, jamais commité
+- `env/members.env` : variables `SUBNET_TEST_*` (tests client) et `SUBNET_MEMBER_*`
+  (credentials des comptes de service lus au chargement du manifeste signé)
 
 ## Utiliser l'environnement
 
 ```bash
 # Lancer le Hub contre les 3 membres de test (depuis la racine du dépôt)
+set -a; . env/members.env; set +a                # credentials SUBNET_MEMBER_*
 cargo run -- --config env/hub.config.toml        # facade sur 127.0.0.1:4567
 
 # Tests d'intégration du client contre les vraies instances de test

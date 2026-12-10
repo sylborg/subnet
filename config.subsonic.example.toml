@@ -1,9 +1,13 @@
-# Manifeste de cluster minimal — issue #29 (A5) : un seul membre feuille,
-# le serveur Subsonic existant du NAS (noyau Subsonic 1.13+, aucune extension
-# OpenSubsonic). Copier en config.toml (gitignoré) et renseigner.
+# Config minimal — issue #29 (A5) : un seul membre feuille, le serveur
+# Subsonic existant du NAS (noyau Subsonic 1.13+, aucune extension OpenSubsonic).
+# Copier en config.toml (gitignoré) et renseigner.
 #
-# Le manifeste signé (ed25519) est généré par le Hub à partir de cette config
-# au démarrage ; aucun membre n'est chargé « à titre indicatif ».
+# Le membre n'est PAS déclaré dans ce fichier : il est déclaré dans le
+# manifeste JSON signé HMAC (issue #5), ex. manifest.subsonic.example.json
+# signé en manifest.json via :
+#   cargo run -- --config config.toml manifest sign --input <corps.json> --output manifest.json
+# Son mot de passe de compte de service est fourni via une variable
+# d'environnement (jamais en clair dans le dépôt).
 
 # Adresse d'écoute de la facade OpenSubsonic (port Subsonic usuel).
 listen_addr = "0.0.0.0:4533"
@@ -11,9 +15,12 @@ listen_addr = "0.0.0.0:4533"
 # Base SQLite de l'index global (créée si absente).
 database_url = "sqlite://subnet.db?mode=rwc"
 
-# Clé privée ed25519 (32 octets hex) pour signer le manifeste de cluster.
+# Manifeste de cluster signé (JSON versionné, HMAC-SHA256 — issue #5).
+manifest_path = "manifest.json"
+
+# Secret HMAC de signature/vérification du manifeste de cluster (≥ 16 octets hex).
 # Génération : openssl rand -hex 32
-manifest_signing_key = "hex:0000000000000000000000000000000000000000000000000000000000000000"
+manifest_hmac_secret = "hex:0000000000000000000000000000000000000000000000000000000000000000"
 
 # Secret HMAC des jetons de redirection 302 signées (flux audio).
 # Génération : openssl rand -hex 32
@@ -32,35 +39,24 @@ scan_interval_secs = 3600
 # pas sur l'URL publique derrière le proxy.
 # member_request_timeout_secs = 120
 
-# v1 : imbrication de clusters interdite (profondeur 1).
-allow_nested = false
-
 # Utilisateur du Hub (client final) : la facade exige une auth Subsonic
 # standard (token legacy u/s/t ou apiKey) sur tous les /rest/*.
 [[users]]
 name = "alice"
 password = "change-me"
 
-# Membre unique : le Subsonic du NAS. Compte de service dédié, à périmètre
-# réduit (créé côté Subsonic, ex. via l'admin : user "subnet") — jamais les
-# credentials des utilisateurs finaux.
-[[members]]
-id = "nas"
-# URL réelle du NAS en local — JAMAIS commitée (config.toml est gitignoré).
-url = "http://nas.example.local:4040"
-# "direct" : 302 signée vers le NAS (client joignable) ;
-# "relay"   : flux relayé via le Hub (NAS non joignable depuis l'extérieur, NAT).
-transport = "direct"
-service_user = "subnet"
-# Subsonic pur : PAS d'apiKey (extension OpenSubsonic inconnue de lui) →
-# auth token legacy (u/s/t) calculée depuis le mot de passe du compte de service.
-# Ne pas mettre d'api_key ici.
-password = "change-me"
-
-# Variante membre OpenSubsonic (Navidrome, Gonic récent…) : apiKey prioritaire.
-# [[members]]
-# id = "navidrome-maison"
-# url = "https://nd.example.tld"
-# transport = "direct"
-# service_user = "subnet"
-# api_key = "..."
+# --- Membre unique (Subsonic pur du NAS), à déclarer dans le manifeste signé ---
+# Copier ce bloc dans manifest.json (corps) puis signer :
+#   "members": [
+#     {
+#       "id": "nas",
+#       "url": "http://nas.example.local:4040",   # URL LAN réelle, jamais commitée
+#       "transport": "direct",                      # ou "relay" (NAT)
+#       "service_user": "subnet",
+#       "contact": "alice@example.tld",
+#       "credential": { "type": "password", "env": "SUBNET_MEMBER_NAS_PASSWORD" }
+#     }
+#   ]
+# Subsonic pur : PAS d'apiKey → credential "password" (auth token legacy u/s/t).
+# Variante membre OpenSubsonic (Navidrome, Gonic récent…) : apiKey prioritaire,
+#   "credential": { "type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_API_KEY" }

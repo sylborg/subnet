@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "cluster": "famille",
+  "allow_nested": false,
+  "members": [
+    {
+      "id": "navidrome-maison",
+      "url": "https://nd.example.tld",
+      "transport": "direct",
+      "service_user": "subnet",
+      "contact": "alice@example.tld",
+      "credential": { "type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY" }
+    },
+    {
+      "id": "gonic-ami",
+      "url": "https://gonic.example.tld",
+      "transport": "relay",
+      "service_user": "subnet",
+      "contact": "bob@example.tld",
+      "credential": { "type": "password", "env": "SUBNET_MEMBER_GONIC_AMI_PASSWORD" }
+    }
+  ]
+}

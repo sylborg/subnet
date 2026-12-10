@@ -1,24 +1,24 @@
 //! Brique 2 — Registre du cluster.
 //!
-//! Manifeste signé (membres, endpoints, capacités, mode de transport),
-//! capacités découvertes via `getOpenSubsonicExtensions`, santé via `ping`.
+//! Manifeste de cluster v1 chargé depuis un JSON versionné signé HMAC (membres,
+//! endpoints, transport, contact — issue #5), capacités découvertes via
+//! `getOpenSubsonicExtensions`, santé via `ping`.
 
 pub mod health;
 pub mod manifest;
 pub mod member;
 
 use std::collections::HashMap;
+use std::path::Path;
 
-use ed25519_dalek::SigningKey;
 use tokio::sync::RwLock;
 
 use crate::client::models::OpenSubsonicExtension;
-use crate::config::Config;
 use crate::domain::MemberId;
 use crate::error::Result;
 
 use health::HealthMonitor;
-use manifest::SignedManifest;
+use manifest::{ResolvedMember, SignedManifest};
 use member::Member;
 
 pub struct Registry {
@@ -28,14 +28,37 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn from_config(config: &Config, signing_key: &SigningKey) -> Result<Self> {
-        let timeout = std::time::Duration::from_secs(config.member_request_timeout_secs);
-        let members = config
-            .members
+    /// Charge le manifeste signé depuis `manifest_path` (vérification HMAC +
+    /// validation stricte, refus intégral si invalide), résout les credentials
+    /// depuis l'environnement, construit le registre.
+    pub fn load(
+        manifest_path: &Path,
+        secret: &[u8],
+        request_timeout: std::time::Duration,
+    ) -> Result<Self> {
+        let signed = SignedManifest::load(manifest_path, secret)?;
+        let resolved = signed.resolve_members()?;
+        Self::from_resolved(signed, &resolved, request_timeout)
+    }
+
+    /// Construit le registre depuis un manifeste déjà chargé/vérifié et ses
+    /// membres résolus (les deux issus du même `SignedManifest::load`).
+    pub fn from_resolved(
+        manifest: SignedManifest,
+        resolved: &[ResolvedMember],
+        request_timeout: std::time::Duration,
+    ) -> Result<Self> {
+        // Defense in depth : re-validation du schéma (load l'a déjà validé).
+        manifest.manifest.validate()?;
+        let members = resolved
             .iter()
-            .map(|m| (MemberId(m.id.clone()), Member::from_config(m, timeout)))
+            .map(|r| {
+                (
+                    MemberId(r.def.id.clone()),
+                    Member::from_manifest(&r.def, &r.credential, request_timeout),
+                )
+            })
             .collect();
-        let manifest = SignedManifest::from_config(config, signing_key)?;
         Ok(Self {
             members: RwLock::new(members),
             manifest,
