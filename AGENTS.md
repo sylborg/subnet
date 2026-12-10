@@ -14,6 +14,12 @@ hmac/sha2 (jetons 302). MSRV: voir Cargo.toml.
 - Vérifications : cargo fmt --check && cargo clippy -- -D warnings && cargo test
 - Audit dépendances : cargo audit
 - Une intervention est terminée seulement si tout passe.
+- Dépendances : le Cargo.lock est commité (builds reproductibles) mais son
+  contenu vieillit côté crates.io (yanked, advisories RUSTSEC). Le workflow
+  `.github/workflows/deps.yml` tourne le 1er de chaque mois sur main :
+  `cargo update --workspace` + test + audit + deny, PR groupée `chore/deps-auto`
+  si le lock a changé. Ne pas désactiver ce cron ; ne pas non plus épingler
+  `=x.y.z` dans Cargo.toml (ça bloquerait les patchs de sécurité).
 
 ## Conventions
 - IDs composés hub.membre.idLocal : newtypes, jamais de String brutes.
