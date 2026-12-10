@@ -317,6 +317,107 @@ fn credentials_resolus_depuis_env_et_jamais_loggues() {
     std::fs::remove_file(&path).ok();
 }
 
+/// Chargement d'un manifeste depuis un chemin inexistant → erreur de lecture
+/// explicite (pas de panic).
+#[test]
+fn load_fichier_absent_erreur_propre() {
+    let path = PathBuf::from("/nonexistent/manifest.json");
+    let err = SignedManifest::load(&path, SECRET).expect_err("fichier absent → erreur");
+    assert!(err.to_string().contains("lecture"), "{err}");
+}
+
+// --- Config TOML associée au manifeste (issue #5) ---
+
+fn write_toml(name: &str, content: &str) -> PathBuf {
+    let path = write_temp(name, content);
+    // write_temp ajoute .json : renommer en .toml pour la extension.
+    let toml = path.with_extension("toml");
+    std::fs::rename(&path, &toml).unwrap();
+    toml
+}
+
+const TOML_BASE: &str = r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite://test.db?mode=rwc"
+manifest_hmac_secret = "hex:4242424242424242424242424242424242424242424242424242424242424242"
+stream_token_secret = "hex:4242424242424242424242424242424242424242424242424242424242424242"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+
+[[users]]
+name = "alice"
+password = "x"
+"#;
+
+#[test]
+fn config_valide_manifest_path_par_defaut_et_secrets() {
+    let path = write_toml("cfg-ok", TOML_BASE);
+    let cfg = subnet::config::Config::load(&path).expect("config valide");
+    assert_eq!(cfg.manifest_path, "manifest.json", "défaut");
+    assert_eq!(cfg.manifest_secret_bytes().unwrap(), vec![0x42u8; 32]);
+    assert_eq!(cfg.stream_secret_bytes().unwrap(), vec![0x42u8; 32]);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn config_rejette_les_champs_invalides_au_load() {
+    let cases: Vec<(&str, String)> = vec![
+        ("listen_addr vide", TOML_BASE.replace("127.0.0.1:0", "")),
+        (
+            "manifest_path vide",
+            TOML_BASE.replace("[[users]]", "manifest_path = \"\"\n\n[[users]]"),
+        ),
+    ];
+    for (i, (label, content)) in cases.iter().enumerate() {
+        let path = write_toml(&format!("cfg-bad-{i}"), content);
+        let err = subnet::config::Config::load(&path).expect_err(label);
+        assert!(!err.to_string().is_empty(), "{label}: {err}");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+#[test]
+fn config_rejette_les_secrets_invalides() {
+    // La validation des secrets a lieu dans manifest_secret_bytes() /
+    // stream_secret_bytes() (appelées au build, pas au parse TOML).
+    let secret_ok = "hex:4242424242424242424242424242424242424242424242424242424242424242";
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("manifest_hmac_secret sans préfixe hex:", "4242", secret_ok),
+        ("manifest_hmac_secret hex invalide", "hex:zz", secret_ok),
+        (
+            "manifest_hmac_secret trop court (<16 octets)",
+            "hex:4242",
+            secret_ok,
+        ),
+        ("stream_token_secret sans préfixe hex:", secret_ok, "4242"),
+    ];
+    for (i, (label, manifest_secret, stream_secret)) in cases.iter().enumerate() {
+        let content = format!(
+            r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite://test.db?mode=rwc"
+manifest_hmac_secret = "{manifest_secret}"
+stream_token_secret = "{stream_secret}"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+
+[[users]]
+name = "alice"
+password = "x"
+"#
+        );
+        let path = write_toml(&format!("cfg-secret-{i}"), &content);
+        let cfg = subnet::config::Config::load(&path).expect("parse OK");
+        let err = cfg
+            .manifest_secret_bytes()
+            .err()
+            .or_else(|| cfg.stream_secret_bytes().err())
+            .expect(label);
+        assert!(!err.to_string().is_empty(), "{label}: {err}");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
 /// Régression « aucun credential en clair dans le dépôt » : le manifeste
 /// d'exemple commité (`manifest.example.json`) ne contient que des références
 /// `env:` — jamais de valeur de secret.

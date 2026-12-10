@@ -155,3 +155,83 @@ fn ip_is_local(ip: std::net::IpAddr) -> bool {
         IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::manifest::CredentialRef;
+
+    fn def() -> ManifestMember {
+        ManifestMember {
+            id: "nas".to_string(),
+            url: "https://nd.example.tld/".to_string(), // trailing slash à trim
+            transport: Transport::Relay,
+            service_user: "subnet".to_string(),
+            contact: Some("ops@example.tld".to_string()),
+            credential: CredentialRef::ApiKey {
+                env: "SUBNET_TEST_NAS_API_KEY".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn from_manifest_api_key_et_trim_url() {
+        let m = Member::from_manifest(
+            &def(),
+            &Credential::ApiKey("cle-secrete".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(m.id, MemberId("nas".into()));
+        assert_eq!(m.url, "https://nd.example.tld", "trailing slash trimmée");
+        assert_eq!(m.transport, Transport::Relay);
+        assert_eq!(m.service_user, "subnet");
+        let params = m.auth.query_params();
+        assert_eq!(
+            params,
+            vec![("apiKey".to_string(), "cle-secrete".to_string())]
+        );
+    }
+
+    #[test]
+    fn from_manifest_password_vers_token_legacy() {
+        let d = def();
+        let m = Member::from_manifest(
+            &d,
+            &Credential::Password("mot-de-passe".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        // Auth token legacy u/s/t (seule auth d'un Subsonic pur 1.13+).
+        let params = m.auth.query_params();
+        let keys: Vec<&str> = params.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["u", "s", "t"]);
+        assert_eq!(params[0].1, "subnet", "user = service_user du manifeste");
+    }
+
+    #[test]
+    fn supports_reflete_les_capacites_annoncees() {
+        let mut m = Member::from_manifest(
+            &def(),
+            &Credential::ApiKey("k".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        assert!(!m.supports("lyrics"));
+        m.capabilities = vec![OpenSubsonicExtension {
+            name: "lyrics".to_string(),
+            versions: vec![1],
+        }];
+        assert!(m.supports("lyrics"));
+        assert!(!m.supports("transcoding"));
+    }
+
+    #[test]
+    fn validate_member_url_cas_limites() {
+        // https public accepté.
+        assert!(validate_member_url("https://nd.example.tld").is_ok());
+        // http public refusé.
+        assert!(validate_member_url("http://example.com").is_err());
+        // URL mal formée refusée.
+        assert!(validate_member_url("pas une url").is_err());
+        // Sans schéma refusé.
+        assert!(validate_member_url("nd.example.tld").is_err());
+    }
+}
