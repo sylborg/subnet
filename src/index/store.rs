@@ -5,6 +5,7 @@ use sqlx::{Row, SqlitePool};
 
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
+use crate::registry::profile::MemberProfile;
 
 use super::model::{IndexEntry, MatchStatus};
 
@@ -60,6 +61,21 @@ impl IndexStore {
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_index_entries_mbid ON index_entries(mbid)")
             .execute(&self.pool)
             .await?;
+        // Profils de capacités des membres (issue #6, B2) : un snapshot par
+        // membre à chaque découverte (ping + getOpenSubsonicExtensions).
+        sqlx::query(
+            r#"CREATE TABLE IF NOT EXISTS member_profiles (
+                member TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                healthy INTEGER NOT NULL,
+                announced INTEGER NOT NULL,
+                server_version TEXT,
+                capabilities_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )"#,
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -137,6 +153,68 @@ impl IndexStore {
         Ok(res.rows_affected())
     }
 
+    /// Persiste (upsert) le profil de capacités d'un membre (issue #6, B2).
+    pub async fn upsert_member_profile(&self, p: &MemberProfile) -> Result<()> {
+        let capabilities_json = serde_json::to_string(&p.capabilities)
+            .map_err(|e| Error::Config(format!("sérialisation du profil: {e}")))?;
+        sqlx::query(
+            r#"INSERT OR REPLACE INTO member_profiles
+               (member, url, healthy, announced, server_version, capabilities_json, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)"#,
+        )
+        .bind(p.member.to_string())
+        .bind(&p.url)
+        .bind(p.healthy)
+        .bind(p.announced)
+        .bind(&p.server_version)
+        .bind(&capabilities_json)
+        .bind(p.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Tous les profils de membres persistés (issue #6, affichage `subnet members`).
+    pub async fn member_profiles(&self) -> Result<Vec<MemberProfile>> {
+        let rows = sqlx::query(
+            r#"SELECT member, url, healthy, announced, server_version, capabilities_json, updated_at
+               FROM member_profiles ORDER BY member"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_profile).collect()
+    }
+
+    /// Profil persisté d'un membre, s'il a déjà été découvert.
+    pub async fn member_profile(&self, member: &MemberId) -> Result<Option<MemberProfile>> {
+        let row = sqlx::query(
+            r#"SELECT member, url, healthy, announced, server_version, capabilities_json, updated_at
+               FROM member_profiles WHERE member = ?"#,
+        )
+        .bind(member.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_profile).transpose()
+    }
+
+    /// Supprime les profils des membres qui ne sont plus dans le registre
+    /// (membre retiré du manifeste) : pas de profil orphelin persistant.
+    /// Retourne le nombre de profils supprimés.
+    pub async fn prune_member_profiles_except(&self, keep: &[MemberId]) -> Result<u64> {
+        let all = self.member_profiles().await?;
+        let mut removed = 0u64;
+        for p in all {
+            if !keep.contains(&p.member) {
+                let res = sqlx::query("DELETE FROM member_profiles WHERE member = ?")
+                    .bind(p.member.to_string())
+                    .execute(&self.pool)
+                    .await?;
+                removed += res.rows_affected();
+            }
+        }
+        Ok(removed)
+    }
+
     /// Nombre total d'entrées de l'index.
     pub async fn count(&self) -> Result<i64> {
         let row = sqlx::query("SELECT COUNT(*) AS n FROM index_entries")
@@ -183,6 +261,21 @@ fn match_status_str(s: MatchStatus) -> &'static str {
         MatchStatus::Heuristic => "heuristic",
         MatchStatus::WeakMatch => "weak_match",
     }
+}
+
+fn row_to_profile(row: &SqliteRow) -> Result<MemberProfile> {
+    let capabilities_json: String = row.get("capabilities_json");
+    let capabilities = serde_json::from_str(&capabilities_json)
+        .map_err(|e| Error::Config(format!("profil membre illisible en base: {e}")))?;
+    Ok(MemberProfile {
+        member: MemberId(row.get("member")),
+        url: row.get("url"),
+        healthy: row.get("healthy"),
+        announced: row.get("announced"),
+        server_version: row.get("server_version"),
+        capabilities,
+        updated_at: row.get("updated_at"),
+    })
 }
 
 fn row_to_entry(row: &SqliteRow) -> IndexEntry {
@@ -302,6 +395,58 @@ mod tests {
         println!("2000 entrées (20 lots de 100) en {elapsed:?}");
         assert_eq!(store.count().await.unwrap(), 2000);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Issue #6 (B2) : round-trip d'un profil de capacités persisté en base,
+    /// + prune des profils orphelins (membre retiré du registre).
+    #[tokio::test]
+    async fn round_trip_profil_membre_et_prune_orphelins() {
+        use crate::client::models::OpenSubsonicExtension;
+        use crate::registry::profile::MemberProfile;
+
+        let store = in_memory_store().await.expect("store en mémoire");
+        let p = MemberProfile {
+            member: MemberId("nas".into()),
+            url: "http://nas.local:4040".into(),
+            healthy: true,
+            announced: true,
+            server_version: Some("0.7.3".into()),
+            capabilities: vec![OpenSubsonicExtension {
+                name: "lyrics".into(),
+                versions: vec![1, 2],
+            }],
+            updated_at: 1_765_000_000,
+        };
+        store
+            .upsert_member_profile(&p)
+            .await
+            .expect("upsert profil");
+        // Upsert = remplacement : même membre, profil mis à jour.
+        let mut p2 = p.clone();
+        p2.healthy = false;
+        p2.announced = false;
+        p2.capabilities = Vec::new();
+        store.upsert_member_profile(&p2).await.expect("upsert v2");
+
+        let got = store
+            .member_profile(&MemberId("nas".into()))
+            .await
+            .expect("lecture")
+            .expect("profil présent");
+        assert_eq!(got, p2, "round-trip exact après mise à jour");
+        assert_eq!(store.member_profiles().await.unwrap().len(), 1);
+
+        // Membre retiré du registre → profil orphelin supprimé au prune.
+        let removed = store
+            .prune_member_profiles_except(&[MemberId("autre".into())])
+            .await
+            .expect("prune");
+        assert_eq!(removed, 1);
+        assert!(store
+            .member_profile(&MemberId("nas".into()))
+            .await
+            .unwrap()
+            .is_none());
     }
 
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.

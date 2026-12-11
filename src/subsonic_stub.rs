@@ -34,6 +34,11 @@ pub struct StubState {
     pub password: String,
     pub called: Mutex<Vec<String>>,
     pub fail_ping: AtomicBool,
+    /// Mode OpenSubsonic : `getOpenSubsonicExtensions` répond une liste
+    /// d'extensions et l'auth `apiKey` est acceptée (issue #6, B2).
+    /// `false` = Subsonic pur : endpoint inconnu (erreur code 0), auth
+    /// token legacy seule.
+    pub open_subsonic: AtomicBool,
     /// Nombre de prochains appels qui recevront un 504 (simule un reverse
     /// proxy qui coupe, ou un NAS en plein rescan).
     pub fail_first_n: AtomicUsize,
@@ -47,6 +52,7 @@ impl StubState {
             password: password.to_string(),
             called: Mutex::new(Vec::new()),
             fail_ping: AtomicBool::new(false),
+            open_subsonic: AtomicBool::new(false),
             fail_first_n: AtomicUsize::new(0),
             latency_ms: AtomicU64::new(0),
         }
@@ -66,7 +72,16 @@ impl StubState {
 
     /// Auth token legacy : `t == md5(password + s)`. Un Subsonic pur ne
     /// connaît pas `apiKey` : sans `u`/`s`/`t` valides → code 40.
+    /// En mode OpenSubsonic, `apiKey` == mot de passe du compte de service
+    /// est aussi accepté (extension `apiKeyAuthentication`).
     fn auth_ok(&self, params: &HashMap<String, String>) -> bool {
+        if self.open_subsonic.load(Ordering::SeqCst) {
+            if let Some(k) = params.get("apiKey") {
+                if *k == self.password {
+                    return true;
+                }
+            }
+        }
         match (params.get("u"), params.get("s"), params.get("t")) {
             (Some(_u), Some(s), Some(t)) => *t == md5_hex(format!("{}{}", self.password, s)),
             _ => false,
@@ -550,6 +565,33 @@ async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) 
         .expect("réponse stub construite")
 }
 
+/// `getOpenSubsonicExtensions` : en mode OpenSubsonic, annonce une liste
+/// d'extensions (avec `apiKeyAuthentication`, `lyrics`, `transcoding`) ;
+/// en mode Subsonic pur, se comporte comme `unknown` (erreur code 0).
+async fn get_open_subsonic_extensions(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state.record("getOpenSubsonicExtensions");
+    if !state.open_subsonic.load(Ordering::SeqCst) {
+        return failed(
+            0,
+            "endpoint inconnu du stub Subsonic pur: getOpenSubsonicExtensions",
+        );
+    }
+    if let Some(e) = gate(&state, "getOpenSubsonicExtensions", &params).await {
+        return e;
+    }
+    envelope_ok(json!({
+        "openSubsonicExtensions": [
+            { "name": "apiKeyAuthentication", "versions": [1] },
+            { "name": "formPost", "versions": [1] },
+            { "name": "lyrics", "versions": [1, 2] },
+            { "name": "transcoding", "versions": [1] }
+        ]
+    }))
+}
+
 /// Tout endpoint OpenSubsonic (et tout inconnu) : un Subsonic pur répond
 /// `failed` code 0 — aucune extension n'est annoncée.
 async fn unknown(
@@ -568,12 +610,21 @@ async fn unknown(
     )
 }
 
-/// Router du stub. `getOpenSubsonicExtensions` et tout endpoint non noyau
-/// tombent dans `unknown` → erreur code 0 (pas d'extensions annoncées).
+/// Router du stub. En mode Subsonic pur, `getOpenSubsonicExtensions` répond
+/// erreur code 0 (pas d'extensions annoncées) ; tout endpoint inconnu
+/// tombe dans `unknown` → erreur code 0.
 pub fn router(state: Arc<StubState>) -> Router {
     Router::new()
         .route("/rest/ping", get(ping))
         .route("/rest/ping.view", get(ping))
+        .route(
+            "/rest/getOpenSubsonicExtensions",
+            get(get_open_subsonic_extensions),
+        )
+        .route(
+            "/rest/getOpenSubsonicExtensions.view",
+            get(get_open_subsonic_extensions),
+        )
         .route("/rest/getArtists", get(get_artists))
         .route("/rest/getArtists.view", get(get_artists))
         .route("/rest/getArtist", get(get_artist))
@@ -595,10 +646,23 @@ pub fn router(state: Arc<StubState>) -> Router {
         .with_state(state)
 }
 
+/// Lance le stub en mode Subsonic pur (aucune extension OpenSubsonic).
+pub async fn spawn(addr: SocketAddr, password: &str) -> (String, Arc<StubState>) {
+    spawn_with(addr, password, false).await
+}
+
 /// Lance le stub sur `addr` (ex. `127.0.0.1:0`) et retourne son URL de base
 /// + l'état partagé (pour inspecter les endpoints appelés).
-pub async fn spawn(addr: SocketAddr, password: &str) -> (String, Arc<StubState>) {
+///
+/// `open_subsonic` : `true` = le stub annonce des extensions OpenSubsonic et
+/// accepte l'auth `apiKey` (issue #6, B2) ; `false` = Subsonic pur.
+pub async fn spawn_with(
+    addr: SocketAddr,
+    password: &str,
+    open_subsonic: bool,
+) -> (String, Arc<StubState>) {
     let state = Arc::new(StubState::new(password));
+    state.open_subsonic.store(open_subsonic, Ordering::SeqCst);
     let app = router(state.clone());
     let listener = tokio::net::TcpListener::bind(addr)
         .await

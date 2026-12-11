@@ -35,6 +35,8 @@ pub struct Member {
     /// Extensions OpenSubsonic annoncées (`getOpenSubsonicExtensions`).
     pub capabilities: Vec<OpenSubsonicExtension>,
     pub healthy: bool,
+    /// `serverVersion` annoncé par le membre au dernier `ping` (issue #6).
+    pub server_version: Option<String>,
 }
 
 impl Member {
@@ -61,6 +63,7 @@ impl Member {
             request_timeout,
             capabilities: Vec::new(),
             healthy: false,
+            server_version: None,
         }
     }
 

@@ -63,14 +63,19 @@ impl AppState {
     }
 
     /// Scans périodiques des membres (alimentation de l'index global).
+    /// Avant chaque scan, redécouverte des capacités (`ping` +
+    /// `getOpenSubsonicExtensions`) pour garder les profils persistés à jour
+    /// (issue #6, B2).
     pub fn spawn_periodic_scan(&self) {
         let scanner = self.scanner.clone();
         let registry = self.registry.clone();
+        let store = self.store.clone();
         let interval = Duration::from_secs(self.config.scan_interval_secs);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             loop {
                 ticker.tick().await;
+                registry.refresh_health(&store).await;
                 if let Err(e) = scanner.scan_all(&registry).await {
                     tracing::warn!(error = %e, "scan périodique en échec");
                 }
@@ -82,7 +87,9 @@ impl AppState {
     pub fn trigger_rescan(&self) {
         let scanner = self.scanner.clone();
         let registry = self.registry.clone();
+        let store = self.store.clone();
         tokio::spawn(async move {
+            registry.refresh_health(&store).await;
             if let Err(e) = scanner.scan_all(&registry).await {
                 tracing::warn!(error = %e, "rescan demandé par /notify en échec");
             }

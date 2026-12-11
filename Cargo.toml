@@ -30,8 +30,8 @@ hex = "0.4"
 md-5 = "0.10"
 # Génération du salt aléatoire de l'auth token
 rand_core = { version = "0.6", features = ["getrandom"] }
-# TTL des jetons signés
-time = { version = "0.3", features = ["serde"] }
+# TTL des jetons signés + formatage RFC 3339 des horodatages de profils (issue #6)
+time = { version = "0.3", features = ["serde", "formatting"] }
 # CLI + logs + erreurs
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"

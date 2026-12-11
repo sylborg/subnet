@@ -33,6 +33,10 @@ enum Commands {
     /// et le nombre d'entrées indexées par membre. Test d'acceptation #29 :
     /// scan complet du NAS < 15 min pour ~10k titres.
     Scan,
+    /// Affiche les profils de capacités persistés des membres du cluster
+    /// (découverte `ping` + `getOpenSubsonicExtensions`, issue #6) :
+    /// santé, mode (OpenSubsonic / noyau 1.13+), version serveur, extensions.
+    Members,
     /// Opérations sur le manifeste de cluster signé (JSON versionné, HMAC — issue #5).
     Manifest {
         #[command(subcommand)]
@@ -87,11 +91,14 @@ async fn main() -> Result<()> {
 
     let state = AppState::build(config).await?;
 
-    // Premier passage de santé/capacités, puis scans périodiques en arrière-plan.
-    state.registry.refresh_health().await;
+    // Premier passage de découverte santé/capacités (profils persistés en
+    // base, issue #6), puis scans périodiques en arrière-plan.
+    state.registry.refresh_health(&state.store).await;
 
-    if let Some(Commands::Scan) = cli.command {
-        return run_scan(&state).await;
+    match &cli.command {
+        Some(Commands::Scan) => return run_scan(&state).await,
+        Some(Commands::Members) => return run_members(&state).await,
+        _ => {}
     }
 
     state.spawn_periodic_scan();
@@ -155,6 +162,19 @@ fn manifest_verify(secret: &[u8], path: &Path) -> Result<()> {
             .map(|m| m.id.as_str())
             .collect::<Vec<_>>()
             .join(", ")
+    );
+    Ok(())
+}
+
+/// `subnet members` : affiche les profils de capacités persistés des membres
+/// (issue #6, critère « profil persisté et affichable »). La découverte a lieu
+/// au démarrage du Hub (et à chaque scan périodique) ; cette commande lit
+/// la base sans interroger les membres.
+async fn run_members(state: &AppState) -> Result<()> {
+    let profiles = state.store.member_profiles().await?;
+    print!(
+        "{}",
+        subnet::registry::profile::format_member_profiles(&profiles)
     );
     Ok(())
 }

@@ -163,7 +163,7 @@ async fn hub_with_stub(
     let state = AppState::build(test_config(&stub_url, transport))
         .await
         .expect("build du Hub");
-    state.registry.refresh_health().await;
+    state.registry.refresh_health(&state.store).await;
     (stub_url, stub, state)
 }
 
@@ -230,7 +230,7 @@ async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
     assert_eq!(manifest.manifest.members[0].id, MEMBER_ID);
     assert!(!manifest.manifest.allow_nested);
 
-    state.registry.refresh_health().await;
+    state.registry.refresh_health(&state.store).await;
     let members = state.registry.members().await;
     assert_eq!(members.len(), 1);
     assert!(members[0].healthy, "ping OK → membre sain");
@@ -280,7 +280,7 @@ async fn ping_ko_degrades_member_gracefully() {
 
     // Panne simulée du membre.
     stub.fail_ping.store(true, Ordering::SeqCst);
-    state.registry.refresh_health().await;
+    state.registry.refresh_health(&state.store).await;
     let members = state.registry.members().await;
     assert!(!members[0].healthy, "ping KO → membre dégradé");
     assert!(members[0].capabilities.is_empty());
@@ -310,7 +310,7 @@ async fn ping_ko_degrades_member_gracefully() {
 
     // Retour à la normale.
     stub.fail_ping.store(false, Ordering::SeqCst);
-    state.registry.refresh_health().await;
+    state.registry.refresh_health(&state.store).await;
     assert!(state.registry.members().await[0].healthy);
 }
 

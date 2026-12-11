@@ -28,6 +28,10 @@ struct Cli {
     /// Mot de passe du compte de service (auth token `t = md5(password+salt)`).
     #[arg(long, env = "SUBSONIC_STUB_PASSWORD", default_value = "stub-password")]
     password: String,
+    /// Mode OpenSubsonic : annonce des extensions (`getOpenSubsonicExtensions`)
+    /// et auth `apiKey` acceptée. Par défaut : Subsonic pur (noyau 1.13+).
+    #[arg(long, env = "SUBSONIC_STUB_OPEN_SUBSONIC", default_value_t = false)]
+    open_subsonic: bool,
 }
 
 #[tokio::main]
@@ -40,8 +44,13 @@ async fn main() -> std::io::Result<()> {
     let cli = Cli::parse();
     let addr = SocketAddr::from_str(&cli.listen)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let (url, state) = subnet::subsonic_stub::spawn(addr, &cli.password).await;
-    tracing::info!(url = %url, "stub Subsonic 1.13 pur démarré (aucune extension OpenSubsonic)");
+    let (url, state) =
+        subnet::subsonic_stub::spawn_with(addr, &cli.password, cli.open_subsonic).await;
+    tracing::info!(
+        url = %url,
+        open_subsonic = cli.open_subsonic,
+        "stub démarré (mode Subsonic 1.13 pur si open_subsonic=false)"
+    );
     // Boucle d'affichage des endpoints appelés (utile en test manuel).
     let mut seen = 0usize;
     loop {
