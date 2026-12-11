@@ -183,6 +183,7 @@ mod tests {
             credential: CredentialRef::ApiKey {
                 env: "SUBNET_TEST_NAS_API_KEY".to_string(),
             },
+            notify: None,
         }
     }
 

@@ -79,6 +79,7 @@ pub fn manifest_member_transport(
         service_user: "subnet".to_string(),
         contact: None,
         credential,
+        notify: None,
     }
 }
 

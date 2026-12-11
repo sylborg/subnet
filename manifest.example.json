@@ -9,7 +9,13 @@
       "transport": "direct",
       "service_user": "subnet",
       "contact": "alice@example.tld",
-      "credential": { "type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY" }
+      "credential": {
+        "type": "api_key",
+        "env": "SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY"
+      },
+      "notify": {
+        "env": "SUBNET_MEMBER_NAVIDROME_MAISON_NOTIFY_TOKEN"
+      }
     },
     {
       "id": "gonic-ami",
@@ -17,7 +23,10 @@
       "transport": "relay",
       "service_user": "subnet",
       "contact": "bob@example.tld",
-      "credential": { "type": "password", "env": "SUBNET_MEMBER_GONIC_AMI_PASSWORD" }
+      "credential": {
+        "type": "password",
+        "env": "SUBNET_MEMBER_GONIC_AMI_PASSWORD"
+      }
     }
   ]
 }

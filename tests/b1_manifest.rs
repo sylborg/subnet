@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{json, Value};
 
 use subnet::registry::manifest::{
-    CredentialRef, ManifestBody, ManifestMember, SignedManifest, MANIFEST_VERSION,
+    CredentialRef, ManifestBody, ManifestMember, NotifyRef, SignedManifest, MANIFEST_VERSION,
 };
 use subnet::registry::member::Transport;
 use subnet::registry::Registry;
@@ -28,6 +28,7 @@ fn member(id: &str, url: &str, transport: Transport, credential: CredentialRef) 
         service_user: "subnet".to_string(),
         contact: Some("ops@example.tld".to_string()),
         credential,
+        notify: None,
     }
 }
 
@@ -442,4 +443,51 @@ fn exemple_du_depot_ne_contient_aucun_secret_en_clair() {
         assert!(obj["env"].as_str().unwrap().starts_with("SUBNET_"));
         assert_ne!(obj["type"].as_str().unwrap(), "");
     }
+}
+
+/// Issue #8 (B4) : le token `notify` du manifeste est une référence `env`
+/// résolue au chargement (jamais en clair), comme les credentials ; un nom
+/// de variable invalide est rejeté à la validation.
+///
+/// Utilise ses propres variables d'env (les tests tournent en parallèle
+/// dans le même process : jamais de var partagée avec un autre test).
+#[test]
+fn notify_token_resolu_depuis_env_et_valide() {
+    let cred_var = "SUBNET_B1_TEST_NOTIFY_CRED";
+    let var = "SUBNET_B1_TEST_NOTIFY_TOKEN";
+    let mut body = sample_body();
+    body.members[0].credential = CredentialRef::ApiKey {
+        env: cred_var.to_string(),
+    };
+    body.members[0].notify = Some(NotifyRef {
+        env: var.to_string(),
+    });
+    std::env::set_var(cred_var, "k"); // credential posé
+
+    // env notify absente → resolve_members échoue (pas de notify ouvert).
+    std::env::remove_var(var);
+    let signed = SignedManifest::sign(&body, SECRET).expect("sign");
+    assert!(signed.resolve_members().is_err());
+
+    // env fournie → token résolu.
+    std::env::set_var(var, "tok-123");
+    let resolved = signed.resolve_members().expect("résolu");
+    assert_eq!(resolved[0].notify_token.as_deref(), Some("tok-123"));
+
+    // Sans notify déclaré → None, resolve_members fonctionne sans l'env notify.
+    let mut body2 = sample_body();
+    body2.members[0].credential = CredentialRef::ApiKey {
+        env: cred_var.to_string(),
+    };
+    let signed = SignedManifest::sign(&body2, SECRET).expect("sign");
+    let resolved = signed.resolve_members().unwrap();
+    assert_eq!(resolved[0].notify_token, None);
+
+    // Nom de variable invalide → rejet à la validation.
+    let mut bad = sample_body();
+    bad.members[0].notify = Some(NotifyRef { env: "A B".into() });
+    assert!(bad.validate().is_err());
+
+    std::env::remove_var(var);
+    std::env::remove_var(cred_var);
 }
