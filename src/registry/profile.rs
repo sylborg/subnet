@@ -19,6 +19,7 @@ use crate::client::models::OpenSubsonicExtension;
 use crate::domain::MemberId;
 
 use super::member::Member;
+use super::status::MemberStatus;
 
 /// Profil persisté de capacités d'un membre (snapshot à la découverte).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,11 +47,23 @@ impl MemberProfile {
         Self {
             member: member.id.clone(),
             url: member.url.clone(),
-            healthy: member.healthy,
+            healthy: member.status.is_available(),
             announced,
             server_version: member.server_version.clone(),
             capabilities: member.capabilities.clone(),
             updated_at,
+        }
+    }
+
+    /// Statut déduit du profil persisté (issue #7) : `down` si `ping` KO,
+    /// `up` si extensions annoncées, `degraded` sinon (noyau 1.13+).
+    pub fn status(&self) -> MemberStatus {
+        if !self.healthy {
+            MemberStatus::Down
+        } else if self.announced {
+            MemberStatus::Up
+        } else {
+            MemberStatus::Degraded
         }
     }
 
@@ -87,10 +100,10 @@ pub fn format_member_profiles(profiles: &[MemberProfile]) -> String {
         return out;
     }
     for p in profiles {
-        let health = if p.healthy {
-            "sain (ping OK)"
-        } else {
-            "dégradé (ping KO)"
+        let health = match p.status() {
+            MemberStatus::Up => "up (ping OK, extensions annoncées)",
+            MemberStatus::Degraded => "degraded (ping OK, aucune annonce)",
+            MemberStatus::Down => "down (ping KO — esquivé)",
         };
         let mode = if p.announced {
             "OpenSubsonic (extensions annoncées)"
@@ -118,7 +131,7 @@ pub fn format_member_profiles(profiles: &[MemberProfile]) -> String {
                 .join(", ")
         };
         out.push_str(&format!(
-            "- {} — {}\n  santé: {health}\n  mode: {mode}\n  serveur: {version}\n  extensions: {caps}\n  profil mis à jour: {}\n",
+            "- {} — {}\n  statut: {health}\n  mode: {mode}\n  serveur: {version}\n  extensions: {caps}\n  profil mis à jour: {}\n",
             p.member,
             p.url,
             p.updated_at_rfc3339()
@@ -167,10 +180,25 @@ mod tests {
     }
 
     #[test]
-    fn format_affiche_sante_mode_et_extensions() {
-        let txt = format_member_profiles(&[profile(true), profile(false)]);
+    fn status_deduit_du_profil() {
+        // (healthy, announced) → statut à 3 états (issue #7).
+        let mut p = profile(true);
+        assert_eq!(p.status(), MemberStatus::Up);
+        p = profile(false);
+        assert_eq!(p.status(), MemberStatus::Degraded);
+        p.healthy = false;
+        assert_eq!(p.status(), MemberStatus::Down);
+    }
+
+    #[test]
+    fn format_affiche_statut_mode_et_extensions() {
+        let mut down = profile(true);
+        down.healthy = false;
+        let txt = format_member_profiles(&[profile(true), profile(false), down]);
         assert!(txt.contains("nas"));
-        assert!(txt.contains("sain (ping OK)"));
+        assert!(txt.contains("statut: up (ping OK, extensions annoncées)"));
+        assert!(txt.contains("statut: degraded (ping OK, aucune annonce)"));
+        assert!(txt.contains("statut: down (ping KO — esquivé)"));
         assert!(txt.contains("OpenSubsonic (extensions annoncées)"));
         assert!(txt.contains("noyau Subsonic 1.13+"));
         assert!(txt.contains("lyrics[1, 2]"));

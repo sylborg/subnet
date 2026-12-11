@@ -68,22 +68,24 @@ pub fn rewrite_ids(value: &mut Value, member: &MemberId) {
     }
 }
 
-/// Membre propriétaire d'un ID composé, s'il est déclaré et sain.
+/// Membre propriétaire d'un ID composé, s'il est déclaré et disponible
+/// (`down` → esquivé, issue #7).
 pub async fn owner_member(state: &AppState, id: &ComposedId) -> Result<Member> {
     let member = state
         .registry
         .get(&id.member)
         .await
         .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
-    if !member.healthy {
+    if !member.is_available() {
         return Err(Error::NoHealthyMember);
     }
     Ok(member)
 }
 
-/// Membres sains du cluster ; erreur propre si aucun.
-pub async fn healthy_members(state: &AppState) -> Result<Vec<Member>> {
-    let members = state.registry.healthy_members().await;
+/// Membres disponibles du cluster (`up`/`degraded`) ; erreur propre (503)
+/// si aucun — la bascule `down` est immédiate, sans erreur côté client.
+pub async fn available_members(state: &AppState) -> Result<Vec<Member>> {
+    let members = state.registry.available_members().await;
     if members.is_empty() {
         return Err(Error::NoHealthyMember);
     }

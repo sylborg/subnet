@@ -32,6 +32,11 @@ pub struct Config {
     pub stream_token_ttl_secs: u64,
     /// Intervalle des scans périodiques des membres (secondes).
     pub scan_interval_secs: u64,
+    /// Intervalle du **sondage de santé** (`ping` + capacités) des membres
+    /// (secondes, défaut 30) : la bascule `down` est appliquée à chaque sonde,
+    /// les requêtes esquivent immédiatement les membres indisponibles (issue #7).
+    #[serde(default = "default_health_check_interval_secs")]
+    pub health_check_interval_secs: u64,
     /// Timeout d'une requête vers un membre (secondes). 120 s par défaut :
     /// un NAS derrière un reverse proxy ou en plein rescan de sa bibliothèque
     /// peut mettre plus de 60 s à répondre (504 du proxy à 60 s sinon).
@@ -63,6 +68,10 @@ fn default_member_request_timeout_secs() -> u64 {
     120
 }
 
+fn default_health_check_interval_secs() -> u64 {
+    30
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
@@ -79,6 +88,14 @@ impl Config {
         }
         if self.manifest_path.trim().is_empty() {
             return Err(Error::Config("manifest_path vide".into()));
+        }
+        if self.scan_interval_secs == 0 {
+            return Err(Error::Config("scan_interval_secs doit être > 0".into()));
+        }
+        if self.health_check_interval_secs == 0 {
+            return Err(Error::Config(
+                "health_check_interval_secs doit être > 0".into(),
+            ));
         }
         if self.users.is_empty() {
             return Err(Error::Config(

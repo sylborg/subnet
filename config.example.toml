@@ -32,6 +32,11 @@ stream_token_ttl_secs = 300
 # Intervalle des scans périodiques des membres (secondes).
 scan_interval_secs = 3600
 
+# Intervalle du sondage de santé des membres (ping + capacités, secondes,
+# défaut 30) : la bascule down est appliquée à chaque sonde et les requêtes
+# esquivent immédiatement les membres indisponibles (issue #7).
+# health_check_interval_secs = 30
+
 # Timeout d'une requête vers un membre (secondes, défaut 120).
 # member_request_timeout_secs = 120
 

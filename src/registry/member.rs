@@ -9,6 +9,7 @@ use crate::domain::MemberId;
 use crate::error::{Error, Result};
 
 use super::manifest::{Credential, ManifestMember};
+use super::status::MemberStatus;
 
 /// Mode de transport du flux audio vers ce membre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +35,9 @@ pub struct Member {
     request_timeout: std::time::Duration,
     /// Extensions OpenSubsonic annoncées (`getOpenSubsonicExtensions`).
     pub capabilities: Vec<OpenSubsonicExtension>,
-    pub healthy: bool,
+    /// Statut de santé (issue #7, B3) : `up` / `degraded` / `down`.
+    /// Un membre non encore sondé est `Down` (indisponible par défaut).
+    pub status: MemberStatus,
     /// `serverVersion` annoncé par le membre au dernier `ping` (issue #6).
     pub server_version: Option<String>,
 }
@@ -62,7 +65,7 @@ impl Member {
             auth,
             request_timeout,
             capabilities: Vec::new(),
-            healthy: false,
+            status: MemberStatus::Down,
             server_version: None,
         }
     }
@@ -76,6 +79,12 @@ impl Member {
     /// Le membre annonce-t-il l'extension OpenSubsonic `name` ?
     pub fn supports(&self, name: &str) -> bool {
         self.capabilities.iter().any(|e| e.name == name)
+    }
+
+    /// Le membre peut-il recevoir des requêtes ? (`down` est esquivé
+    /// immédiatement, issue #7).
+    pub fn is_available(&self) -> bool {
+        self.status.is_available()
     }
 }
 

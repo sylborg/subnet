@@ -183,7 +183,7 @@ impl Scanner {
     /// du Hub dégradent proprement (invariant §4).
     pub async fn scan_all(&self, registry: &Registry) -> Result<()> {
         for member in registry.members().await {
-            if !member.healthy {
+            if !member.is_available() {
                 tracing::warn!(member = %member.id, "scan sauté : membre dégradé (ping KO)");
                 continue;
             }
