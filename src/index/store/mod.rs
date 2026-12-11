@@ -1,0 +1,176 @@
+//! Stockage SQLite de l'index global et des profils de membres — via **SeaORM**
+//! (ORM async bâti sur sqlx/sqlite) : entities typées dans [`entity`],
+//! requêtes par query builder typé, **aucun SQL brut** et aucune base requise
+//! au build (contrairement aux macros `query!` de sqlx).
+//!
+//! - [`schema`] : migration (DDL généré depuis les entities SeaORM) ;
+//! - [`entries`] : table `index_entries` (index global, pivot MBID) ;
+//! - [`profiles`] : table `member_profiles` (profils de capacités, issue #6).
+//!
+//! L'API publique reste [`IndexStore`] (chemin inchangé : `index::store::IndexStore`).
+
+pub mod entity;
+mod entries;
+mod profiles;
+mod schema;
+
+use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+
+use crate::error::Result;
+
+/// Store du Hub (index global + profils de membres), clonable (connexion
+/// partagée).
+#[derive(Clone)]
+pub struct IndexStore {
+    pub(crate) db: DatabaseConnection,
+}
+
+impl IndexStore {
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let mut opt = ConnectOptions::new(database_url.to_string());
+        opt.sqlx_logging(false);
+        // PRAGMA appliqués à chaque connexion du pool (via SqliteConnectOptions) :
+        // WAL + synchronous=NORMAL (un commit ne fsync plus à chaque requête,
+        // sinon ~1 s par INSERT sur disque lent → scan interminable) +
+        // busy_timeout (évite les SQLITE_BUSY avec la concurrence du scan).
+        opt.map_sqlx_sqlite_opts(|o| {
+            o.pragma("journal_mode", "WAL")
+                .pragma("synchronous", "NORMAL")
+                .pragma("busy_timeout", "5000")
+        });
+        let db = Database::connect(opt).await?;
+        Ok(Self { db })
+    }
+
+    /// Store adossé à une connexion existante (ex. tests).
+    pub fn from_connection(db: DatabaseConnection) -> Self {
+        Self { db }
+    }
+
+    /// Store SQLite **en mémoire** (tests) : une seule connexion, sinon
+    /// chaque connexion `sqlite::memory:` aurait sa propre base.
+    pub async fn connect_memory() -> Result<Self> {
+        let mut opt = ConnectOptions::new("sqlite::memory:");
+        opt.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(opt).await?;
+        Ok(Self { db })
+    }
+
+    /// Applique le schéma (DDL généré depuis les entities, voir [`schema`]) :
+    /// idempotent (`IF NOT EXISTS`).
+    pub async fn migrate(&self) -> Result<()> {
+        schema::migrate(&self.db).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::{IndexEntry, MatchStatus};
+    use super::*;
+    use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
+
+    pub(crate) async fn in_memory_store() -> Result<IndexStore> {
+        let store = IndexStore::connect_memory().await?;
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    pub(crate) fn entry(member: &str, local: &str) -> IndexEntry {
+        IndexEntry {
+            mbid: Some(MusicBrainzId("mbid-1".into())),
+            member: MemberId(member.into()),
+            local_id: LocalId(local.into()),
+            title: "Titre".into(),
+            artist: "Artiste".into(),
+            album: "Album".into(),
+            year: Some(2026),
+            match_status: MatchStatus::ExactMbid,
+        }
+    }
+
+    /// Critère issue #3 : round-trip id local <-> id composé, avec provenance
+    /// vérifiable en base (member/local_id stockés séparément, retrouvés via
+    /// l'id composé re-parsé depuis sa forme textuelle).
+    #[tokio::test]
+    async fn round_trip_composed_id_via_base() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let e = entry("navidrome1", "tr-42");
+        store.upsert(&e).await.expect("upsert");
+
+        // Forme textuelle sortante -> re-parse -> lookup en base.
+        let composed = e.composed_id();
+        let parsed: ComposedId = composed.to_string().parse().expect("parse valide");
+        assert_eq!(parsed, composed);
+
+        let found = store.find_by_composed(&parsed).await.expect("lookup");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].member, MemberId("navidrome1".into()));
+        assert_eq!(found[0].local_id, LocalId("tr-42".into()));
+        assert_eq!(found[0].composed_id(), parsed);
+    }
+
+    /// Lot de 500 entrées écrit en une transaction ; un segment invalide
+    /// dans le lot rejette tout le lot (rien n'est écrit).
+    #[tokio::test]
+    async fn upsert_batch_ecrit_le_lot_et_rejette_si_invalide() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let entries: Vec<IndexEntry> = (0..500)
+            .map(|i| IndexEntry {
+                local_id: LocalId(format!("so-{i}")),
+                ..entry("navidrome1", "x")
+            })
+            .collect();
+        store.upsert_batch(&entries).await.expect("batch");
+        assert_eq!(store.count().await.unwrap(), 500);
+
+        // Un lot contenant un segment invalide est rejeté intégralement.
+        let mut bad = entries.clone();
+        bad.push(IndexEntry {
+            local_id: LocalId("so.bad".into()),
+            ..entry("navidrome1", "x")
+        });
+        assert!(store.upsert_batch(&bad).await.is_err());
+        assert_eq!(store.count().await.unwrap(), 500, "lot invalide non écrit");
+    }
+
+    /// Bench manuel (pas un assert de temps) : 2000 entrées par lots de 100
+    /// dans une vraie base fichier (WAL) — à lancer avec
+    /// `cargo test --lib bench -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "bench manuel"]
+    async fn bench_upsert_batch_2000() {
+        let path = std::env::temp_dir().join(format!("subnet-bench-{}.db", std::process::id()));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let store = IndexStore::connect(&url).await.unwrap();
+        store.migrate().await.unwrap();
+        let entries: Vec<IndexEntry> = (0..2000)
+            .map(|i| IndexEntry {
+                local_id: LocalId(format!("so-{i}")),
+                ..entry("nas", "x")
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for chunk in entries.chunks(100) {
+            store.upsert_batch(chunk).await.unwrap();
+        }
+        let elapsed = start.elapsed();
+        println!("2000 entrées (20 lots de 100) en {elapsed:?}");
+        assert_eq!(store.count().await.unwrap(), 2000);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
+    #[tokio::test]
+    async fn upsert_rejette_un_segment_invalide() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let bad = entry("navidrome1", "tr.42");
+        let err = store
+            .upsert(&bad)
+            .await
+            .expect_err("segment invalide rejeté");
+        assert!(matches!(err, crate::error::Error::Config(_)));
+        // Rien n'a été écrit.
+        let all = store.search("", 100).await.expect("search vide autorisée");
+        assert!(all.is_empty());
+    }
+}

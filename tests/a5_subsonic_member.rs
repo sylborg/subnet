@@ -614,14 +614,8 @@ async fn stream_token_sign_verify_expiry() {
 /// même venant d'un scan.
 #[tokio::test]
 async fn index_rejects_out_of_schema_segment() {
-    use sqlx::sqlite::SqlitePoolOptions;
     use subnet::index::IndexStore;
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    let store = IndexStore::from_pool(pool);
+    let store = IndexStore::connect_memory().await.unwrap();
     store.migrate().await.unwrap();
     let mut bad = entry("nas", "so-1");
     bad.local_id = LocalId("so.1".into());
