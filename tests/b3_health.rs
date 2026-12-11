@@ -11,145 +11,33 @@
 //!   aucun appel ne lui est adressé) ; si tous les membres sont `down`,
 //!   réponse 503 propre.
 
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
-use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+
+use serde_json::json;
 
 use subnet::app::AppState;
-use subnet::client::auth::md5_hex;
-use subnet::config::{Config, UserConfig};
+use subnet::config::Config;
 use subnet::domain::MemberId;
-use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
-use subnet::registry::member::Transport;
 use subnet::registry::profile::format_member_profiles;
 use subnet::registry::status::MemberStatus;
-use subnet::subsonic_stub;
 
-const STUB_PASSWORD: &str = "stub-password";
-const AUTH_SALT: &str = "abc123";
-const ALICE_PASS: &str = "alice-pass";
+use common::{
+    auth_q, get_json_status, open_credential, pure_credential, spawn_hub, spawn_stub, ALICE_PASS,
+};
 
-const MANIFEST_SECRET_HEX: &str =
-    "1111111111111111111111111111111111111111111111111111111111111111";
+/// Variables d'environnement des credentials de membre de test (issue #5).
 const ENV_OPEN_API_KEY: &str = "SUBNET_B3_TEST_OPEN_API_KEY";
 const ENV_PUR_PASSWORD: &str = "SUBNET_B3_TEST_PUR_PASSWORD";
 
-fn auth_q(user: &str, pass: &str) -> String {
-    format!(
-        "u={user}&s={AUTH_SALT}&t={}",
-        md5_hex(format!("{pass}{AUTH_SALT}"))
-    )
-}
-
-fn temp_db_url(tag: &str) -> String {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let mut p = std::env::temp_dir();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    p.push(format!(
-        "subnet-b3-{tag}-{}-{}-{nanos}.db",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    format!("sqlite://{}?mode=rwc", p.display())
-}
-
-fn manifest_member(id: &str, url: &str, credential: CredentialRef) -> ManifestMember {
-    ManifestMember {
-        id: id.to_string(),
-        url: url.to_string(),
-        transport: Transport::Direct,
-        service_user: "subnet".to_string(),
-        contact: None,
-        credential,
-    }
-}
-
-fn open_credential() -> CredentialRef {
-    std::env::set_var(ENV_OPEN_API_KEY, STUB_PASSWORD);
-    CredentialRef::ApiKey {
-        env: ENV_OPEN_API_KEY.to_string(),
-    }
-}
-
-fn pure_credential() -> CredentialRef {
-    std::env::set_var(ENV_PUR_PASSWORD, STUB_PASSWORD);
-    CredentialRef::Password {
-        env: ENV_PUR_PASSWORD.to_string(),
-    }
-}
-
-fn write_signed_manifest(members: Vec<ManifestMember>) -> String {
-    let body = ManifestBody {
-        version: 1,
-        cluster: "test".to_string(),
-        allow_nested: false,
-        members,
-    };
-    let secret = hex::decode(MANIFEST_SECRET_HEX).unwrap();
-    let signed = SignedManifest::sign(&body, &secret).expect("sign");
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "subnet-b3-manifest-{}-{}-{nanos}.json",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::write(&path, serde_json::to_string_pretty(&signed).unwrap()).unwrap();
-    path.display().to_string()
-}
-
-fn test_config(manifest_path: String, db_tag: &str, health_interval_secs: u64) -> Config {
-    Config {
-        listen_addr: "127.0.0.1:0".to_string(),
-        database_url: temp_db_url(db_tag),
+/// Config de test b3 (tag de base dédié, intervalle de sonde paramétrable).
+fn cfg(manifest_path: String, tag: &str, health_check_interval_secs: u64) -> Config {
+    common::test_config(
         manifest_path,
-        manifest_hmac_secret: format!("hex:{MANIFEST_SECRET_HEX}"),
-        stream_token_secret: format!("hex:{}", "11".repeat(32)),
-        stream_token_ttl_secs: 300,
-        scan_interval_secs: 3600,
-        health_check_interval_secs: health_interval_secs,
-        member_request_timeout_secs: 5,
-        users: vec![UserConfig {
-            name: "alice".to_string(),
-            password: Some(ALICE_PASS.to_string()),
-            api_key: None,
-        }],
-    }
-}
-
-async fn spawn_stub(open_subsonic: bool) -> (String, std::sync::Arc<subsonic_stub::StubState>) {
-    subsonic_stub::spawn_with(
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-        STUB_PASSWORD,
-        open_subsonic,
+        &format!("b3-{tag}"),
+        health_check_interval_secs,
     )
-    .await
-}
-
-async fn spawn_hub(state: AppState) -> String {
-    let app = subnet::facade::router(state);
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}")
-}
-
-async fn get_json(http: &reqwest::Client, url: &str) -> (u16, Value) {
-    let resp = http.get(url).send().await.unwrap();
-    let status = resp.status().as_u16();
-    let body = resp.json().await.unwrap();
-    (status, body)
 }
 
 // --- Critère 1 : statut up/down/degraded consultable ---
@@ -163,12 +51,12 @@ async fn statuts_trois_etats_consultables_en_memoire_et_en_base() {
     let (down_url, down_stub) = spawn_stub(true).await;
     down_stub.fail_ping.store(true, Ordering::SeqCst);
 
-    let manifest = write_signed_manifest(vec![
-        manifest_member("open", &open_url, open_credential()),
-        manifest_member("pur", &pur_url, pure_credential()),
-        manifest_member("down", &down_url, open_credential()),
+    let manifest = common::write_signed_manifest(vec![
+        common::manifest_member("open", &open_url, open_credential(ENV_OPEN_API_KEY)),
+        common::manifest_member("pur", &pur_url, pure_credential(ENV_PUR_PASSWORD)),
+        common::manifest_member("down", &down_url, open_credential(ENV_OPEN_API_KEY)),
     ]);
-    let state = AppState::build(test_config(manifest, "statuts", 30))
+    let state = AppState::build(cfg(manifest, "statuts", 30))
         .await
         .expect("build");
     state.registry.refresh_health(&state.store).await;
@@ -232,11 +120,11 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
     let (open_url, open_stub) = spawn_stub(true).await;
     let (pur_url, pur_stub) = spawn_stub(false).await;
 
-    let manifest = write_signed_manifest(vec![
-        manifest_member("open", &open_url, open_credential()),
-        manifest_member("pur", &pur_url, pure_credential()),
+    let manifest = common::write_signed_manifest(vec![
+        common::manifest_member("open", &open_url, open_credential(ENV_OPEN_API_KEY)),
+        common::manifest_member("pur", &pur_url, pure_credential(ENV_PUR_PASSWORD)),
     ]);
-    let state = AppState::build(test_config(manifest, "bascule", 30))
+    let state = AppState::build(cfg(manifest, "bascule", 30))
         .await
         .expect("build");
     state.registry.refresh_health(&state.store).await;
@@ -245,7 +133,7 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
     let auth = auth_q("alice", ALICE_PASS);
 
     // Avant la panne : les deux membres répondent à search3.
-    let (status, body) = get_json(
+    let (status, body) = get_json_status(
         &http,
         &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
     )
@@ -268,7 +156,7 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
 
     // Requête suivante : 200, servie par 'pur' — aucune erreur côté client.
     let before_down_calls = open_stub.called_endpoints().len();
-    let (status, body) = get_json(
+    let (status, body) = get_json_status(
         &http,
         &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
     )
@@ -292,7 +180,7 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
     );
 
     // Requête ciblée sur le membre down (id composé) → 503 propre.
-    let (status, body) = get_json(
+    let (status, body) = get_json_status(
         &http,
         &format!("{hub}/rest/getAlbum.view?id=open.al-1&v=1.16.1&c=test&f=json&{auth}"),
     )
@@ -306,7 +194,7 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
     // Tous les membres down → 503 propre « aucun membre disponible ».
     pur_stub.fail_ping.store(true, Ordering::SeqCst);
     state.registry.refresh_health(&state.store).await;
-    let (status, body) = get_json(
+    let (status, body) = get_json_status(
         &http,
         &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
     )
@@ -327,7 +215,7 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
             .status,
         MemberStatus::Up
     );
-    let (status, _) = get_json(
+    let (status, _) = get_json_status(
         &http,
         &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
     )
@@ -341,10 +229,13 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
 #[tokio::test]
 async fn health_check_periodique_bascule_sans_intervention() {
     let (open_url, open_stub) = spawn_stub(true).await;
-    let manifest =
-        write_signed_manifest(vec![manifest_member("open", &open_url, open_credential())]);
+    let manifest = common::write_signed_manifest(vec![common::manifest_member(
+        "open",
+        &open_url,
+        open_credential(ENV_OPEN_API_KEY),
+    )]);
     // Intervalle de sonde court (1 s) pour le test.
-    let state = AppState::build(test_config(manifest, "periodique", 1))
+    let state = AppState::build(cfg(manifest, "periodique", 1))
         .await
         .expect("build");
     state.registry.refresh_health(&state.store).await;

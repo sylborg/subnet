@@ -13,160 +13,65 @@
 //! - `ping` KO → profil dégradé persisté, mis à jour au refresh suivant ;
 //! - un membre retiré du registre voit son profil supprimé (pas d'orphelin).
 
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
-use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+
+use serde_json::json;
 
 use subnet::app::AppState;
-use subnet::client::auth::md5_hex;
-use subnet::config::{Config, UserConfig};
+use subnet::config::Config;
 use subnet::domain::MemberId;
-use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
-use subnet::registry::member::Transport;
 use subnet::registry::status::MemberStatus;
 use subnet::subsonic_stub;
 
-const STUB_PASSWORD: &str = "stub-password";
-const AUTH_SALT: &str = "abc123";
-const ALICE_PASS: &str = "alice-pass";
+use common::{
+    auth_q, build_state, get_json, open_credential, pure_credential, spawn_hub, spawn_stub,
+    ALICE_PASS,
+};
 
-const MANIFEST_SECRET_HEX: &str =
-    "1111111111111111111111111111111111111111111111111111111111111111";
+/// Variables d'environnement des credentials de membre de test (issue #5 :
+/// aucun credential en clair, références env uniquement).
 const ENV_OPEN_API_KEY: &str = "SUBNET_B2_TEST_OPEN_API_KEY";
 const ENV_PUR_PASSWORD: &str = "SUBNET_B2_TEST_PUR_PASSWORD";
 
-/// Query d'auth facade pour un utilisateur au mot de passe (token legacy).
-fn auth_q(user: &str, pass: &str) -> String {
-    format!(
-        "u={user}&s={AUTH_SALT}&t={}",
-        md5_hex(format!("{pass}{AUTH_SALT}"))
-    )
-}
-
-fn temp_db_url(tag: &str) -> String {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let mut p = std::env::temp_dir();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    p.push(format!(
-        "subnet-b2-{tag}-{}-{}-{nanos}.db",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    format!("sqlite://{}?mode=rwc", p.display())
-}
-
-fn manifest_member(id: &str, url: &str, credential: CredentialRef) -> ManifestMember {
-    ManifestMember {
-        id: id.to_string(),
-        url: url.to_string(),
-        transport: Transport::Direct,
-        service_user: "subnet".to_string(),
-        contact: None,
-        credential,
-    }
-}
-
-/// Écrit un manifeste signé (HMAC) temporaire avec les membres donnés.
-fn write_signed_manifest(members: Vec<ManifestMember>) -> String {
-    let body = ManifestBody {
-        version: 1,
-        cluster: "test".to_string(),
-        allow_nested: false,
-        members,
-    };
-    let secret = hex::decode(MANIFEST_SECRET_HEX).unwrap();
-    let signed = SignedManifest::sign(&body, &secret).expect("sign");
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "subnet-b2-manifest-{}-{}-{nanos}.json",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::write(&path, serde_json::to_string_pretty(&signed).unwrap()).unwrap();
-    path.display().to_string()
-}
-
-fn test_config(manifest_path: String, db_tag: &str) -> Config {
-    Config {
-        listen_addr: "127.0.0.1:0".to_string(),
-        database_url: temp_db_url(db_tag),
-        manifest_path,
-        manifest_hmac_secret: format!("hex:{MANIFEST_SECRET_HEX}"),
-        stream_token_secret: format!("hex:{}", "11".repeat(32)),
-        stream_token_ttl_secs: 300,
-        scan_interval_secs: 3600,
-        health_check_interval_secs: 30,
-        member_request_timeout_secs: 5,
-        users: vec![UserConfig {
-            name: "alice".to_string(),
-            password: Some(ALICE_PASS.to_string()),
-            api_key: None,
-        }],
-    }
+/// Config de test b2 (tag de base dédié, health check 30 s).
+fn test_cfg(manifest_path: String, tag: &str) -> Config {
+    common::test_config(manifest_path, &format!("b2-{tag}"), 30)
 }
 
 /// Membre OpenSubsonic (stub en mode open_subsonic, auth apiKey) + Hub construit.
 async fn hub_with_open_member() -> (std::sync::Arc<subsonic_stub::StubState>, AppState) {
-    let (stub_url, stub) =
-        subsonic_stub::spawn_with(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD, true).await;
-    std::env::set_var(ENV_OPEN_API_KEY, STUB_PASSWORD);
-    let manifest = write_signed_manifest(vec![manifest_member(
-        "open",
-        &stub_url,
-        CredentialRef::ApiKey {
-            env: ENV_OPEN_API_KEY.to_string(),
-        },
-    )]);
-    let state = AppState::build(test_config(manifest, "open"))
-        .await
-        .expect("build du Hub");
+    let (stub_url, stub) = spawn_stub(true).await;
+    let state = build_state(common::config_with_members(
+        vec![common::manifest_member(
+            "open",
+            &stub_url,
+            open_credential(ENV_OPEN_API_KEY),
+        )],
+        "b2-open",
+        30,
+    ))
+    .await;
     state.registry.refresh_health(&state.store).await;
     (stub, state)
 }
 
 /// Membre Subsonic pur (stub sans extension, auth token legacy) + Hub construit.
 async fn hub_with_pure_member() -> (std::sync::Arc<subsonic_stub::StubState>, AppState) {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    std::env::set_var(ENV_PUR_PASSWORD, STUB_PASSWORD);
-    let manifest = write_signed_manifest(vec![manifest_member(
-        "pur",
-        &stub_url,
-        CredentialRef::Password {
-            env: ENV_PUR_PASSWORD.to_string(),
-        },
-    )]);
-    let state = AppState::build(test_config(manifest, "pur"))
-        .await
-        .expect("build du Hub");
+    let (stub_url, stub) = spawn_stub(false).await;
+    let state = build_state(common::config_with_members(
+        vec![common::manifest_member(
+            "pur",
+            &stub_url,
+            pure_credential(ENV_PUR_PASSWORD),
+        )],
+        "b2-pur",
+        30,
+    ))
+    .await;
     state.registry.refresh_health(&state.store).await;
     (stub, state)
-}
-
-async fn spawn_hub(state: AppState) -> String {
-    let app = subnet::facade::router(state);
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}")
-}
-
-async fn get_json(http: &reqwest::Client, url: &str) -> Value {
-    let resp = http.get(url).send().await.unwrap();
-    assert_eq!(resp.status(), 200, "{url}");
-    resp.json().await.unwrap()
 }
 
 // --- Critère 1 : profil de capacités persisté ---
@@ -346,29 +251,13 @@ async fn ping_ko_persiste_profil_degrade_puis_maj() {
 /// seules les extensions restantes (aucune) sont annoncées.
 #[tokio::test]
 async fn facade_agrege_union_des_membres_sains_uniquement() {
-    let (open_url, open_stub) =
-        subsonic_stub::spawn_with(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD, true).await;
-    let (pur_url, _pur_stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    std::env::set_var(ENV_OPEN_API_KEY, STUB_PASSWORD);
-    std::env::set_var(ENV_PUR_PASSWORD, STUB_PASSWORD);
-    let manifest = write_signed_manifest(vec![
-        manifest_member(
-            "open",
-            &open_url,
-            CredentialRef::ApiKey {
-                env: ENV_OPEN_API_KEY.to_string(),
-            },
-        ),
-        manifest_member(
-            "pur",
-            &pur_url,
-            CredentialRef::Password {
-                env: ENV_PUR_PASSWORD.to_string(),
-            },
-        ),
+    let (open_url, open_stub) = spawn_stub(true).await;
+    let (pur_url, _pur_stub) = spawn_stub(false).await;
+    let manifest = common::write_signed_manifest(vec![
+        common::manifest_member("open", &open_url, open_credential(ENV_OPEN_API_KEY)),
+        common::manifest_member("pur", &pur_url, pure_credential(ENV_PUR_PASSWORD)),
     ]);
-    let state = AppState::build(test_config(manifest, "deux"))
+    let state = AppState::build(test_cfg(manifest, "deux"))
         .await
         .expect("build");
     state.registry.refresh_health(&state.store).await;
@@ -429,44 +318,26 @@ async fn facade_agrege_union_des_membres_sains_uniquement() {
 /// prochain refresh (pas de profil persistant sans membre).
 #[tokio::test]
 async fn profil_orphelin_supprime_quand_membre_retire_du_manifeste() {
-    let (open_url, _s1) =
-        subsonic_stub::spawn_with(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD, true).await;
-    let (pur_url, _s2) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    std::env::set_var(ENV_OPEN_API_KEY, STUB_PASSWORD);
-    std::env::set_var(ENV_PUR_PASSWORD, STUB_PASSWORD);
-    let manifest2 = write_signed_manifest(vec![
-        manifest_member(
-            "open",
-            &open_url,
-            CredentialRef::ApiKey {
-                env: ENV_OPEN_API_KEY.to_string(),
-            },
-        ),
-        manifest_member(
-            "pur",
-            &pur_url,
-            CredentialRef::Password {
-                env: ENV_PUR_PASSWORD.to_string(),
-            },
-        ),
+    let (open_url, _s1) = spawn_stub(true).await;
+    let (pur_url, _s2) = spawn_stub(false).await;
+    let manifest2 = common::write_signed_manifest(vec![
+        common::manifest_member("open", &open_url, open_credential(ENV_OPEN_API_KEY)),
+        common::manifest_member("pur", &pur_url, pure_credential(ENV_PUR_PASSWORD)),
     ]);
     // Même base pour les deux builds : on réutilise l'URL de la première config.
-    let cfg = test_config(manifest2, "orphelin");
+    let cfg = test_cfg(manifest2, "orphelin");
     let db_url = cfg.database_url.clone();
     let state = AppState::build(cfg).await.expect("build 2 membres");
     state.registry.refresh_health(&state.store).await;
     assert_eq!(state.store.member_profiles().await.unwrap().len(), 2);
 
     // Nouveau manifeste : seul 'open' reste. Même base de données.
-    let manifest1 = write_signed_manifest(vec![manifest_member(
+    let manifest1 = common::write_signed_manifest(vec![common::manifest_member(
         "open",
         &open_url,
-        CredentialRef::ApiKey {
-            env: ENV_OPEN_API_KEY.to_string(),
-        },
+        open_credential(ENV_OPEN_API_KEY),
     )]);
-    let mut cfg2 = test_config(manifest1, "orphelin");
+    let mut cfg2 = test_cfg(manifest1, "orphelin");
     cfg2.database_url = db_url;
     let state2 = AppState::build(cfg2).await.expect("build 1 membre");
     state2.registry.refresh_health(&state2.store).await;

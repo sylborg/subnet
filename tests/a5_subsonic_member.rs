@@ -15,8 +15,10 @@
 //!   jeton HMAC) vers le membre, et repli relais ;
 //! - `getAlbumList2` / `getArtists` / `getAlbum` / `getCoverArt` acheminés.
 
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -25,121 +27,54 @@ use subnet::client::auth::md5_hex;
 use subnet::config::{Config, UserConfig};
 use subnet::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use subnet::index::{IndexEntry, MatchStatus};
-use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
+use subnet::registry::manifest::CredentialRef;
 use subnet::registry::member::Transport;
 use subnet::registry::status::MemberStatus;
 use subnet::stream::token::StreamToken;
 use subnet::subsonic_stub;
 
-const STUB_PASSWORD: &str = "stub-password";
+use common::{
+    auth_q, build_state, get_json, http_no_redirect, spawn_hub, ALICE_PASS, STUB_PASSWORD,
+};
+
 const MEMBER_ID: &str = "nas";
 
 // Utilisateurs du Hub côté facade (issue #35) : token legacy ou apiKey.
-const ALICE_PASS: &str = "alice-pass";
 const BOB_PASS: &str = "bob-pass";
 const CAROL_API_KEY: &str = "carol-api-key";
-/// Salt fixe pour des tokens reproductibles dans les tests.
-const AUTH_SALT: &str = "abc123";
-
-/// Query d'auth facade pour un utilisateur au mot de passe :
-/// `u`/`s`/`t` avec `t = md5hex(password + s)`.
-fn auth_q(user: &str, pass: &str) -> String {
-    format!(
-        "u={user}&s={AUTH_SALT}&t={}",
-        md5_hex(format!("{pass}{AUTH_SALT}"))
-    )
-}
-
-// --- Helpers ---
-
-fn temp_db_url() -> String {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let mut p = std::env::temp_dir();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    p.push(format!(
-        "subnet-a5-test-{}-{}-{nanos}.db",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    format!("sqlite://{}?mode=rwc", p.display())
-}
-
-/// Secret HMAC du manifeste de test (32 octets = "11" x 32 en hex).
-const MANIFEST_SECRET_HEX: &str =
-    "1111111111111111111111111111111111111111111111111111111111111111";
 /// Variables d'environnement des credentials de membre de test (issue #5 :
 /// aucun credential en clair, le manifeste ne porte que des références env).
 const ENV_NAS_PASSWORD: &str = "SUBNET_A5_TEST_NAS_PASSWORD";
 const ENV_NAS_API_KEY: &str = "SUBNET_A5_TEST_NAS_API_KEY";
 
-/// Écrit un manifeste de cluster v1 signé (HMAC) temporaire, mono-membre,
-/// et retourne son chemin.
-fn write_signed_manifest(
-    member_url: &str,
-    transport: Transport,
-    credential: CredentialRef,
-) -> String {
-    let body = ManifestBody {
-        version: 1,
-        cluster: "test".to_string(),
-        allow_nested: false,
-        members: vec![ManifestMember {
-            id: MEMBER_ID.to_string(),
-            url: member_url.to_string(),
-            transport,
-            service_user: "subnet".to_string(),
-            contact: None,
-            credential,
-        }],
-    };
-    let secret = hex::decode(MANIFEST_SECRET_HEX).unwrap();
-    let signed = SignedManifest::sign(&body, &secret).expect("sign");
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "subnet-a5-manifest-{}-{}-{nanos}.json",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::write(&path, serde_json::to_string_pretty(&signed).unwrap()).unwrap();
-    path.display().to_string()
-}
-
+/// Config de test avec un membre unique (id `nas`) et 3 utilisateurs facade.
 fn test_config_with(member_url: &str, transport: Transport, credential: CredentialRef) -> Config {
-    Config {
-        listen_addr: "127.0.0.1:0".to_string(),
-        database_url: temp_db_url(),
-        manifest_path: write_signed_manifest(member_url, transport, credential),
-        manifest_hmac_secret: format!("hex:{MANIFEST_SECRET_HEX}"),
-        stream_token_secret: format!("hex:{}", "11".repeat(32)),
-        stream_token_ttl_secs: 300,
-        scan_interval_secs: 3600,
-        health_check_interval_secs: 30,
-        member_request_timeout_secs: 120,
-        users: vec![
-            UserConfig {
-                name: "alice".to_string(),
-                password: Some(ALICE_PASS.to_string()),
-                api_key: None,
-            },
-            UserConfig {
-                name: "bob".to_string(),
-                password: Some(BOB_PASS.to_string()),
-                api_key: None,
-            },
-            UserConfig {
-                name: "carol".to_string(),
-                password: None,
-                api_key: Some(CAROL_API_KEY.to_string()),
-            },
-        ],
-    }
+    let mut cfg = common::config_with_members(
+        vec![common::manifest_member_transport(
+            MEMBER_ID, member_url, transport, credential,
+        )],
+        "a5",
+        30,
+    );
+    cfg.member_request_timeout_secs = 120;
+    cfg.users = vec![
+        UserConfig {
+            name: "alice".to_string(),
+            password: Some(ALICE_PASS.to_string()),
+            api_key: None,
+        },
+        UserConfig {
+            name: "bob".to_string(),
+            password: Some(BOB_PASS.to_string()),
+            api_key: None,
+        },
+        UserConfig {
+            name: "carol".to_string(),
+            password: None,
+            api_key: Some(CAROL_API_KEY.to_string()),
+        },
+    ];
+    cfg
 }
 
 /// Config de test avec un membre Subsonic pur : pas d'apiKey, auth token legacy
@@ -157,41 +92,11 @@ fn test_config(member_url: &str, transport: Transport) -> Config {
 
 /// Stub + Hub construits, santé rafraîchie (évite de dupliquer le setup dans
 /// chaque test).
-async fn hub_with_stub(
-    transport: Transport,
-) -> (String, std::sync::Arc<subsonic_stub::StubState>, AppState) {
-    let (stub_url, stub) =
-        subsonic_stub::spawn(SocketAddr::from(([127, 0, 0, 1], 0)), STUB_PASSWORD).await;
-    let state = AppState::build(test_config(&stub_url, transport))
-        .await
-        .expect("build du Hub");
+async fn hub_with_stub(transport: Transport) -> (String, Arc<subsonic_stub::StubState>, AppState) {
+    let (stub_url, stub) = common::spawn_stub(false).await;
+    let state = build_state(test_config(&stub_url, transport)).await;
     state.registry.refresh_health(&state.store).await;
     (stub_url, stub, state)
-}
-
-async fn spawn_hub(state: AppState) -> String {
-    let app = subnet::facade::router(state);
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    format!("http://{addr}")
-}
-
-fn http_no_redirect() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
-}
-
-async fn get_json(http: &reqwest::Client, url: &str) -> Value {
-    let resp = http.get(url).send().await.unwrap();
-    assert_eq!(resp.status(), 200, "{url}");
-    resp.json().await.unwrap()
 }
 
 /// Endpoints du noyau Subsonic 1.13+ (plus l'appel de découverte des extensions).
