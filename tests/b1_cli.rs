@@ -307,6 +307,7 @@ fn cli_sign_accepte_un_body_serialise_par_la_lib() {
             credential: subnet::registry::manifest::CredentialRef::Password {
                 env: "SUBNET_CLI_TEST_NAS_PASSWORD".to_string(),
             },
+            notify: None,
         }],
     };
     let input = temp_path("body-lib.json");

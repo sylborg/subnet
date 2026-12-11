@@ -20,7 +20,7 @@ use axum::Router;
 use serde_json::{json, Value};
 
 use crate::app::AppState;
-use crate::domain::ComposedId;
+use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
 use crate::stream::router::StreamDecision;
@@ -31,7 +31,8 @@ use super::subsonic;
 pub fn router(state: AppState) -> Router {
     // Toutes les routes `/rest/*` passent par le middleware d'authentification
     // (issue #35) : aucun endpoint de la facade n'est servi sans credentials
-    // valides. `/notify` (fédération inter-serveurs) est hors périmètre ici.
+    // valides. `/notify` (fédération inter-serveurs, issue #8) est hors de ce
+    // périmètre mais a sa propre authentification (token du manifeste).
     let api = Router::new()
         .route("/rest/ping", get(ping))
         .route("/rest/ping.view", get(ping))
@@ -348,11 +349,37 @@ async fn cover_art_id(
     Ok(into_axum_response(upstream))
 }
 
-/// Endpoint de fédération : un membre notifie le Hub d'un scan terminé.
-async fn notify(State(state): State<AppState>) -> Json<Value> {
-    tracing::info!("notify reçu : rescan demandé");
-    state.trigger_rescan();
-    Json(subsonic::ok(json!({})))
+/// Endpoint de fédération (issue #8, B4) : un membre déclare qu'un scan a
+/// eu lieu via `POST /notify?member=<id>&token=<token>`.
+///
+/// - **Authentifié** : `member` doit être déclaré dans le manifeste et
+///   `token` correspondre au token `/notify` du membre (résolu depuis l'env,
+///   comparaison en temps constant) — sinon 401 (code Subsonic 40). Le
+///   middleware `require_auth` ne couvrant que `/rest/*`, cette route a sa
+///   propre vérification.
+/// - **Idempotent** : chaque appel valide programme le même ré-index ciblé
+///   du membre notifié, sans effet sur les autres membres ; la réponse est
+///   identique à chaque appel.
+async fn notify(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let member = params
+        .get("member")
+        .cloned()
+        .ok_or_else(|| Error::BadRequest("paramètre 'member' requis".into()))?;
+    let token = params
+        .get("token")
+        .cloned()
+        .ok_or_else(|| Error::BadRequest("paramètre 'token' requis".into()))?;
+    if !state.registry.verify_notify(&member, &token) {
+        return Err(Error::Unauthorized);
+    }
+    tracing::info!(member = %member, "notify reçu : ré-index ciblé demandé");
+    state.rescan_member(&MemberId(member.clone()));
+    Ok(Json(subsonic::ok(
+        json!({ "notified": member, "rescan": "scheduled" }),
+    )))
 }
 
 /// Paramètre `id` de la requête, parsé en ID composé.
