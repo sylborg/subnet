@@ -1,0 +1,72 @@
+# Mise à jour mensuelle des dépendances.
+#
+# Le Cargo.lock est commité (builds reproductibles) : il fige les VERSIONS,
+# mais pas leur STATUT côté crates.io — une version peut être yanked ou recevoir
+# un advisory RUSTSEC après coup (ex. serde 1.0.229, yanked en déc. 2026, cf. PR
+# #43 : la CI d'une branche feature a cassé sans aucun changement de code).
+#
+# Ce job tourne le 1er de chaque mois sur main : il bumpe les dépendances dans
+# les contraintes semver du Cargo.toml (`cargo update --workspace`), vérifie
+# tests + audit + deny, et ouvre une PR groupée si le lock a changé. Ainsi un
+# yank atterrit dans une PR de routine mensuelle, pas dans une branche feature.
+# Déclenchement manuel possible (bouton "Run workflow").
+
+name: Deps
+
+on:
+  schedule:
+    - cron: "0 6 1 * *" # 1er du mois à 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    name: cargo update + test + audit + deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Bump des dépendances (contraintes semver du Cargo.toml)
+        run: cargo update --workspace
+
+      - name: Tests (le bump ne doit rien casser)
+        run: cargo test --all-targets
+
+      - name: Audit vulnérabilités (cargo audit)
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+      - name: Licences & bans, dont yanked (cargo deny check)
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check
+
+      - name: PR de bump si le lock a changé (rien sinon)
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: chore/deps-auto
+          delete-branch: true
+          title: "chore(deps): bump mensuel automatique des dépendances"
+          commit-message: "chore(deps): cargo update mensuel (contraintes semver)"
+          body: |
+            `cargo update --workspace` — bump des dépendances dans les contraintes
+            semver du `Cargo.toml` — suivi de `cargo test --all-targets`, `cargo audit`
+            et `cargo deny check`, tous passés sur ce run.
+
+            Pourquoi ce job : le `Cargo.lock` commité fige les versions mais pas leur
+            statut côté crates.io (yanked, advisories RUSTSEC publiés après coup).
+            Ce bump mensuel fait qu'un yank atterrit ici, dans une PR de routine,
+            plutôt que de casser la CI d'une branche feature (cf. serde 1.0.229
+            yanked, PR #43).
+
+            Revue : parcourir le diff du `Cargo.lock` (versions bumpées), merger si la CI est verte.
