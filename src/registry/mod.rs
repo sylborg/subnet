@@ -8,6 +8,7 @@ pub mod health;
 pub mod manifest;
 pub mod member;
 pub mod profile;
+pub mod status;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -72,13 +73,14 @@ impl Registry {
         self.members.read().await.values().cloned().collect()
     }
 
-    /// Membres sains (`ping` OK) : seuls destinataires des requêtes du Hub.
-    pub async fn healthy_members(&self) -> Vec<Member> {
+    /// Membres **disponibles** (`up` ou `degraded`, issue #7) : seuls
+    /// destinataires des requêtes du Hub. Un membre `down` est esquivé.
+    pub async fn available_members(&self) -> Vec<Member> {
         self.members
             .read()
             .await
             .values()
-            .filter(|m| m.healthy)
+            .filter(|m| m.is_available())
             .cloned()
             .collect()
     }
@@ -88,12 +90,12 @@ impl Registry {
     }
 
     /// Capacités agrégées du cluster : union des extensions annoncées par les
-    /// membres sains, versions fusionnées (max par nom).
+    /// membres disponibles (`up`/`degraded`), versions fusionnées.
     pub async fn capabilities(&self) -> Vec<OpenSubsonicExtension> {
         use std::collections::BTreeMap;
         let members = self.members.read().await;
         let mut by_name: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        for m in members.values().filter(|m| m.healthy) {
+        for m in members.values().filter(|m| m.is_available()) {
             for ext in &m.capabilities {
                 let versions = by_name.entry(ext.name.clone()).or_default();
                 for v in &ext.versions {
@@ -133,6 +135,7 @@ mod tests {
     use crate::client::models::OpenSubsonicExtension;
     use crate::registry::manifest::{Credential, ManifestBody, ManifestMember, SignedManifest};
     use crate::registry::member::Transport;
+    use crate::registry::status::MemberStatus;
 
     const SECRET: &[u8] = &[0x42u8; 32];
 
@@ -184,8 +187,8 @@ mod tests {
         assert_eq!(a.url, "https://a.example.tld", "trailing slash trimmée");
         assert_eq!(a.transport, Transport::Direct);
         assert_eq!(a.service_user, "subnet");
-        assert!(!a.healthy, "non sondé = pas sain");
-        assert!(reg.healthy_members().await.is_empty());
+        assert_eq!(a.status, MemberStatus::Down, "non sondé = down par défaut");
+        assert!(reg.available_members().await.is_empty());
         assert!(reg.get(&MemberId("inconnu".into())).await.is_none());
         // Le manifeste signé reste exposé tel quel.
         assert_eq!(reg.signed_manifest().manifest.members.len(), 2);
@@ -220,7 +223,7 @@ mod tests {
         {
             let mut members = reg.members.write().await;
             let a = members.get_mut(&MemberId("a".into())).unwrap();
-            a.healthy = true;
+            a.status = MemberStatus::Up;
             a.capabilities = vec![
                 OpenSubsonicExtension {
                     name: "lyrics".into(),
@@ -232,7 +235,7 @@ mod tests {
                 },
             ];
             let b = members.get_mut(&MemberId("b".into())).unwrap();
-            b.healthy = true;
+            b.status = MemberStatus::Degraded;
             b.capabilities = vec![OpenSubsonicExtension {
                 name: "lyrics".into(),
                 versions: vec![2],
@@ -245,10 +248,10 @@ mod tests {
         assert_eq!(lyrics.versions, vec![1, 2, 3], "union triée des versions");
         assert!(caps.iter().any(|c| c.name == "apiKeyAuthentication"));
 
-        // Un membre dégradé disparaît de l'agrégation.
+        // Un membre down disparaît de l'agrégation.
         {
             let mut members = reg.members.write().await;
-            members.get_mut(&MemberId("a".into())).unwrap().healthy = false;
+            members.get_mut(&MemberId("a".into())).unwrap().status = MemberStatus::Down;
         }
         let caps = reg.capabilities().await;
         let lyrics = caps.iter().find(|c| c.name == "lyrics").expect("lyrics");

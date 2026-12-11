@@ -32,6 +32,11 @@ stream_token_ttl_secs = 300
 # Intervalle des scans périodiques du membre (secondes).
 scan_interval_secs = 3600
 
+# Intervalle du sondage de santé des membres (ping + capacités, secondes,
+# défaut 30) : la bascule down est appliquée à chaque sonde et les requêtes
+# esquivent immédiatement les membres indisponibles (issue #7).
+# health_check_interval_secs = 30
+
 # Timeout d'une requête vers le membre (secondes). 120 s par défaut : un NAS
 # derrière un reverse proxy (qui coupe souvent à 60 s → 504) ou en plein rescan
 # de sa bibliothèque peut être long à répondre. Le scan réessaie les 504/5xx.

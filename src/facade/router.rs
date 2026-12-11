@@ -171,7 +171,7 @@ async fn get_artists(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let members = proxy::healthy_members(&state).await?;
+    let members = proxy::available_members(&state).await?;
     let forward = proxy::forward_params(&params);
     let mut acc = json!({});
     for member in members {
@@ -216,7 +216,7 @@ async fn get_album_list(
     } else {
         "albumList"
     };
-    let members = proxy::healthy_members(&state).await?;
+    let members = proxy::available_members(&state).await?;
     let forward = proxy::forward_params(&params);
     let mut acc = json!({});
     for member in members {
@@ -252,7 +252,7 @@ async fn search3(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let members = proxy::healthy_members(&state).await?;
+    let members = proxy::available_members(&state).await?;
     let forward = proxy::forward_params(&params);
     let mut acc = json!({ "searchResult3": { "artist": [], "album": [], "song": [] } });
     for member in members {

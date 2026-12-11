@@ -27,6 +27,7 @@ use subnet::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use subnet::index::{IndexEntry, MatchStatus};
 use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
 use subnet::registry::member::Transport;
+use subnet::registry::status::MemberStatus;
 use subnet::stream::token::StreamToken;
 use subnet::subsonic_stub;
 
@@ -119,6 +120,7 @@ fn test_config_with(member_url: &str, transport: Transport, credential: Credenti
         stream_token_secret: format!("hex:{}", "11".repeat(32)),
         stream_token_ttl_secs: 300,
         scan_interval_secs: 3600,
+        health_check_interval_secs: 30,
         member_request_timeout_secs: 120,
         users: vec![
             UserConfig {
@@ -233,7 +235,11 @@ async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
     state.registry.refresh_health(&state.store).await;
     let members = state.registry.members().await;
     assert_eq!(members.len(), 1);
-    assert!(members[0].healthy, "ping OK → membre sain");
+    assert_eq!(
+        members[0].status,
+        MemberStatus::Degraded,
+        "ping OK sans annonce → degraded (noyau 1.13+)"
+    );
     assert!(
         members[0].capabilities.is_empty(),
         "Subsonic pur : aucune extension annoncée → mode noyau 1.13+"
@@ -282,7 +288,11 @@ async fn ping_ko_degrades_member_gracefully() {
     stub.fail_ping.store(true, Ordering::SeqCst);
     state.registry.refresh_health(&state.store).await;
     let members = state.registry.members().await;
-    assert!(!members[0].healthy, "ping KO → membre dégradé");
+    assert_eq!(
+        members[0].status,
+        MemberStatus::Down,
+        "ping KO → down, esquivé"
+    );
     assert!(members[0].capabilities.is_empty());
 
     // Requête via la facade : enveloppe `failed` propre, pas de crash.
@@ -311,7 +321,10 @@ async fn ping_ko_degrades_member_gracefully() {
     // Retour à la normale.
     stub.fail_ping.store(false, Ordering::SeqCst);
     state.registry.refresh_health(&state.store).await;
-    assert!(state.registry.members().await[0].healthy);
+    assert_eq!(
+        state.registry.members().await[0].status,
+        MemberStatus::Degraded
+    );
 }
 
 /// Critères : `search3` via la facade renvoie les résultats du membre Subsonic

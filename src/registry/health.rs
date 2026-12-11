@@ -1,6 +1,12 @@
-//! Sonde de santé des membres : `ping` + découverte des capacités,
-//! via le client OpenSubsonic typé. Chaque découverte **persiste** le
-//! profil du membre en base (issue #6, B2) via [`IndexStore`].
+//! Sonde de santé continue des membres (issue #7, B3) : `ping` périodique +
+//! découverte des capacités, via le client OpenSubsonic typé. Chaque
+//! découverte met à jour le [`MemberStatus`] en mémoire **et persiste le
+//! profil du membre en base** (issue #6) via [`IndexStore`].
+//!
+//! La bascule est immédiate : dès qu'un `ping` KO est constaté, le membre
+//! passe `down` et les requêtes suivantes l'esquivent sans erreur côté client
+//! (les autres membres disponibles répondent ; si tous sont `down`, la
+//! facade répond 503 « aucun membre sain disponible » proprement).
 
 use std::collections::HashMap;
 
@@ -10,6 +16,7 @@ use crate::index::store::IndexStore;
 
 use super::member::Member;
 use super::profile::{now_unix, MemberProfile};
+use super::status::MemberStatus;
 
 pub struct HealthMonitor;
 
@@ -24,20 +31,17 @@ impl HealthMonitor {
         Self
     }
 
-    /// Met à jour `healthy`/`server_version`/`capabilities` de chaque membre,
-    /// puis persiste un [`MemberProfile`] par membre dans `store` et supprime
-    /// les profils orphelins (membres retirés du registre).
+    /// Met à jour le [`MemberStatus`]/`server_version`/`capabilities` de chaque
+    /// membre, puis persiste un [`MemberProfile`] par membre dans `store` et
+    /// supprime les profils orphelins (membres retirés du registre).
     ///
-    /// Dégradation propre (invariant `docs/ai/invariants.md` §4) :
-    /// - `ping` KO → membre dégradé (`healthy=false`), profil persisté tel
-    ///   quel, aucune requête ne lui sera adressée ;
-    /// - `getOpenSubsonicExtensions` absent/refusé (Subsonic pur, noyau 1.13+
-    ///   sans annonce) → `announced=false`, capacités vides, log `info`
-    ///   (pas un warning) : le Hub se restreint au noyau 1.13+ pour ce
-    ///   membre et ne tentera aucun appel hors noyau ;
-    /// - extensions illisibles (autre erreur) → par précaution `announced=false`
-    ///   et capacités vides (warn) : une capacité non confirmée n'est
-    ///   jamais supposée.
+    /// Statut (issue #7) :
+    /// - `ping` KO → `Down` (indisponible, esquivé) ;
+    /// - `ping` OK + extensions annoncées → `Up` ;
+    /// - `ping` OK sans annonce (Subsonic pur, noyau 1.13+) → `Degraded`
+    ///   (disponible, mais le Hub se restreint au noyau pour lui, invariant §4) ;
+    /// - extensions illisibles (autre erreur) → `Degraded` par précaution :
+    ///   une capacité non confirmée n'est jamais supposée.
     pub async fn refresh(&self, members: &mut HashMap<MemberId, Member>, store: &IndexStore) {
         let mut keep: Vec<MemberId> = Vec::with_capacity(members.len());
         for member in members.values_mut() {
@@ -45,7 +49,6 @@ impl HealthMonitor {
             let client = member.client();
             match client.ping().await {
                 Ok(p) => {
-                    member.healthy = true;
                     member.server_version = p.server_version.clone();
                     let mut announced = false;
                     match client.get_open_subsonic_extensions().await {
@@ -80,14 +83,19 @@ impl HealthMonitor {
                             member.capabilities = Vec::new();
                         }
                     }
+                    member.status = if announced {
+                        MemberStatus::Up
+                    } else {
+                        MemberStatus::Degraded
+                    };
                     let profile = MemberProfile::snapshot(member, announced, now_unix());
                     if let Err(e) = store.upsert_member_profile(&profile).await {
                         tracing::warn!(member = %member.id, error = %e, "persistance du profil en échec");
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(member = %member.id, error = %e, "ping KO : membre dégradé");
-                    member.healthy = false;
+                    tracing::warn!(member = %member.id, error = %e, "ping KO : membre down (esquivé)");
+                    member.status = MemberStatus::Down;
                     member.server_version = None;
                     member.capabilities = Vec::new();
                     let profile = MemberProfile::snapshot(member, false, now_unix());
@@ -96,7 +104,7 @@ impl HealthMonitor {
                     }
                 }
             }
-            tracing::debug!(member = %member.id, healthy = member.healthy, "santé du membre");
+            tracing::debug!(member = %member.id, status = %member.status, "santé du membre");
         }
         // Profils des membres retirés du registre : supprimés (pas d'orphelin).
         if let Err(e) = store.prune_member_profiles_except(&keep).await {

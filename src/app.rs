@@ -62,20 +62,35 @@ impl AppState {
         })
     }
 
-    /// Scans périodiques des membres (alimentation de l'index global).
-    /// Avant chaque scan, redécouverte des capacités (`ping` +
-    /// `getOpenSubsonicExtensions`) pour garder les profils persistés à jour
-    /// (issue #6, B2).
-    pub fn spawn_periodic_scan(&self) {
-        let scanner = self.scanner.clone();
+    /// **Sondage de santé continu** (issue #7, B3) : `ping` + découverte des
+    /// capacités à intervalle régulier (`health_check_interval_secs`, défaut
+    /// 30 s), indépendant du scan. Chaque sonde met à jour le statut
+    /// (`up`/`degraded`/`down`) en mémoire — la bascule `down` est immédiate,
+    /// les requêtes esquivent aussitôt le membre — et persiste le profil.
+    pub fn spawn_health_checks(&self) {
         let registry = self.registry.clone();
         let store = self.store.clone();
-        let interval = Duration::from_secs(self.config.scan_interval_secs);
+        let interval = Duration::from_secs(self.config.health_check_interval_secs);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             loop {
                 ticker.tick().await;
                 registry.refresh_health(&store).await;
+            }
+        });
+    }
+
+    /// Scans périodiques des membres (alimentation de l'index global).
+    /// Le statut des membres est maintenu à jour par [`Self::spawn_health_checks`] ;
+    /// le scan ne touche que les membres disponibles.
+    pub fn spawn_periodic_scan(&self) {
+        let scanner = self.scanner.clone();
+        let registry = self.registry.clone();
+        let interval = Duration::from_secs(self.config.scan_interval_secs);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
                 if let Err(e) = scanner.scan_all(&registry).await {
                     tracing::warn!(error = %e, "scan périodique en échec");
                 }

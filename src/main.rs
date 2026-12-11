@@ -101,6 +101,8 @@ async fn main() -> Result<()> {
         _ => {}
     }
 
+    // Sondage de santé continu (issue #7) + scans périodiques de l'index.
+    state.spawn_health_checks();
     state.spawn_periodic_scan();
 
     let app = facade::router(state.clone());
@@ -186,8 +188,8 @@ async fn run_scan(state: &AppState) -> Result<()> {
     let elapsed = start.elapsed();
     println!("scan terminé en {elapsed:.1?}");
     for member in state.registry.members().await {
-        if !member.healthy {
-            println!("- {}: dégradé (ping KO), non scanné", member.id);
+        if !member.is_available() {
+            println!("- {}: {} (esquivé, non scanné)", member.id, member.status);
             continue;
         }
         let exact = state

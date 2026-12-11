@@ -24,6 +24,7 @@ use subnet::config::{Config, UserConfig};
 use subnet::domain::MemberId;
 use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
 use subnet::registry::member::Transport;
+use subnet::registry::status::MemberStatus;
 use subnet::subsonic_stub;
 
 const STUB_PASSWORD: &str = "stub-password";
@@ -102,6 +103,7 @@ fn test_config(manifest_path: String, db_tag: &str) -> Config {
         stream_token_secret: format!("hex:{}", "11".repeat(32)),
         stream_token_ttl_secs: 300,
         scan_interval_secs: 3600,
+        health_check_interval_secs: 30,
         member_request_timeout_secs: 5,
         users: vec![UserConfig {
             name: "alice".to_string(),
@@ -178,7 +180,7 @@ async fn profil_opensubsonic_persiste_avec_extensions_annoncees() {
 
     // En mémoire.
     let m = state.registry.get(&id).await.expect("membre 'open'");
-    assert!(m.healthy);
+    assert_eq!(m.status, MemberStatus::Up, "ping OK + annonces → up");
     assert!(m.supports("lyrics"));
     assert!(m.supports("transcoding"));
     assert!(m.supports("formPost"), "formPost annoncé par le stub");
@@ -191,7 +193,7 @@ async fn profil_opensubsonic_persiste_avec_extensions_annoncees() {
         .await
         .expect("lecture base")
         .expect("profil persisté après découverte");
-    assert!(p.healthy, "ping OK → sain");
+    assert_eq!(p.status(), MemberStatus::Up, "ping OK + annonces → up");
     assert!(p.announced, "extensions annoncées → announced=true");
     assert_eq!(p.server_version.as_deref(), Some("6.0.2-stub"));
     assert_eq!(p.url, m.url);
@@ -258,7 +260,11 @@ async fn profil_sans_annonce_noyau_113_persiste_et_aucun_appel_hors_noyau() {
         .await
         .unwrap()
         .expect("profil persisté");
-    assert!(p.healthy, "ping OK → membre sain même sans annonce");
+    assert_eq!(
+        p.status(),
+        MemberStatus::Degraded,
+        "ping OK sans annonce → degraded"
+    );
     assert!(
         !p.announced,
         "aucune annonce → announced=false (noyau 1.13+)"
@@ -309,7 +315,7 @@ async fn ping_ko_persiste_profil_degrade_puis_maj() {
         .await
         .unwrap()
         .expect("profil");
-    assert!(!p.healthy, "ping KO → dégradé, persisté");
+    assert_eq!(p.status(), MemberStatus::Down, "ping KO → down, persisté");
     assert!(!p.announced);
     assert!(p.capabilities.is_empty());
     assert!(p.server_version.is_none(), "pas de version si ping KO");
@@ -323,7 +329,7 @@ async fn ping_ko_persiste_profil_degrade_puis_maj() {
         .await
         .unwrap()
         .expect("profil");
-    assert!(p2.healthy);
+    assert_eq!(p2.status(), MemberStatus::Degraded);
     assert!(!p2.announced, "toujours sans annonce (Subsonic pur)");
     assert!(p2.updated_at >= p.updated_at);
     assert_eq!(
@@ -412,7 +418,11 @@ async fn facade_agrege_union_des_membres_sains_uniquement() {
         .await
         .unwrap()
         .expect("profil open");
-    assert!(!p.healthy, "profil dégradé persisté après ping KO");
+    assert_eq!(
+        p.status(),
+        MemberStatus::Down,
+        "profil down persisté après ping KO"
+    );
 }
 
 /// Un membre retiré du manifeste voit son profil orphelin supprimé au
