@@ -3,9 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 
-/// `ping` : pas de payload.
+/// `ping` : l'enveloppe porte `serverVersion` / `openSubsonic` au même niveau
+/// que `status`/`version` ; le désérialiseur d'enveloppe les transfère ici.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct Ping {}
+pub struct Ping {
+    #[serde(rename = "serverVersion", default)]
+    pub server_version: Option<String>,
+    #[serde(rename = "openSubsonic", default)]
+    pub open_subsonic: bool,
+}
 
 /// `getArtists` → `artists`.
 #[derive(Debug, Clone, Deserialize)]
@@ -197,7 +203,7 @@ pub struct Child {
 }
 
 /// Extension OpenSubsonic annoncée (`getOpenSubsonicExtensions`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenSubsonicExtension {
     pub name: String,
     #[serde(default)]

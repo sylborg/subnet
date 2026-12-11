@@ -7,6 +7,7 @@
 pub mod health;
 pub mod manifest;
 pub mod member;
+pub mod profile;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,6 +17,7 @@ use tokio::sync::RwLock;
 use crate::client::models::OpenSubsonicExtension;
 use crate::domain::MemberId;
 use crate::error::Result;
+use crate::index::store::IndexStore;
 
 use health::HealthMonitor;
 use manifest::{ResolvedMember, SignedManifest};
@@ -114,10 +116,14 @@ impl Registry {
         &self.manifest
     }
 
-    /// Met à jour santé et capacités de tous les membres (`ping` + extensions).
-    pub async fn refresh_health(&self) {
+    /// Découverte des membres (`ping` + `getOpenSubsonicExtensions`, issue #6)
+    /// : met à jour santé/capacités en mémoire **et persiste le profil de chaque
+    /// membre en base** via `store` (table `member_profiles`, affichable avec
+    /// `subnet members`). Les profils des membres retirés du registre sont
+    /// supprimés (pas d'orphelin).
+    pub async fn refresh_health(&self, store: &IndexStore) {
         let mut members = self.members.write().await;
-        self.health.refresh(&mut members).await;
+        self.health.refresh(&mut members, store).await;
     }
 }
 

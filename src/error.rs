@@ -22,7 +22,7 @@ pub enum Error {
     #[error("client OpenSubsonic : {0}")]
     Client(#[from] crate::client::ClientError),
     #[error("stockage : {0}")]
-    Store(#[from] sqlx::Error),
+    Store(#[from] sea_orm::DbErr),
     #[error("appel membre : {0}")]
     Http(reqwest::Error),
     #[error("io : {0}")]

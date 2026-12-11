@@ -1,0 +1,5 @@
+//! Entities SeaORM du stockage SQLite (tables générées depuis ces modèles :
+//! plus de DDL manuel, voir [`super::schema`]).
+
+pub mod index_entry;
+pub mod member_profile;

@@ -12,9 +12,6 @@ axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 # Client HTTP vers les membres (API OpenSubsonic)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-# Persistance de l'index global (SQLite embarqué, binaire statique unique)
-# Pas de feature "macros" : requêtes dynamiques, aucun besoin de DB au build.
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 # Sérialisation API Subsonic (REST/JSON) + config TOML
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,13 +27,14 @@ hex = "0.4"
 md-5 = "0.10"
 # Génération du salt aléatoire de l'auth token
 rand_core = { version = "0.6", features = ["getrandom"] }
-# TTL des jetons signés
-time = { version = "0.3", features = ["serde"] }
+# TTL des jetons signés + formatage RFC 3339 des horodatages de profils (issue #6)
+time = { version = "0.3", features = ["serde", "formatting"] }
 # CLI + logs + erreurs
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
+sea-orm = { version = "2.0.4", features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls"] }
 
 # SonarCloud (SonarScanner for Cargo, `cargo sonar-scanner`) : les clés en
 # kebab-case reçoivent le préfixe `sonar.` (ex. project-key → sonar.projectKey).
