@@ -1,7 +1,7 @@
 //! Table `index_entries` (index global) : requêtes par **query builder SeaORM
 //! typé** (plus de SQL brut) + conversions entity ↔ [`IndexEntry`].
 
-use sea_orm::sea_query::{ExprTrait, OnConflict};
+use sea_orm::sea_query::{ExprTrait, LikeExpr, OnConflict};
 use sea_orm::{
     ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
     TransactionTrait,
@@ -13,6 +13,19 @@ use crate::error::{Error, Result};
 use super::super::model::{IndexEntry, MatchStatus};
 use super::entity::index_entry;
 use super::IndexStore;
+
+/// Échappe les jokers LIKE (`%`, `_`) et le caractère d'échappement `|`
+/// lui-même dans un motif destiné à `LIKE … ESCAPE '|'` (issue #56 / C9).
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '|' | '%' | '_') {
+            out.push('|');
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// Sérialisation du statut de match en base.
 fn match_status_str(s: MatchStatus) -> &'static str {
@@ -183,14 +196,19 @@ impl IndexStore {
     }
 
     /// Recherche plein texte simple sur titre/artiste/album.
+    ///
+    /// Issue #56 (C9) : les jokers LIKE de la requête utilisateur (`%`, `_`)
+    /// sont **échappés** et la clause `ESCAPE '|'` est posée — une recherche
+    /// « 100% » ne matche plus tout le catalogue.
     pub async fn search(&self, query: &str, limit: i64) -> Result<Vec<IndexEntry>> {
-        let like = format!("%{query}%");
+        let like = format!("%{}%", escape_like(query));
+        let pat = LikeExpr::new(like).escape('|');
         let rows = index_entry::Entity::find()
             .filter(
                 index_entry::Column::Title
-                    .like(&like)
-                    .or(index_entry::Column::Artist.like(&like))
-                    .or(index_entry::Column::Album.like(&like)),
+                    .like(pat.clone())
+                    .or(index_entry::Column::Artist.like(pat.clone()))
+                    .or(index_entry::Column::Album.like(pat)),
             )
             .order_by_asc(index_entry::Column::Artist)
             .order_by_asc(index_entry::Column::Album)

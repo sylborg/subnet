@@ -231,6 +231,35 @@ mod tests {
         assert!(store.search("Titre", 10).await.is_err());
     }
 
+    /// Issue #56 (C9) : les jokers LIKE de la requête sont échappés
+    /// (`ESCAPE '|'`) — « 100% » ne renvoie que les titres contenant
+    /// littéralement « 100% », pas tout le catalogue.
+    #[tokio::test]
+    async fn search_echappe_les_jokers_like() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let mk = |local: &str, title: &str| IndexEntry {
+            local_id: LocalId(local.into()),
+            title: title.into(),
+            ..entry("nas", "x")
+        };
+        store.upsert(&mk("t1", "100% Coverage")).await.unwrap();
+        store.upsert(&mk("t2", "100x Coverage")).await.unwrap();
+        store.upsert(&mk("t3", "playlist")).await.unwrap();
+
+        let res = store.search("100%", 100).await.expect("search");
+        let titles: Vec<&str> = res.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["100% Coverage"],
+            "seul le titre littéral matche"
+        );
+
+        // « _ » aussi est un littéral maintenant.
+        let res = store.search("100x", 100).await.unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].title, "100x Coverage");
+    }
+
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
     #[tokio::test]
     async fn upsert_rejette_un_segment_invalide() {
