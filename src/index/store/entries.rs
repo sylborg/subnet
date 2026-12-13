@@ -39,25 +39,37 @@ impl From<&IndexEntry> for index_entry::ActiveModel {
     }
 }
 
-/// Entity → domaine.
-impl From<index_entry::Model> for IndexEntry {
-    fn from(m: index_entry::Model) -> Self {
-        let match_status = match m.match_status.as_str() {
-            "exact_mbid" => MatchStatus::ExactMbid,
-            "heuristic" => MatchStatus::Heuristic,
-            _ => MatchStatus::WeakMatch,
-        };
-        IndexEntry {
-            mbid: m.mbid.map(MusicBrainzId),
-            member: MemberId(m.member),
-            local_id: LocalId(m.local_id),
-            title: m.title,
-            artist: m.artist,
-            album: m.album,
-            year: m.year,
-            match_status,
+/// Entity → domaine. **Lecture stricte** (issue #55 / C8) : un
+/// `match_status` inconnu en base est une donnée corrompue — l'erreur est
+/// tracée (`ERROR`, avec la provenance de la ligne) et propagée ; elle
+/// n'est **jamais** assimilée silencieusement à `WeakMatch`.
+fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
+    let match_status = match m.match_status.as_str() {
+        "exact_mbid" => MatchStatus::ExactMbid,
+        "heuristic" => MatchStatus::Heuristic,
+        "weak_match" => MatchStatus::WeakMatch,
+        other => {
+            tracing::error!(
+                member = %m.member,
+                local_id = %m.local_id,
+                match_status = %other,
+                "match_status inconnu en base (donnée corrompue)"
+            );
+            return Err(Error::Store(sea_orm::DbErr::Custom(format!(
+                "match_status inconnu en base : {other}"
+            ))));
         }
-    }
+    };
+    Ok(IndexEntry {
+        mbid: m.mbid.map(MusicBrainzId),
+        member: MemberId(m.member),
+        local_id: LocalId(m.local_id),
+        title: m.title,
+        artist: m.artist,
+        album: m.album,
+        year: m.year,
+        match_status,
+    })
 }
 
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
@@ -111,7 +123,7 @@ impl IndexStore {
             .filter(index_entry::Column::Mbid.eq(mbid.to_string()))
             .all(&self.db)
             .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(entry_from_model).collect()
     }
 
     /// Occurrence exacte d'un ID composé.
@@ -121,7 +133,7 @@ impl IndexStore {
             .filter(index_entry::Column::LocalId.eq(id.local.to_string()))
             .all(&self.db)
             .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(entry_from_model).collect()
     }
 
     /// Supprime toutes les entrées d'un membre (rescan complet : l'index est
@@ -186,6 +198,6 @@ impl IndexStore {
             .limit(limit as u64)
             .all(&self.db)
             .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(entry_from_model).collect()
     }
 }

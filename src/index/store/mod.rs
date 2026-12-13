@@ -195,6 +195,42 @@ mod tests {
         assert_eq!(store.count().await.unwrap(), 0);
     }
 
+    /// Issue #55 (C8) : un `match_status` inconnu en base est une donnée
+    /// corrompue — la lecture échoue avec une erreur tracée, elle n'est
+    /// jamais assimilée à `WeakMatch`.
+    #[tokio::test]
+    async fn match_status_inconnu_en_base_est_une_erreur() {
+        use super::entity::index_entry;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let store = in_memory_store().await.expect("store en mémoire");
+        // Écriture directe d'une ligne corrompue (hors upsert, qui valide).
+        index_entry::ActiveModel {
+            member: Set("nas".into()),
+            local_id: Set("tr-1".into()),
+            mbid: Set(None),
+            title: Set("Titre".into()),
+            artist: Set("Artiste".into()),
+            album: Set("Album".into()),
+            year: Set(None),
+            match_status: Set("bogus".into()),
+        }
+        .insert(&store.db)
+        .await
+        .expect("insert ligne corrompue");
+
+        // Lecture par ID composé : erreur, pas de WeakMatch.
+        let id = ComposedId::new(MemberId("nas".into()), LocalId("tr-1".into()));
+        let err = store
+            .find_by_composed(&id)
+            .await
+            .expect_err("match_status inconnu = erreur");
+        assert!(matches!(err, crate::error::Error::Store(_)));
+
+        // La recherche aussi propage l'erreur (elle lit les mêmes lignes).
+        assert!(store.search("Titre", 10).await.is_err());
+    }
+
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
     #[tokio::test]
     async fn upsert_rejette_un_segment_invalide() {
