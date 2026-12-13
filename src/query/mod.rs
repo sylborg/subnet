@@ -4,3 +4,4 @@
 //! merge et dédoublonnage.
 
 pub mod engine;
+pub mod policy;

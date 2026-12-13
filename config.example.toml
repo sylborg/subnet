@@ -40,6 +40,17 @@ scan_interval_secs = 3600
 # Timeout d'une requête vers un membre (secondes, défaut 120).
 # member_request_timeout_secs = 120
 
+# Politique de sélection de l'instance source quand un même contenu (MBID)
+# est présent sur plusieurs membres (issue #11 / C3). Critères, appliqués
+# dans l'ordre :
+#   "direct"       — transport direct (302 signée) avant relais (coût réseau)
+#   "up"           — membre `up` avant `degraded` (fiabilité)
+#   "member:<id>"  — épingler un membre précis en priorité
+# Un membre `down` (indisponible) n'est jamais choisi, quelle que soit la
+# politique. Dernier recours si égalité : l'ordre du manifeste.
+# La politique est résolue à la lecture : la modifier ne ré-indexe rien.
+# source_policy = ["direct", "up"]
+
 # Utilisateurs du Hub (clients finaux) : la facade exige une authentification
 # Subsonic standard sur tous les /rest/* (401 + code 40 sinon). Au moins un
 # credential par utilisateur : `password` (token legacy u/s/t, t = md5(password+s))
