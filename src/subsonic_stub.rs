@@ -14,10 +14,11 @@
 //! permet de vérifier qu'aucun appel hors noyau 1.13+ n'est tenté vers un
 //! membre sans extensions (critère d'acceptation A5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -44,10 +45,38 @@ pub struct StubState {
     pub fail_first_n: AtomicUsize,
     /// Latence artificielle ajoutée à chaque réponse (ms).
     pub latency_ms: AtomicU64,
+    /// Nombre d'albums **générés** (0 = catalogue en dur de 2 albums / 5
+    /// morceaux). Ex. 1200 → 12 000 morceaux (critère > 10k, issue #9).
+    catalog_albums: AtomicUsize,
+    /// Catalogue généré, construit paresseusement au premier accès.
+    catalog: Mutex<Option<Arc<Catalog>>>,
+    /// Albums ajoutés dynamiquement (test de scan incrémental, issue #9).
+    extra_albums: Mutex<Vec<(Value, Vec<Value>)>>,
+    /// IDs d'albums supprimés dynamiquement (peut viser le catalogue en dur).
+    removed_album_ids: Mutex<HashSet<String>>,
+    /// Offsets demandés à `getAlbumList2` (vérifie la pagination / reprise).
+    album_list2_offsets: Mutex<Vec<u32>>,
+    /// Concurrence courante sur `getAlbumList2` + max observé (vérifie le
+    /// verrou un-scan-à-la fois-par-membre, issue #9).
+    album_list2_in_flight: AtomicUsize,
+    album_list2_max_in_flight: AtomicUsize,
+    /// Si `offset >= cette valeur` (et != u32::MAX), `getAlbumList2` ne répond
+    /// pas (sleep long) : simule un membre qui coupe en plein scan.
+    pub hang_album_list2_from_offset: AtomicU32,
+}
+
+/// Catalogue généré (gros membre, critère > 10k morceaux de l'issue #9).
+struct Catalog {
+    albums: Vec<Value>,
+    songs_by_album: HashMap<String, Vec<Value>>,
 }
 
 impl StubState {
     pub fn new(password: &str) -> Self {
+        Self::with_catalog_albums(password, 0)
+    }
+
+    pub fn with_catalog_albums(password: &str, catalog_albums: usize) -> Self {
         Self {
             password: password.to_string(),
             called: Mutex::new(Vec::new()),
@@ -55,6 +84,14 @@ impl StubState {
             open_subsonic: AtomicBool::new(false),
             fail_first_n: AtomicUsize::new(0),
             latency_ms: AtomicU64::new(0),
+            catalog_albums: AtomicUsize::new(catalog_albums),
+            catalog: Mutex::new(None),
+            extra_albums: Mutex::new(Vec::new()),
+            removed_album_ids: Mutex::new(HashSet::new()),
+            album_list2_offsets: Mutex::new(Vec::new()),
+            album_list2_in_flight: AtomicUsize::new(0),
+            album_list2_max_in_flight: AtomicUsize::new(0),
+            hang_album_list2_from_offset: AtomicU32::new(u32::MAX),
         }
     }
 
@@ -63,11 +100,152 @@ impl StubState {
         self.called.lock().expect("mutex called").clone()
     }
 
+    /// Offsets demandés à `getAlbumList2`, dans l'ordre (pagination / reprise
+    /// sur checkpoint, issue #9).
+    pub fn album_list2_offsets(&self) -> Vec<u32> {
+        self.album_list2_offsets
+            .lock()
+            .expect("mutex offsets")
+            .clone()
+    }
+
+    /// Concurrence max observée sur `getAlbumList2` (doit rester 1 tant que
+    /// le verrou un-scan-à-la fois par membre tient, issue #9).
+    pub fn album_list2_max_in_flight(&self) -> usize {
+        self.album_list2_max_in_flight.load(Ordering::SeqCst)
+    }
+
     fn record(&self, endpoint: &str) {
         self.called
             .lock()
             .expect("mutex called")
             .push(endpoint.to_string());
+    }
+
+    fn record_album_list2_offset(&self, offset: u32) {
+        self.album_list2_offsets
+            .lock()
+            .expect("mutex offsets")
+            .push(offset);
+    }
+
+    /// Catalogue généré (lazy) : `catalog_albums` albums x 10 morceaux.
+    fn generated(&self) -> Option<Arc<Catalog>> {
+        let n = self.catalog_albums.load(Ordering::SeqCst);
+        if n == 0 {
+            return None;
+        }
+        let mut guard = self.catalog.lock().expect("mutex catalog");
+        if guard.is_none() {
+            *guard = Some(Arc::new(generate_catalog(n)));
+        }
+        guard.clone()
+    }
+
+    /// Tous les albums servis. Si un catalogue est généré (`catalog_albums >
+    /// 0`), il **remplace** la base en dur (gros membre, issue #9) ; sinon la
+    /// base en dur + les ajouts - les suppressions.
+    pub fn albums(&self) -> Vec<Value> {
+        let generated = self.generated();
+        let mut albums = if generated.is_some() {
+            Vec::new()
+        } else {
+            all_albums()
+        };
+        if let Some(cat) = generated {
+            albums.extend(cat.albums.iter().cloned());
+        }
+        for (a, _s) in self.extra_albums.lock().expect("mutex extra").iter() {
+            albums.push(a.clone());
+        }
+        let removed = self.removed_album_ids.lock().expect("mutex removed");
+        albums.retain(|a| !removed.contains(a["id"].as_str().unwrap_or("")));
+        albums
+    }
+
+    /// Morceaux d'un album (dur + généré + ajouté).
+    pub fn songs_of(&self, album_id: &str) -> Vec<Value> {
+        if let Some(cat) = self.generated() {
+            if let Some(s) = cat.songs_by_album.get(album_id) {
+                return s.clone();
+            }
+        }
+        for (a, s) in self.extra_albums.lock().expect("mutex extra").iter() {
+            if a["id"].as_str() == Some(album_id) {
+                return s.clone();
+            }
+        }
+        all_songs()
+            .into_iter()
+            .filter(|s| s["parent"] == album_id)
+            .collect()
+    }
+
+    /// Tous les morceaux servis (voir [`StubState::albums`] : le catalogue
+    /// généré remplace la base en dur).
+    pub fn all_songs(&self) -> Vec<Value> {
+        let generated = self.generated();
+        let mut songs = if generated.is_some() {
+            Vec::new()
+        } else {
+            all_songs()
+        };
+        if let Some(cat) = generated {
+            for s in cat.songs_by_album.values() {
+                songs.extend(s.iter().cloned());
+            }
+        }
+        for (_a, s) in self.extra_albums.lock().expect("mutex extra").iter() {
+            songs.extend(s.iter().cloned());
+        }
+        let removed = self.removed_album_ids.lock().expect("mutex removed");
+        songs.retain(|s| !removed.contains(s["parent"].as_str().unwrap_or("")));
+        songs
+    }
+
+    /// Ajoute un album + `song_count` morceaux (simule un ajout côté membre,
+    /// test de scan incrémental issue #9).
+    pub fn add_album(&self, id: &str, name: &str, artist_id: &str, year: i64, song_count: i64) {
+        let a = album(
+            id,
+            name,
+            "Artiste Ajouté",
+            artist_id,
+            year,
+            None,
+            song_count,
+        );
+        let mut songs = Vec::with_capacity(song_count as usize);
+        for j in 0..song_count {
+            let sid = format!("so-{id}-{j}");
+            let title = format!("Titre {id} {j}");
+            let alb = name.to_string();
+            let art = "Artiste Ajouté".to_string();
+            let aid = artist_id.to_string();
+            songs.push(song(SongSpec {
+                id: sid.as_str(),
+                parent: id,
+                album: alb.as_str(),
+                artist: art.as_str(),
+                artist_id: aid.as_str(),
+                title: title.as_str(),
+                track: j + 1,
+                year,
+                mbid: None,
+            }));
+        }
+        self.extra_albums
+            .lock()
+            .expect("mutex extra")
+            .push((a, songs));
+    }
+
+    /// Supprime un album (et ses morceaux) du catalogue servi.
+    pub fn remove_album(&self, id: &str) {
+        self.removed_album_ids
+            .lock()
+            .expect("mutex removed")
+            .insert(id.to_string());
     }
 
     /// Auth token legacy : `t == md5(password + s)`. Un Subsonic pur ne
@@ -298,6 +476,62 @@ fn artist(id: &str, name: &str, mbid: Option<&str>, album_count: i64) -> Value {
     a
 }
 
+/// Génère un gros catalogue : `n_albums` albums de 10 morceaux
+/// (ex. 1200 albums → 12 000 morceaux, critère > 10k de l'issue #9).
+/// IDs déterministes (`al-gen-{i}`, `so-gen-{i}-{j}`), MBID sur ~1/3 des albums.
+fn generate_catalog(n_albums: usize) -> Catalog {
+    let mut albums = Vec::with_capacity(n_albums);
+    let mut songs_by_album = HashMap::with_capacity(n_albums);
+    for i in 0..n_albums {
+        let aid = format!("al-gen-{i}");
+        let name = format!("Album Gen {i}");
+        let artist_idx = i / 10;
+        let artist_name = format!("Artiste Gen {artist_idx}");
+        let artist_id = format!("ar-gen-{artist_idx}");
+        let year = 2000 + (i % 25) as i64;
+        let mbid = if i % 3 == 0 {
+            Some(format!("mbid-album-gen-{i}"))
+        } else {
+            None
+        };
+        albums.push(album(
+            &aid,
+            &name,
+            &artist_name,
+            &artist_id,
+            year,
+            mbid.as_deref(),
+            10,
+        ));
+        let mut songs = Vec::with_capacity(10);
+        for j in 0..10i64 {
+            let sid = format!("so-gen-{i}-{j}");
+            let title = format!("Titre {i}-{j}");
+            let mbid = if j == 0 && i % 3 == 0 {
+                Some(format!("mbid-song-gen-{i}"))
+            } else {
+                None
+            };
+            songs.push(song(SongSpec {
+                id: sid.as_str(),
+                parent: aid.as_str(),
+                album: name.as_str(),
+                artist: artist_name.as_str(),
+                artist_id: artist_id.as_str(),
+                title: title.as_str(),
+                track: j + 1,
+                year,
+                mbid: mbid.as_deref(),
+            }));
+        }
+        songs_by_album.insert(aid, songs);
+    }
+    Catalog {
+        albums,
+        songs_by_album,
+    }
+}
+
 // --- Handlers ---
 
 async fn ping(
@@ -340,18 +574,18 @@ async fn get_artist(
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
-    let (a, albums) = match id.as_str() {
-        "ar-1" => (
-            artist("ar-1", "Artiste A", Some("mbid-artiste-a"), 1),
-            vec![all_albums()[0].clone()],
-        ),
-        "ar-2" => (
-            artist("ar-2", "Artiste B", None, 1),
-            vec![all_albums()[1].clone()],
-        ),
+    let albums: Vec<Value> = state
+        .albums()
+        .into_iter()
+        .filter(|a| a["artistId"].as_str() == Some(id.as_str()))
+        .collect();
+    let name = match id.as_str() {
+        "ar-1" => "Artiste A",
+        "ar-2" => "Artiste B",
+        id if id.starts_with("ar-gen-") => "Artiste Gen",
         _ => return failed(70, "artiste introuvable"),
     };
-    let mut detail = a;
+    let mut detail = artist(&id, name, None, albums.len() as i64);
     detail["album"] = json!(albums);
     envelope_ok(json!({ "artist": detail }))
 }
@@ -364,11 +598,8 @@ async fn get_album(
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
-    let songs: Vec<Value> = all_songs()
-        .into_iter()
-        .filter(|s| s["parent"] == id)
-        .collect();
-    let Some(mut base) = all_albums().into_iter().find(|a| a["id"] == id) else {
+    let songs = state.songs_of(&id);
+    let Some(mut base) = state.albums().into_iter().find(|a| a["id"] == id) else {
         return failed(70, "album introuvable");
     };
     base["song"] = json!(songs);
@@ -395,9 +626,27 @@ async fn get_album_list2(
     if let Some(e) = gate(&state, "getAlbumList2", &params).await {
         return e;
     }
-    let albums = all_albums();
+    let offset: u32 = params
+        .get("offset")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    state.record_album_list2_offset(offset);
+    // Suivi de concurrence (verrou un-scan-à-la-fois par membre, issue #9).
+    let cur = state.album_list2_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+    state
+        .album_list2_max_in_flight
+        .fetch_max(cur, Ordering::SeqCst);
+    // Hang simulé : à partir de cet offset, la page ne répond pas (membre
+    // qui coupe en plein scan — test de reprise sur checkpoint, issue #9).
+    let hang_from = state.hang_album_list2_from_offset.load(Ordering::SeqCst);
+    if hang_from != u32::MAX && offset >= hang_from {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    let albums = state.albums();
     let (from, to) = paginate(&params, albums.len());
-    envelope_ok(json!({ "albumList2": { "album": albums[from..to] } }))
+    let resp = envelope_ok(json!({ "albumList2": { "album": albums[from..to] } }));
+    state.album_list2_in_flight.fetch_sub(1, Ordering::SeqCst);
+    resp
 }
 
 async fn get_album_list(
@@ -407,7 +656,7 @@ async fn get_album_list(
     if let Some(e) = gate(&state, "getAlbumList", &params).await {
         return e;
     }
-    let albums = all_albums();
+    let albums = state.albums();
     let (from, to) = paginate(&params, albums.len());
     envelope_ok(json!({ "albumList": { "album": albums[from..to] } }))
 }
@@ -424,7 +673,8 @@ async fn search3(
         .cloned()
         .unwrap_or_default()
         .to_lowercase();
-    let songs: Vec<Value> = all_songs()
+    let songs: Vec<Value> = state
+        .all_songs()
         .into_iter()
         .filter(|s| {
             query.is_empty()
@@ -439,7 +689,8 @@ async fn search3(
                     .is_some_and(|t| t.to_lowercase().contains(&query))
         })
         .collect();
-    let albums: Vec<Value> = all_albums()
+    let albums: Vec<Value> = state
+        .albums()
         .into_iter()
         .filter(|a| {
             query.is_empty()
@@ -476,7 +727,7 @@ async fn stream(
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    stream_impl(id, range.as_deref())
+    stream_impl(&state, id, range.as_deref())
 }
 
 async fn stream_by_id(
@@ -492,11 +743,11 @@ async fn stream_by_id(
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    stream_impl(id, range.as_deref())
+    stream_impl(&state, id, range.as_deref())
 }
 
-fn stream_impl(id: String, range: Option<&str>) -> Response {
-    if id.is_empty() || !all_songs().iter().any(|s| s["id"] == id) {
+fn stream_impl(state: &StubState, id: String, range: Option<&str>) -> Response {
+    if id.is_empty() || !state.all_songs().iter().any(|s| s["id"] == id) {
         return failed(70, "morceau introuvable");
     }
     let body = format!("SUBSONIC-STUB-AUDIO-{id}").into_bytes();
@@ -544,8 +795,8 @@ async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) 
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
-    let known = all_albums().iter().any(|a| a["id"] == id)
-        || all_songs().iter().any(|s| s["id"] == id)
+    let known = state.albums().iter().any(|a| a["id"] == id)
+        || state.all_songs().iter().any(|s| s["id"] == id)
         || id == "ar-1"
         || id == "ar-2";
     if !known {
@@ -661,7 +912,19 @@ pub async fn spawn_with(
     password: &str,
     open_subsonic: bool,
 ) -> (String, Arc<StubState>) {
-    let state = Arc::new(StubState::new(password));
+    spawn_with_catalog(addr, password, open_subsonic, 0).await
+}
+
+/// Comme [`spawn_with`], avec un **catalogue généré** de `catalog_albums`
+/// albums x 10 morceaux (0 = catalogue en dur de 2 albums / 5 morceaux).
+/// Ex. `catalog_albums = 1200` → 12 000 morceaux (critère > 10k, issue #9).
+pub async fn spawn_with_catalog(
+    addr: SocketAddr,
+    password: &str,
+    open_subsonic: bool,
+    catalog_albums: usize,
+) -> (String, Arc<StubState>) {
+    let state = Arc::new(StubState::with_catalog_albums(password, catalog_albums));
     state.open_subsonic.store(open_subsonic, Ordering::SeqCst);
     let app = router(state.clone());
     let listener = tokio::net::TcpListener::bind(addr)

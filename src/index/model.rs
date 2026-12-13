@@ -43,3 +43,34 @@ impl IndexEntry {
         ComposedId::new(self.member.clone(), self.local_id.clone())
     }
 }
+
+/// Statut d'un scan de membre (issue #9 / C1, ADR 0002) — persisté dans
+/// `member_scans`, **une ligne par membre** (pas d'historique).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStatus {
+    /// Scan en cours, ou interrompu (processus arrêté) : **repris** au prochain
+    /// scan avec le même `scan_id`, depuis le checkpoint `offset`.
+    Running,
+    /// Dernier scan terminé avec succès (purge par génération effectuée).
+    Complete,
+    /// Dernier scan en échec définitif : aucune purge, l'index reste un cache
+    /// périmé mais cohérent (invariant §5).
+    Failed,
+}
+
+/// État du dernier scan d'un membre (checkpoint de reprise, issue #9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemberScan {
+    pub member: MemberId,
+    /// Génération du scan (identifiant opaque, ex. 16 octets hex aléatoires).
+    pub scan_id: String,
+    pub status: ScanStatus,
+    /// Checkpoint de pagination : offset de la **prochaine** page `getAlbumList2`
+    /// à lire. Persisté après chaque page entièrement écrite avec ce `scan_id`.
+    pub offset: i64,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    /// Nombre d'entrées écrites avec ce `scan_id`.
+    pub entries: i64,
+}

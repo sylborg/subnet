@@ -7,5 +7,5 @@ pub mod model;
 pub mod scan;
 pub mod store;
 
-pub use model::{IndexEntry, MatchStatus};
+pub use model::{IndexEntry, MatchStatus, MemberScan, ScanStatus};
 pub use store::IndexStore;

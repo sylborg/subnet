@@ -181,7 +181,8 @@ async fn run_members(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// `subnet scan` : scan synchrone + rapport (durée, entrées par membre et statut).
+/// `subnet scan` : scan synchrone + rapport (durée, entrées par membre,
+/// statut du dernier scan et checkpoint — issue #9 / C1).
 async fn run_scan(state: &AppState) -> Result<()> {
     let start = std::time::Instant::now();
     state.scan_now().await?;
@@ -209,6 +210,14 @@ async fn run_scan(state: &AppState) -> Result<()> {
             member.id,
             exact + heur + weak
         );
+        // État du dernier scan (issue #9 / C1) : statut + checkpoint de
+        // reprise (offset de pagination) + entrées écrites par ce scan.
+        if let Some(scan) = state.store.get_scan(&member.id).await? {
+            println!(
+                "    dernier scan : statut={:?}, entrées={}, checkpoint offset={}, scan_id={}",
+                scan.status, scan.entries, scan.offset, scan.scan_id
+            );
+        }
     }
     Ok(())
 }

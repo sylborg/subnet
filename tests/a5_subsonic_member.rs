@@ -537,10 +537,10 @@ async fn index_rejects_out_of_schema_segment() {
     store.migrate().await.unwrap();
     let mut bad = entry("nas", "so-1");
     bad.local_id = LocalId("so.1".into());
-    assert!(store.upsert(&bad).await.is_err());
+    assert!(store.upsert(&bad, "scan-test").await.is_err());
     // L'id composé d'une entrée valide reste round-trip via la base.
     let ok = entry("nas", "so-1");
-    store.upsert(&ok).await.unwrap();
+    store.upsert(&ok, "scan-test").await.unwrap();
     let id: ComposedId = "nas.so-1".parse().unwrap();
     let found = store.find_by_composed(&id).await.unwrap();
     assert_eq!(found.len(), 1);
