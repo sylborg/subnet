@@ -118,8 +118,9 @@ impl AppState {
 
     /// Ré-index **ciblé** demandé par un membre via `POST /notify` (issue #8,
     /// B4) : seul le membre notifié est rescanné, et seulement s'il est
-    /// disponible (`down` → acquitté mais sauté). Idempotent : le scan
-    /// refait `delete_member` + rescan, donc deux appels ont le même effet.
+    /// disponible (`down` → acquitté mais sauté). Idempotent : deux appels
+    /// lancent le même rescan incrémental (upsert + purge par génération en
+    /// fin de scan, issue #9 / #52).
     pub fn rescan_member(&self, member: &crate::domain::MemberId) {
         let scanner = self.scanner.clone();
         let registry = self.registry.clone();

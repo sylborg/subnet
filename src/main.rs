@@ -181,7 +181,8 @@ async fn run_members(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// `subnet scan` : scan synchrone + rapport (durée, entrées par membre et statut).
+/// `subnet scan` : scan synchrone + rapport (durée, entrées par membre,
+/// statut du dernier scan et checkpoint — issue #9 / C1).
 async fn run_scan(state: &AppState) -> Result<()> {
     let start = std::time::Instant::now();
     state.scan_now().await?;
