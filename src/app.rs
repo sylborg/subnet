@@ -59,7 +59,10 @@ impl AppState {
                 "entrées orphelines purgées au démarrage (membres absents du manifeste)"
             );
         }
-        let query = Arc::new(QueryEngine::new(store.clone()));
+        // Issue #11 (C3) : politique de sélection de l'instance source,
+        // parsée/validée au chargement de la config.
+        let policy = config.source_policy()?;
+        let query = Arc::new(QueryEngine::new(store.clone(), registry.clone(), policy));
         let stream = Arc::new(StreamRouter::new(
             registry.clone(),
             config.stream_secret_bytes()?,

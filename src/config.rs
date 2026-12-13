@@ -45,6 +45,14 @@ pub struct Config {
     /// Utilisateurs du Hub autorisés à appeler la facade (clients finaux).
     #[serde(default)]
     pub users: Vec<UserConfig>,
+    /// **Politique de sélection de l'instance source** (issue #11 / C3) :
+    /// ordre de préférence entre instances détenant un doublon. Critères,
+    /// appliqués dans l'ordre : `direct` (transport direct avant relais),
+    /// `up` (membre `up` avant `degraded`), `member:<id>` (membre épinglé).
+    /// Dernier recours : ordre du manifeste. Vide = ordre du manifeste seul.
+    /// La politique est résolue à la lecture : la modifier ne ré-indexe rien.
+    #[serde(default)]
+    pub source_policy: Vec<String>,
 }
 
 /// Utilisateur du Hub (client final), authentifié côté facade par token
@@ -80,6 +88,11 @@ impl Config {
             .map_err(|e| Error::Config(format!("parsing de {}: {e}", path.display())))?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Politique de sélection parsée et validée (issue #11 / C3).
+    pub fn source_policy(&self) -> Result<crate::query::policy::SourcePolicy> {
+        crate::query::policy::SourcePolicy::parse(&self.source_policy)
     }
 
     fn validate(&self) -> Result<()> {
@@ -128,6 +141,9 @@ impl Config {
                 )));
             }
         }
+        // Issue #11 (C3) : la politique de sélection est validée au chargement
+        // (échec précoce sur un critère inconnu).
+        self.source_policy()?;
         Ok(())
     }
 

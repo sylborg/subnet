@@ -126,6 +126,17 @@ impl Registry {
         self.members.read().await.get(id).cloned()
     }
 
+    /// Ordre de déclaration des membres dans le manifeste (dernier recours de
+    /// la politique de sélection de source, issue #11 / C3).
+    pub fn manifest_order(&self) -> Vec<MemberId> {
+        self.manifest
+            .manifest
+            .members
+            .iter()
+            .map(|m| MemberId(m.id.clone()))
+            .collect()
+    }
+
     /// Capacités agrégées du cluster : union des extensions annoncées par les
     /// membres disponibles (`up`/`degraded`), versions fusionnées.
     pub async fn capabilities(&self) -> Vec<OpenSubsonicExtension> {

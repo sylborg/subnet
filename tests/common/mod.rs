@@ -142,6 +142,7 @@ pub fn test_config(manifest_path: String, db_tag: &str, health_check_interval_se
             password: Some(ALICE_PASS.to_string()),
             api_key: None,
         }],
+        source_policy: Vec::new(),
     }
 }
 
