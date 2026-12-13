@@ -3,16 +3,17 @@
 //! requêtes par query builder typé, **aucun SQL brut** et aucune base requise
 //! au build (contrairement aux macros `query!` de sqlx).
 //!
-//! - [`schema`] : migration (DDL généré depuis les entities SeaORM) ;
 //! - [`entries`] : table `index_entries` (index global, pivot MBID) ;
 //! - [`profiles`] : table `member_profiles` (profils de capacités, issue #6).
+//!
+//! Le schéma est versionné par migrations sea-orm-migration (voir
+//! [`crate::migration`], issue #57 / C10).
 //!
 //! L'API publique reste [`IndexStore`] (chemin inchangé : `index::store::IndexStore`).
 
 pub mod entity;
 mod entries;
 mod profiles;
-mod schema;
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
@@ -56,10 +57,13 @@ impl IndexStore {
         Ok(Self { db })
     }
 
-    /// Applique le schéma (DDL généré depuis les entities, voir [`schema`]) :
-    /// idempotent (`IF NOT EXISTS`).
+    /// Applique les migrations du schéma (sea-orm-migration, versionnées via
+    /// `seaql_migrations` — issue #57 / C10, ADR 0004 option 3b). Idempotent :
+    /// une migration déjà appliquée n'est pas rejouée.
     pub async fn migrate(&self) -> Result<()> {
-        schema::migrate(&self.db).await
+        use sea_orm_migration::MigratorTrait;
+        crate::migration::Migrator::up(&self.db, None).await?;
+        Ok(())
     }
 }
 
