@@ -1,6 +1,6 @@
 # ADR 0003 — Chemin de lecture v1 : réaligner la facade sur l'index global (revue de fin J1/J2)
 
-- **Statut** : Proposé (à valider par revue humaine)
+- **Statut** : Proposé (à valider par revue humaine). **Revue partielle effectuée le 2026-12-13** : ADR 0002 accepté ; stratégie de schéma tranchée (ADR 0004, option 3b `sea-orm-migration`) ; collision de numérotation ADR levée (0001 → 0001b) ; ID exposé conservé (`membre.idLocal`) ; arbitrage §2.4 révisé (relais par défaut en v1).
 - **Date** : 2026-12-13
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`). Sortie Markdown uniquement : aucun code, aucune migration.
 - **Base examinée** : `origin/main` @ `f941775` (merge #47, B4).
@@ -95,12 +95,12 @@ Servir depuis l'index et compléter par un fan-out court quand l'index est vide 
 Justification par les arbitrages tranchés : §2.1 (index pré-calculé en v1, hybride en v2) et §4.5 (moteur v1 = index seul). Le cluster fermé et petit rend acceptable une fraîcheur bornée par le scan et `/notify`, ce que B4 a justement livré pour cela. Invariants §5 (« pivot MBID prioritaire », « l'index est un cache ») et §4 (« son absence réduit la requête, ne la fait pas tomber ») ne sont tenables qu'avec l'index comme chemin de lecture des agrégats.
 
 ### Mesure conservatoire, hors de cet ADR mais bloquante
-- **Constat 15 (credentials du compte de service dans la 302)** : à transmettre à l'auditeur sécurité (`auditeur-securite.md`) pour une issue de sévérité élevée. **Recommandation architecte** : tant qu'aucun vérifieur `subnetToken` n'existe côté membre (ce qui supposerait de toucher aux membres et est donc exclu par « surcouche sans fork »), le mode `direct` doit **se replier sur le relais** ou être refusé au chargement du manifeste. L'arbitrage §2.4 (« 302 signée par défaut ») devra être revu dans **#18 E1** : une 302 vers un membre OpenSubsonic standard ne peut pas porter d'autorisation à durée courte sans credential du compte de service. Ce point relève d'un ADR dédié pour J3.
+- **Constat 15 (credentials du compte de service dans la 302)** : à transmettre à l'auditeur sécurité (`auditeur-securite.md`) pour une issue de sévérité élevée. **Recommandation architecte** : tant qu'aucun vérifieur `subnetToken` n'existe côté membre (ce qui supposerait de toucher aux membres et est donc exclu par « surcouche sans fork »), le mode `direct` doit **se replier sur le relais** ou être refusé au chargement du manifeste. L'arbitrage §2.4 (« 302 signée par défaut ») a été **révisé par revue humaine le 2026-12-13** : **relais par défaut en v1** ; le mode `direct` (302) est refusé au chargement du manifeste tant qu'aucun vérifieur de jeton n'existe côté membre (voir #18 E1 et l'issue sécurité #58 SEC-N5). Le mode 302 signée reste réservé à un ADR dédié pour J3, le jour où un membre saura vérifier le jeton HMAC.
 
 ### Arbitrages à régulariser (NOUVEAU, à valider)
 - **Tranché (mainteneur, 2026-12-13)** : SeaORM devient la couche d'accès aux données normative, à la place de sqlx en accès direct. Voir **ADR 0004**, qui fixe aussi la stratégie d'évolution du schéma (encore à valider). Ce choix est nécessaire avant d'implémenter les colonnes de l'ADR 0002, car le DDL `IF NOT EXISTS` ne fait pas évoluer un schéma existant.
-- **NOUVEAU, à valider** : renuméroter `0001-schema-index-global-sqlite.md` (par exemple en `0001b`, ou en le marquant « Remplacé par 0002 ») pour lever la collision de numéros.
-- **QUESTION OUVERTE (humain)**, héritée de l'ADR 0002 et devenue urgente : la stabilité de l'ID **exposé** au sens de invariants §1. Les clients ciblés (Symfonium, Feishin) mettent en cache les IDs (favoris, playlists locales, file de lecture). Un ID `membre.idLocal` change si le membre réindexe. La décision doit être prise avant que J2 soit utilisé au quotidien.
+- **RÉSOLU (revue humaine, 2026-12-13)** : `0001-schema-index-global-sqlite.md` a été renommé **`0001b-schema-index-global-sqlite.md`** ; la collision de numéros est levée et l'ADR 0002 a été accepté (0001b passe à « Remplacé par 0002 » pour les points listés).
+- **RÉSOLU (revue humaine, 2026-12-13)** — stabilité de l'ID exposé : on **conserve `membre.idLocal`** (invariant §1 inchangé, provenance lisible). Les clients (Symfonium, Feishin) mettent en cache les IDs : la documentation devra indiquer qu'une réindexation d'un membre invalide les caches (favoris, playlists locales) et qu'il faut resynchroniser. Aucun changement de schéma.
 
 ## Conséquences
 

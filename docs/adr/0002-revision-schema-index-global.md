@@ -1,14 +1,14 @@
-# ADR 0002 — Révision du schéma de l'index global : confrontation avec l'ADR 0001
+# ADR 0002 — Révision du schéma de l'index global : confrontation avec l'ADR 0001b
 
-- **Statut** : Proposé (à valider par revue). Amende l'ADR 0001 (statut « Proposé ») ; si accepté, 0001 passe à « Remplacé par 0002 » pour les points listés en §Décision.
-- **Date** : 2026-12-06
+- **Statut** : **Accepté** (revue humaine, 2026-12-13). Amende l'ADR 0001b (schéma SQL) ; 0001b passe à « Remplacé par 0002 » pour les points listés en §Décision.
+- **Date** : 2026-12-06 ; accepté le 2026-12-13
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`). Sortie Markdown uniquement ; aucun code ni migration SQL n'est écrit ici, les DDL évoqués sont descriptifs.
-- **Périmètre** : `src/index/store.rs`, `src/index/model.rs`, `src/index/scan.rs`, `src/query/engine.rs`, `src/app.rs`, `src/domain.rs` ; ADR `docs/adr/0001-schema-index-global-sqlite.md`.
+- **Périmètre** : `src/index/store.rs`, `src/index/model.rs`, `src/index/scan.rs`, `src/query/engine.rs`, `src/app.rs`, `src/domain.rs` ; ADR `docs/adr/0001b-schema-index-global-sqlite.md`.
 
 ## Contexte
 
 ### Question de conception
-Le schéma que propose l'ADR 0001 (option A : table unique enrichie) suffit-il à porter l'index global v1 tel que le définissent `docs/ai/architecture.md` §2.1 et §4.4–4.6 et `docs/ai/invariants.md` §1 et §5 ? Sinon, quel est le schéma v1 le plus léger qui y suffit ?
+Le schéma que propose l'ADR 0001b (option A : table unique enrichie) suffit-il à porter l'index global v1 tel que le définissent `docs/ai/architecture.md` §2.1 et §4.4–4.6 et `docs/ai/invariants.md` §1 et §5 ? Sinon, quel est le schéma v1 le plus léger qui y suffit ?
 
 ### État du code (vérifié le 2026-12-06)
 - Une seule table `index_entries` : PK `(member, local_id)`, index sur `mbid` (`src/index/store.rs:22-41`).
@@ -17,33 +17,33 @@ Le schéma que propose l'ADR 0001 (option A : table unique enrichie) suffit-il �
 - Le registre n'est construit qu'au démarrage, depuis la config. Il n'y a pas de rechargement du manifeste à chaud (`src/registry/mod.rs:30-42`).
 - Le routeur de flux n'utilise pas l'index : il résout directement `ComposedId → membre` (`src/stream/router.rs:43-67`).
 
-### Confrontation point par point avec l'ADR 0001
+### Confrontation point par point avec l'ADR 0001b
 
-| # | Affirmation de 0001 | Verdict | Preuve |
+| # | Affirmation de 0001b | Verdict | Preuve |
 |---|---|---|---|
 | 1 | Pas de purge possible des entrées orphelines, donc §5 n'est pas réalisable | **Confirmé** | `store.rs:44-105` : aucune opération de suppression |
 | 2 | `match_status` n'est pas contraint et toute valeur inconnue devient `WeakMatch` | **Confirmé** | `store.rs:117-121` |
 | 3 | L'index composite `(artist, album, title, year)` fait passer `search` et le fallback d'un full scan à une recherche indexée | **Infirmé** | `LIKE '%…%'` (`store.rs:90-94`) : un joker en tête interdit l'usage d'un B-tree, et le `OR` sur 3 colonnes aussi. Le fallback compare titre/artiste/année (invariants §5) : avec `album` en 2ᵉ position, le préfixe de l'index ne sert pas. Les chaînes ne sont pas normalisées (casse, accents), donc une égalité stricte ne réconcilie presque rien. |
 | 4 | Ni WAL ni busy_timeout, d'où des `SQLITE_BUSY` | **Partiellement infirmé** | sqlx fixe déjà `busy_timeout = 5 s` par défaut (`sqlx-sqlite-0.8.6/src/options/mod.rs:201`). WAL n'est effectivement pas activé (`options/mod.rs:177-181`). |
-| 4bis | (non vu par 0001) | **Risque réel, plus grave** | `spawn_periodic_scan` et `trigger_rescan` peuvent lancer `scan_all` **en même temps** sur les mêmes membres (`src/app.rs:60-84`). Avec la purge « par génération » de 0001, deux générations concurrentes d'un même membre suppriment les lignes l'une de l'autre. Le problème est sémantique, pas un simple verrou SQLite. |
+| 4bis | (non vu par 0001b) | **Risque réel, plus grave** | `spawn_periodic_scan` et `trigger_rescan` peuvent lancer `scan_all` **en même temps** sur les mêmes membres (`src/app.rs:60-84`). Avec la purge « par génération » de 0001b, deux générations concurrentes d'un même membre suppriment les lignes l'une de l'autre. Le problème est sémantique, pas un simple verrou SQLite. |
 | 5 | Les jokers LIKE ne sont pas échappés | **Confirmé** | `store.rs:90` |
 | 6 | `search3` ne déduplique pas les morceaux | **Confirmé, et c'est pire** | Les artistes et albums sont dédoublonnés **par nom** (`String`), pas par MBID, et renvoyés **sans ID** (`src/query/engine.rs:35-40`). La facade ne peut donc pas les rendre navigables (`getArtist`/`getAlbum`). |
 | 7 | La PK `(member, local_id)` « réalise la stabilité d'ID (§1) » | **Infirmé** | §1 exige un ID stable « tant que le MBID ne change pas ». L'`idLocal` appartient au membre, et la spec Subsonic ne garantit pas sa stabilité d'un scan du membre à l'autre (fichier déplacé, retagué, base reconstruite). Le MBID peut donc rester identique alors que la PK change. La PK identifie une *occurrence*, pas une *entrée*. |
 | 8 | Option A + « purge des entrées non rafraîchies d'une génération à l'autre », option C écartée comme « plus complexe » | **Incohérent** | La purge par génération *est* le mécanisme de C. Elle n'est sûre que si l'on sait que le scan du membre **s'est terminé avec succès**. Sinon, un scan interrompu (timeout, membre tombé, `scan.rs:32-39` journalise et continue) efface le catalogue du membre. Cette information d'état est exactement ce que A n'a pas. `scanned_at` et `scan_id` sont par ailleurs redondants. |
-| 9 | (non vu par 0001) | **Manque** | Il n'y a pas de colonne `score` alors que l'architecture annonce un « fallback heuristique avec score » (`docs/ai/architecture.md:34`). Il n'y a pas non plus de clé de regroupement : le résultat d'une réconciliation heuristique (quelle occurrence va avec quelle autre) **n'est pas stockable**, et `match_status` n'a pas de référent. |
-| 10 | (non vu par 0001) | **Manque** | Il n'y a pas de type d'entité (morceau, album, artiste) ni d'ID local parent. Or la v1 repose sur l'index seul (`architecture.md:35`) et la facade doit servir `getArtists`/`getAlbum*` (`architecture.md:31`). Le schéma ne connaît que des morceaux, avec l'album et l'artiste réduits à des chaînes. |
-| 11 | (non vu par 0001) | **Fragilité** | `ComposedId::from_str` coupe au premier `.` (`src/domain.rs:44-46`), et aucun contrôle n'interdit un `.` dans `members[].id` (`src/config.rs:33`). Un membre `nd.maison` produit des IDs mal découpés. |
-| 12 | (non vu par 0001) | **Écart avec §7** | `Row::get` panique en cas d'erreur de décodage (`store.rs:117, 123-131`). C'est l'équivalent d'un `unwrap()` hors tests. |
+| 9 | (non vu par 0001b) | **Manque** | Il n'y a pas de colonne `score` alors que l'architecture annonce un « fallback heuristique avec score » (`docs/ai/architecture.md:34`). Il n'y a pas non plus de clé de regroupement : le résultat d'une réconciliation heuristique (quelle occurrence va avec quelle autre) **n'est pas stockable**, et `match_status` n'a pas de référent. |
+| 10 | (non vu par 0001b) | **Manque** | Il n'y a pas de type d'entité (morceau, album, artiste) ni d'ID local parent. Or la v1 repose sur l'index seul (`architecture.md:35`) et la facade doit servir `getArtists`/`getAlbum*` (`architecture.md:31`). Le schéma ne connaît que des morceaux, avec l'album et l'artiste réduits à des chaînes. |
+| 11 | (non vu par 0001b) | **Fragilité** | `ComposedId::from_str` coupe au premier `.` (`src/domain.rs:44-46`), et aucun contrôle n'interdit un `.` dans `members[].id` (`src/config.rs:33`). Un membre `nd.maison` produit des IDs mal découpés. |
+| 12 | (non vu par 0001b) | **Écart avec §7** | `Row::get` panique en cas d'erreur de décodage (`store.rs:117, 123-131`). C'est l'équivalent d'un `unwrap()` hors tests. |
 | 13 | Références `fichier:ligne` | **Approximatives** | Par exemple `store.rs:86` (au lieu de 90), `114-118` (au lieu de 116-121), `26-43` (au lieu de 22-41). |
 | 14 | « Migration douce à prévoir » | **Sans objet** | Aucune donnée n'existe (scan bouchon). De plus, `CREATE TABLE IF NOT EXISTS` (`store.rs:24`) ne fait jamais évoluer un schéma existant : une stratégie de version est nécessaire de toute façon. |
 
-**Conclusion de la confrontation** : 0001 pose un bon diagnostic sur les points 1, 2, 5 et 6, et a raison d'écarter la normalisation lourde (son option B) et le statu quo. En revanche, son option A ne tient pas trois de ses promesses : les performances (point 3), la stabilité §1 (point 7) et une purge sûre (point 8). Elle ignore aussi deux besoins structurants de la v1 : le regroupement des occurrences (point 9) et le type d'entité (point 10).
+**Conclusion de la confrontation** : 0001b pose un bon diagnostic sur les points 1, 2, 5 et 6, et a raison d'écarter la normalisation lourde (son option B) et le statu quo. En revanche, son option A ne tient pas trois de ses promesses : les performances (point 3), la stabilité §1 (point 7) et une purge sûre (point 8). Elle ignore aussi deux besoins structurants de la v1 : le regroupement des occurrences (point 9) et le type d'entité (point 10).
 
 ## Options
 
-### Option 1 — ADR 0001 option A, corrigée a minima
+### Option 1 — ADR 0001b option A, corrigée a minima
 On garde A et on y ajoute : `score`, `kind`, l'échappement LIKE, le retrait de l'index composite et l'interdiction des scans concurrents.
-- **Avantages** : delta minimal par rapport à 0001.
+- **Avantages** : delta minimal par rapport à 0001b.
 - **Coûts** : pas de clé de regroupement, donc pas de dédoublonnage des morceaux ni de fallback multi-instances (`architecture.md:36`) ; purge toujours fragile sans état de scan.
 - **Invariants** : §5 (orphelines) réalisable mais risqué ; §1 non traité.
 - **Risque v1** : faible tout de suite, mais la dette se paiera dès J1 (implémentation du scan).
@@ -65,7 +65,7 @@ Règles associées (contraintes de conception, à implémenter par la brique 4) 
 - **Scan transactionnel par membre** : les écritures se font par lots dans une transaction. La purge `DELETE … WHERE member = ? AND scan_id <> ?` n'a lieu **qu'à la fin d'un scan complet**, dans la même transaction. Un scan en échec ne supprime rien : l'index reste un cache périmé mais cohérent.
 - **Un seul scan à la fois par membre** : un verrou par membre côté Rust, qui couvre à la fois le scan périodique et `/notify`.
 - **Upsert par `ON CONFLICT DO UPDATE`** (au lieu de `INSERT OR REPLACE`, qui fait un delete puis un insert) : `entry_key` est conservée tant que le MBID de l'occurrence ne change pas. C'est ce qui réalise §1 au niveau de l'entrée.
-- **Purge des membres absents du registre** au démarrage (même point que 0001), à brancher aussi sur un futur rechargement du manifeste.
+- **Purge des membres absents du registre** au démarrage (même point que 0001b), à brancher aussi sur un futur rechargement du manifeste.
 - **`search`** : `LIKE` échappé avec une clause `ESCAPE`, sans index trompeur, ce qui reste acceptable pour un cluster fermé de petite taille. Le passage à FTS5 se fera sur métrique de latence. FTS5 est disponible sans dépendance nouvelle : la feature `sqlite` de sqlx embarque SQLite (`sqlx-0.8.6/Cargo.toml:478-480`) compilé avec `SQLITE_ENABLE_FTS5` (`libsqlite3-sys-0.30.1/build.rs:129`).
 - **Connexion** : WAL explicite via `SqliteConnectOptions`, pour que les lectures de la facade ne soient pas bloquées par la transaction d'un scan. On garde le `busy_timeout` par défaut, mais on l'écrit explicitement.
 - **Lecture stricte** : `try_get`, et une valeur `match_status` inconnue produit une erreur typée, pas `WeakMatch`.
@@ -79,14 +79,14 @@ Règles associées (contraintes de conception, à implémenter par la brique 4) 
 ### Option 3 — Normalisation complète : `entries` canoniques + `occurrences` liées par FK
 - **Avantages** : métadonnées canoniques stockées une seule fois.
 - **Coûts** : jointure systématique, choix et mise à jour des métadonnées canoniques à chaque scan, invalidation quand des occurrences partent. Gain nul pour un petit cluster.
-- **Risque v1** : moyen ; alourdit la v1 sans nécessité (même motif que le rejet de l'option B de 0001).
+- **Risque v1** : moyen ; alourdit la v1 sans nécessité (même motif que le rejet de l'option B de 0001b).
 
-### Option 4 — 0001 option A telle quelle
+### Option 4 — 0001b option A telle quelle
 Écartée : points 3, 7 et 8 de la confrontation.
 
 ## Décision
 
-**Option 2.** Par rapport à 0001 :
+**Option 2.** Par rapport à 0001b :
 - **Conservé** : table d'occurrences unique avec PK `(member, local_id)` ; purge des membres absents au démarrage ; CHECK sur `match_status` ; échappement LIKE ; WAL ; rejet de la normalisation lourde.
 - **Remplacé** : l'index composite `(artist, album, title, year)` devient un index sur les colonnes normalisées `(kind, title_norm, artist_norm, year)` ; `scanned_at` + `scan_id` deviennent `scan_id` + `member_scans` ; la purge par génération non gardée devient une purge transactionnelle après un scan complet ; `INSERT OR REPLACE` devient `ON CONFLICT DO UPDATE`.
 - **Ajouté** : `kind`, `parent_local_id`, `entry_key`, `score`, verrou de scan par membre, lecture stricte, interdiction du `.` dans les IDs de membre.
@@ -113,7 +113,7 @@ Justification par les arbitrages tranchés : l'index pré-calculé v1 sert seul 
 
 ## Alternatives écartées
 
-- **Option 1 (0001 corrigée a minima)** : sans `entry_key` ni état de scan, le dédoublonnage, le fallback multi-instances et la purge sûre restent impossibles. Le coût est seulement repoussé à J1.
+- **Option 1 (0001b corrigée a minima)** : sans `entry_key` ni état de scan, le dédoublonnage, le fallback multi-instances et la purge sûre restent impossibles. Le coût est seulement repoussé à J1.
 - **Option 3 (normalisation complète)** : alourdit la v1 sans bénéfice pour un cluster fermé de petite taille ; à réévaluer avec le mode hybride v2.
-- **Option 4 (0001 telle quelle)** : promesses de performances, de stabilité et de purge non tenues (points 3, 7 et 8).
+- **Option 4 (0001b telle quelle)** : promesses de performances, de stabilité et de purge non tenues (points 3, 7 et 8).
 - **FTS5 dès la v1** : disponible sans dépendance nouvelle, mais ajoute des triggers ou une table virtuelle à maintenir. On ne le déclenche que sur métrique.
