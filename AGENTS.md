@@ -6,8 +6,9 @@ invariants : docs/ai/architecture.md et docs/ai/invariants.md (lecture
 OBLIGATOIRE avant toute intervention).
 
 ## Stack
-Rust 2021 edition. axum (HTTP), reqwest (clients membres), sqlx (index),
-hmac/sha2 (jetons 302). MSRV: voir Cargo.toml.
+Rust 2021 edition. axum (HTTP), reqwest (clients membres), **SeaORM** (index,
+zéro SQL brut ; `sqlx-sqlite` n'est que le driver embarqué, plus de dépendance
+sqlx directe), hmac/sha2 (jetons 302). MSRV: voir Cargo.toml.
 
 ## Commandes
 - Build : cargo build
@@ -37,6 +38,10 @@ Quand la tâche correspond à un rôle, suis le prompt correspondant :
 
 ## Permissions
 - Écriture uniquement sur une branche agent/<role>/<slug> + PR.
+- **Jamais de push sans validation locale explicite de l'utilisateur** : l'agent
+  prépare la branche et committe en local, mais ne pousse rien (ni branche, ni
+  PR, ni merge) tant que l'utilisateur n'a pas relu et approuvé en local. Le
+  push est une action réservée à l'utilisateur.
 - Jamais de commit sur main, jamais de push de force, jamais de
   modification de Cargo.lock hors `cargo update` justifiée.
 - Interdit : logs de secrets/jetons HMAC, appels réseau vers les membres
