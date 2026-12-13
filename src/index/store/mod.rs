@@ -159,6 +159,42 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// Issue #54 (C7, invariant §5) : un membre retiré du manifeste voit ses
+    /// entrées purgées au démarrage — test dédié « pas d'orphelines ».
+    #[tokio::test]
+    async fn purge_absent_members_ne_laisse_pas_d_orphelines() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        store
+            .upsert(&entry("ancien", "a1"))
+            .await
+            .expect("upsert ancien");
+        store
+            .upsert(&entry("actuel", "b1"))
+            .await
+            .expect("upsert actuel");
+
+        // Le manifeste ne contient plus que « actuel ».
+        let purged = store
+            .purge_absent_members(&[MemberId("actuel".into())])
+            .await
+            .expect("purge");
+        assert_eq!(purged, 1);
+        assert_eq!(store.count().await.unwrap(), 1);
+
+        let orpheline = ComposedId::new(MemberId("ancien".into()), LocalId("a1".into()));
+        assert!(
+            store.find_by_composed(&orpheline).await.unwrap().is_empty(),
+            "l'entrée de l'ancien membre est purgée"
+        );
+        let reste = ComposedId::new(MemberId("actuel".into()), LocalId("b1".into()));
+        assert_eq!(store.find_by_composed(&reste).await.unwrap().len(), 1);
+
+        // Manifeste vide : tout est orphelin.
+        let purged = store.purge_absent_members(&[]).await.expect("purge vide");
+        assert_eq!(purged, 1);
+        assert_eq!(store.count().await.unwrap(), 0);
+    }
+
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
     #[tokio::test]
     async fn upsert_rejette_un_segment_invalide() {

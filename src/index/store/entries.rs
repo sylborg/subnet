@@ -136,6 +136,24 @@ impl IndexStore {
         Ok(res.rows_affected)
     }
 
+    /// Purge les entrées des membres **absents du manifeste** (invariant §5 :
+    /// pas d'orphelines). Appelée au démarrage du Hub (issue #54 / C7) : un
+    /// membre retiré du manifeste ne laisse aucune entrée derrière lui.
+    /// Retourne le nombre de lignes supprimées.
+    pub async fn purge_absent_members(&self, members: &[MemberId]) -> Result<u64> {
+        let res = if members.is_empty() {
+            // Manifeste vide : aucun membre attendu, tout est orphelin.
+            index_entry::Entity::delete_many().exec(&self.db).await?
+        } else {
+            let keep: Vec<String> = members.iter().map(|m| m.to_string()).collect();
+            index_entry::Entity::delete_many()
+                .filter(index_entry::Column::Member.is_not_in(keep))
+                .exec(&self.db)
+                .await?
+        };
+        Ok(res.rows_affected)
+    }
+
     /// Nombre total d'entrées de l'index.
     pub async fn count(&self) -> Result<i64> {
         let n = index_entry::Entity::find().count(&self.db).await?;
