@@ -1,6 +1,6 @@
 # ADR 0004 — SeaORM, couche d'accès aux données normative (remplace sqlx en accès direct)
 
-- **Statut** : Accepté sur le principe (décision du mainteneur, 2026-12-13). La stratégie d'évolution du schéma (§Décision, point 3) reste **à valider**.
+- **Statut** : **Accepté** (décision du mainteneur, 2026-12-13), y compris la stratégie d'évolution du schéma : **option 3b, `sea-orm-migration`** (décision du mainteneur, 2026-12-13).
 - **Date** : 2026-12-13
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`). Sortie Markdown uniquement : aucun code, aucune migration.
 - **Régularise** : constat 17 de l'ADR 0003 (changement de stack sans ADR, commit `83f0adc`).
@@ -20,10 +20,9 @@ Le mainteneur a décidé que SeaORM devient la norme du projet. Cet ADR fixe ce 
 
 1. **SeaORM est la seule API d'accès aux données du Hub.** Le code applicatif passe par les entities et le query builder SeaORM (`sea_orm`, `sea_query`). Il n'appelle pas `sqlx` directement, et il n'utilise pas les macros `sqlx::query!`, qui exigent une base au build. sqlx reste le **pilote** sous-jacent : sa configuration (pragmas, pool) passe par les points d'extension de SeaORM (`ConnectOptions`, `map_sqlx_sqlite_opts`).
 2. **Les entities sont la source de vérité du schéma.** Une table, un index ou une contrainte (y compris les `CHECK` de l'ADR 0002) se déclare dans l'entity ou dans le code de schéma SeaORM qui l'accompagne. On n'écrit pas de DDL à la main dans une chaîne. `execute_unprepared` n'est admis que pour exécuter un statement **construit par sea-query** (comme dans `schema.rs` aujourd'hui) ou un `PRAGMA`.
-3. **Évolution du schéma, à valider.** `CREATE TABLE IF NOT EXISTS` ne fait jamais évoluer une table existante. Ce sera bloquant dès l'ajout des colonnes de l'ADR 0002 (`kind`, `entry_key`, `member_scans`…). Deux options compatibles avec SeaORM :
-   - **3a (recommandée) : version de schéma et reconstruction.** On stocke une version (`PRAGMA user_version`, ou une table `schema_version` gérée par entity). En cas d'écart, on supprime et on recrée les tables depuis les entities, puis on lance un rescan. C'est la stratégie déjà proposée par l'ADR 0002 (« NOUVEAU, à valider »). Elle est cohérente parce que **tout le contenu de la base est re-dérivable** : l'index est un cache (invariants §5), et les profils `member_profiles` sont recalculés par la sonde de santé (B2/B3). Aucune dépendance nouvelle.
-   - **3b : `sea-orm-migration`.** Migrations versionnées et ordonnées. C'est l'outil standard de l'écosystème, mais il ajoute une crate et un répertoire de migrations, ce qui ne sert à rien tant qu'aucune donnée de la base n'est une source de vérité.
-   - **Règle de bascule** : passer à 3b le jour où la base contiendra une donnée **non re-dérivable** (par exemple les favoris ou playlists Hub, ou le mapping d'identités persisté de E3).
+3. **Évolution du schéma : `sea-orm-migration` (3b), tranché par le mainteneur le 2026-12-13.** `CREATE TABLE IF NOT EXISTS` ne fait jamais évoluer une table existante ; ce sera bloquant dès l'ajout des colonnes de l'ADR 0002 (`kind`, `entry_key`, `member_scans`…). Les migrations sont versionnées et ordonnées via la crate `sea-orm-migration`, appliquées au démarrage.
+   - **Note de revue** : ce choix déroge à la recommandation initiale de cet ADR (option 3a, version + reconstruction, moins de dépendances tant que la base n'est que du cache re-dérivable). Le mainteneur a préféré 3b. La règle de bascule inverse reste documentée : si 3a redevient pertinent (base devenue source de vérité non re-dérivable, ex. favoris/playlists Hub ou mapping d'identités persisté de E3), on réévalue ; dans l'autre sens, la règle de 3a (reconstruction + rescan) reste valable comme filet de sécurité.
+   - Conséquence pratique : l'issue #57 (C10, versionner le schéma SQLite) est débloquée et s'implémente par `sea-orm-migration`.
 4. **Tests** : la base en mémoire (`IndexStore::connect_memory`, une seule connexion) reste le support des tests unitaires de stockage. Le code de test respecte aussi la règle 1 (pas de sqlx direct).
 
 ## Conséquences
@@ -39,7 +38,7 @@ Le mainteneur a décidé que SeaORM devient la norme du projet. Cet ADR fixe ce 
 - *Viole un invariant ?* Non. Le stockage reste conforme à invariants §1 (colonnes `member` et `local_id` séparées, validation avant écriture) et à §5 (index cache).
 - *Alourdit la v1 ?* Non : la migration est déjà faite. Ce document trace la règle.
 - *Couplage hors spec ?* Non : cela ne concerne que le stockage interne du Hub.
-- *Nouvel arbitrage ?* Oui : le choix SeaORM, **tranché par le mainteneur**. La stratégie d'évolution du schéma (3a ou 3b) reste « NOUVEAU, à valider ».
+- *Nouvel arbitrage ?* Oui : le choix SeaORM, **tranché par le mainteneur**. La stratégie d'évolution du schéma est également **tranchée (3b, `sea-orm-migration`) par le mainteneur le 2026-12-13**.
 
 ## Alternatives écartées
 - **Revenir à sqlx en accès direct** (requêtes à la main ou macros `query!`) : écartée par décision du mainteneur. La migration SeaORM est faite et fonctionnelle, et les macros `query!` imposent une base ou un cache hors ligne au build.

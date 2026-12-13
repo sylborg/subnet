@@ -1,6 +1,6 @@
-# ADR 0001 — Schéma SQL de l'index global (brique 4)
+# ADR 0001b — Schéma SQL de l'index global (brique 4)
 
-- **Statut** : Proposé (à valider par revue)
+- **Statut** : Remplacé par l'ADR 0002 (accepté par revue humaine le 2026-12-13) pour les points listés en §Décision de l'ADR 0002. Renommé 0001b le 2026-12-13 pour lever la collision de numérotation avec `0001-convention-ids-composes.md`.
 - **Date** : 2026-12-06
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`) — sortie Markdown uniquement, aucun code ni migration SQL écrit ici.
 - **Périmètre** : `src/index/store.rs` (schéma actuel : table unique `index_entries`, PK `(member, local_id)`, index sur `mbid`, lignes 26-43), consommé par `src/query/engine.rs` et alimenté par `src/index/scan.rs`.
