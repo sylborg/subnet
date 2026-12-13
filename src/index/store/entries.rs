@@ -14,6 +14,21 @@ use super::super::model::{IndexEntry, MatchStatus};
 use super::entity::index_entry;
 use super::IndexStore;
 
+/// Purge par génération dans une transaction appelante (issue #9) : voir
+/// [`IndexStore::purge_stale_entries`].
+pub(crate) async fn purge_stale_entries_raw(
+    db: &impl sea_orm::ConnectionTrait,
+    member: &MemberId,
+    scan_id: &str,
+) -> Result<u64> {
+    let res = index_entry::Entity::delete_many()
+        .filter(index_entry::Column::Member.eq(member.to_string()))
+        .filter(index_entry::Column::ScanId.ne(scan_id))
+        .exec(db)
+        .await?;
+    Ok(res.rows_affected)
+}
+
 /// Échappe les jokers LIKE (`%`, `_`) et le caractère d'échappement `|`
 /// lui-même dans un motif destiné à `LIKE … ESCAPE '|'` (issue #56 / C9).
 fn escape_like(s: &str) -> String {
@@ -36,19 +51,19 @@ fn match_status_str(s: MatchStatus) -> &'static str {
     }
 }
 
-/// Domaine → entity (insert/upsert).
-impl From<&IndexEntry> for index_entry::ActiveModel {
-    fn from(e: &IndexEntry) -> Self {
-        index_entry::ActiveModel {
-            member: Set(e.member.to_string()),
-            local_id: Set(e.local_id.to_string()),
-            mbid: Set(e.mbid.as_ref().map(|m| m.to_string())),
-            title: Set(e.title.clone()),
-            artist: Set(e.artist.clone()),
-            album: Set(e.album.clone()),
-            year: Set(e.year),
-            match_status: Set(match_status_str(e.match_status).to_string()),
-        }
+/// Domaine → entity (insert/upsert), avec la génération de scan courante
+/// (`scan_id`, issue #9) — interne, jamais exposée dans l'API.
+fn to_active_model(e: &IndexEntry, scan_id: &str) -> index_entry::ActiveModel {
+    index_entry::ActiveModel {
+        member: Set(e.member.to_string()),
+        local_id: Set(e.local_id.to_string()),
+        mbid: Set(e.mbid.as_ref().map(|m| m.to_string())),
+        title: Set(e.title.clone()),
+        artist: Set(e.artist.clone()),
+        album: Set(e.album.clone()),
+        year: Set(e.year),
+        match_status: Set(match_status_str(e.match_status).to_string()),
+        scan_id: Set(scan_id.to_string()),
     }
 }
 
@@ -86,23 +101,27 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
 }
 
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
-const UPSERT_COLUMNS: [index_entry::Column; 6] = [
+/// `scan_id` est aussi mise à jour : une entrée revue par le scan courant
+/// appartient à la génération courante (elle survivra à la purge par génération).
+const UPSERT_COLUMNS: [index_entry::Column; 7] = [
     index_entry::Column::Mbid,
     index_entry::Column::Title,
     index_entry::Column::Artist,
     index_entry::Column::Album,
     index_entry::Column::Year,
     index_entry::Column::MatchStatus,
+    index_entry::Column::ScanId,
 ];
 
 impl IndexStore {
-    pub async fn upsert(&self, e: &IndexEntry) -> Result<()> {
-        self.upsert_batch(std::slice::from_ref(e)).await
+    pub async fn upsert(&self, e: &IndexEntry, scan_id: &str) -> Result<()> {
+        self.upsert_batch(std::slice::from_ref(e), scan_id).await
     }
 
     /// Upsert d'un lot d'entrées dans **une seule transaction** (un commit
     /// pour tout le lot) : indispensable pour la perf du scan (~10k+ entrées).
-    pub async fn upsert_batch(&self, entries: &[IndexEntry]) -> Result<()> {
+    /// Toutes les entrées du lot reçoivent le `scan_id` courant.
+    pub async fn upsert_batch(&self, entries: &[IndexEntry], scan_id: &str) -> Result<()> {
         // Invariant (docs/ai/invariants.md §1) : la provenance stockée en base
         // respecte le schéma d'encodage — un segment invalide (vide, avec '.'
         // ou un espace) est rejeté, jamais écrit.
@@ -111,7 +130,10 @@ impl IndexStore {
                 Error::Config(format!("id composé non stockable en base : {err}"))
             })?;
         }
-        let models: Vec<index_entry::ActiveModel> = entries.iter().map(Into::into).collect();
+        let models: Vec<index_entry::ActiveModel> = entries
+            .iter()
+            .map(|e| to_active_model(e, scan_id))
+            .collect();
         let txn = self.db.begin().await?;
         for m in models {
             index_entry::Entity::insert(m)
@@ -128,6 +150,17 @@ impl IndexStore {
         }
         txn.commit().await?;
         Ok(())
+    }
+
+    /// Purge par génération (issue #9, ADR 0002) : supprime les entrées du
+    /// membre qui **n'ont pas été revues** par le scan `scan_id` (elles ont un
+    /// autre `scan_id`). Appelée **uniquement en fin de scan complet**, dans la
+    /// même transaction que le marquage `complete` (voir
+    /// [`IndexStore::complete_scan_tx`]) : un scan interrompu ou en échec ne
+    /// purge jamais rien. Retourne le nombre de lignes supprimées.
+    pub async fn purge_stale_entries(&self, member: &MemberId, scan_id: &str) -> Result<u64> {
+        let res = purge_stale_entries_raw(&self.db, member, scan_id).await?;
+        Ok(res)
     }
 
     /// Toutes les occurrences d'un MBID sur le cluster.
@@ -149,39 +182,65 @@ impl IndexStore {
         rows.into_iter().map(entry_from_model).collect()
     }
 
-    /// Supprime toutes les entrées d'un membre (rescan complet : l'index est
-    /// un cache, pas une source de vérité — invariant §5). Retourne le nombre
-    /// de lignes supprimées. Appelé aussi quand un membre quitte le cluster,
-    /// pour ne pas laisser d'entrées orphelines persistantes.
+    /// Supprime toutes les entrées d'un membre **et** son état de scan
+    /// (`member_scans`) : appelé quand un membre quitte le cluster, pour ne
+    /// pas laisser d'entrées orphelines persistantes (invariant §5). Retourne
+    /// le nombre d'entrées supprimées.
     pub async fn delete_member(&self, member: &MemberId) -> Result<u64> {
+        let txn = self.db.begin().await?;
         let res = index_entry::Entity::delete_many()
             .filter(index_entry::Column::Member.eq(member.to_string()))
-            .exec(&self.db)
+            .exec(&txn)
             .await?;
+        super::scans::delete_scan_raw(&txn, member).await?;
+        txn.commit().await?;
         Ok(res.rows_affected)
     }
 
     /// Purge les entrées des membres **absents du manifeste** (invariant §5 :
-    /// pas d'orphelines). Appelée au démarrage du Hub (issue #54 / C7) : un
-    /// membre retiré du manifeste ne laisse aucune entrée derrière lui.
-    /// Retourne le nombre de lignes supprimées.
+    /// pas d'orphelines) ainsi que leur état de scan. Appelée au démarrage du
+    /// Hub (issue #54 / C7) : un membre retiré du manifeste ne laisse aucune
+    /// entrée derrière lui. Retourne le nombre d'entrées supprimées.
     pub async fn purge_absent_members(&self, members: &[MemberId]) -> Result<u64> {
+        let txn = self.db.begin().await?;
         let res = if members.is_empty() {
             // Manifeste vide : aucun membre attendu, tout est orphelin.
-            index_entry::Entity::delete_many().exec(&self.db).await?
+            index_entry::Entity::delete_many().exec(&txn).await?
         } else {
             let keep: Vec<String> = members.iter().map(|m| m.to_string()).collect();
             index_entry::Entity::delete_many()
                 .filter(index_entry::Column::Member.is_not_in(keep))
-                .exec(&self.db)
+                .exec(&txn)
                 .await?
         };
+        super::scans::delete_scans_not_in_raw(&txn, members).await?;
+        txn.commit().await?;
         Ok(res.rows_affected)
     }
 
     /// Nombre total d'entrées de l'index.
     pub async fn count(&self) -> Result<i64> {
         let n = index_entry::Entity::find().count(&self.db).await?;
+        Ok(n as i64)
+    }
+
+    /// Nombre d'entrées d'un membre.
+    pub async fn count_member(&self, member: &MemberId) -> Result<i64> {
+        let n = index_entry::Entity::find()
+            .filter(index_entry::Column::Member.eq(member.to_string()))
+            .count(&self.db)
+            .await?;
+        Ok(n as i64)
+    }
+
+    /// Nombre d'entrées d'un membre écrites par une génération de scan donnée
+    /// (test/observabilité du scan incrémental, issue #9).
+    pub async fn count_by_scan(&self, member: &MemberId, scan_id: &str) -> Result<i64> {
+        let n = index_entry::Entity::find()
+            .filter(index_entry::Column::Member.eq(member.to_string()))
+            .filter(index_entry::Column::ScanId.eq(scan_id))
+            .count(&self.db)
+            .await?;
         Ok(n as i64)
     }
 

@@ -9,13 +9,17 @@
 use sea_orm_migration::prelude::*;
 
 mod m0001_create_index_schema;
+mod m0002_scan_checkpoints;
 
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(m0001_create_index_schema::Migration)]
+        vec![
+            Box::new(m0001_create_index_schema::Migration),
+            Box::new(m0002_scan_checkpoints::Migration),
+        ]
     }
 }
 
@@ -53,16 +57,19 @@ mod tests {
 
         // Donnée écrite entre deux démarrages.
         store
-            .upsert(&IndexEntry {
-                mbid: Some(MusicBrainzId("mbid-1".into())),
-                member: MemberId("nas".into()),
-                local_id: LocalId("tr-1".into()),
-                title: "Titre".into(),
-                artist: "Artiste".into(),
-                album: "Album".into(),
-                year: Some(2026),
-                match_status: MatchStatus::ExactMbid,
-            })
+            .upsert(
+                &IndexEntry {
+                    mbid: Some(MusicBrainzId("mbid-1".into())),
+                    member: MemberId("nas".into()),
+                    local_id: LocalId("tr-1".into()),
+                    title: "Titre".into(),
+                    artist: "Artiste".into(),
+                    album: "Album".into(),
+                    year: Some(2026),
+                    match_status: MatchStatus::ExactMbid,
+                },
+                "scan-test",
+            )
             .await
             .expect("upsert");
 

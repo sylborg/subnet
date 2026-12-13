@@ -3,3 +3,4 @@
 
 pub mod index_entry;
 pub mod member_profile;
+pub mod member_scan;

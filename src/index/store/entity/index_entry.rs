@@ -2,6 +2,12 @@
 //!
 //! Clé primaire composée `(member, local_id)` : la provenance reste vérifiable
 //! en base (invariant §1, colonnes séparées, jamais d'id « nu »).
+//!
+//! `scan_id` : génération du scan qui a écrit la ligne (issue #9, ADR 0002) —
+//! permet la purge par génération (`scan_id <> courant`) **en fin de scan
+//! complet uniquement**, dans la même transaction que le marquage `complete`
+//! de `member_scans`. Un scan interrompu ou en échec ne purge donc jamais rien
+//! (l'index est un cache, invariant §5). Interne : jamais exposé dans l'API.
 
 use sea_orm::entity::prelude::*;
 
@@ -18,6 +24,7 @@ pub struct Model {
     pub album: String,
     pub year: Option<i64>,
     pub match_status: String,
+    pub scan_id: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

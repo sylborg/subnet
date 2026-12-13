@@ -14,6 +14,7 @@
 pub mod entity;
 mod entries;
 mod profiles;
+mod scans;
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
@@ -99,7 +100,7 @@ mod tests {
     async fn round_trip_composed_id_via_base() {
         let store = in_memory_store().await.expect("store en mémoire");
         let e = entry("navidrome1", "tr-42");
-        store.upsert(&e).await.expect("upsert");
+        store.upsert(&e, "scan-test").await.expect("upsert");
 
         // Forme textuelle sortante -> re-parse -> lookup en base.
         let composed = e.composed_id();
@@ -124,7 +125,10 @@ mod tests {
                 ..entry("navidrome1", "x")
             })
             .collect();
-        store.upsert_batch(&entries).await.expect("batch");
+        store
+            .upsert_batch(&entries, "scan-test")
+            .await
+            .expect("batch");
         assert_eq!(store.count().await.unwrap(), 500);
 
         // Un lot contenant un segment invalide est rejeté intégralement.
@@ -133,7 +137,7 @@ mod tests {
             local_id: LocalId("so.bad".into()),
             ..entry("navidrome1", "x")
         });
-        assert!(store.upsert_batch(&bad).await.is_err());
+        assert!(store.upsert_batch(&bad, "scan-test").await.is_err());
         assert_eq!(store.count().await.unwrap(), 500, "lot invalide non écrit");
     }
 
@@ -155,7 +159,7 @@ mod tests {
             .collect();
         let start = std::time::Instant::now();
         for chunk in entries.chunks(100) {
-            store.upsert_batch(chunk).await.unwrap();
+            store.upsert_batch(chunk, "scan-bench").await.unwrap();
         }
         let elapsed = start.elapsed();
         println!("2000 entrées (20 lots de 100) en {elapsed:?}");
@@ -169,11 +173,11 @@ mod tests {
     async fn purge_absent_members_ne_laisse_pas_d_orphelines() {
         let store = in_memory_store().await.expect("store en mémoire");
         store
-            .upsert(&entry("ancien", "a1"))
+            .upsert(&entry("ancien", "a1"), "scan-old")
             .await
             .expect("upsert ancien");
         store
-            .upsert(&entry("actuel", "b1"))
+            .upsert(&entry("actuel", "b1"), "scan-old")
             .await
             .expect("upsert actuel");
 
@@ -218,6 +222,7 @@ mod tests {
             album: Set("Album".into()),
             year: Set(None),
             match_status: Set("bogus".into()),
+            scan_id: Set("scan-x".into()),
         }
         .insert(&store.db)
         .await
@@ -246,9 +251,18 @@ mod tests {
             title: title.into(),
             ..entry("nas", "x")
         };
-        store.upsert(&mk("t1", "100% Coverage")).await.unwrap();
-        store.upsert(&mk("t2", "100x Coverage")).await.unwrap();
-        store.upsert(&mk("t3", "playlist")).await.unwrap();
+        store
+            .upsert(&mk("t1", "100% Coverage"), "scan-test")
+            .await
+            .unwrap();
+        store
+            .upsert(&mk("t2", "100x Coverage"), "scan-test")
+            .await
+            .unwrap();
+        store
+            .upsert(&mk("t3", "playlist"), "scan-test")
+            .await
+            .unwrap();
 
         let res = store.search("100%", 100).await.expect("search");
         let titles: Vec<&str> = res.iter().map(|e| e.title.as_str()).collect();
@@ -270,7 +284,7 @@ mod tests {
         let store = in_memory_store().await.expect("store en mémoire");
         let bad = entry("navidrome1", "tr.42");
         let err = store
-            .upsert(&bad)
+            .upsert(&bad, "scan-test")
             .await
             .expect_err("segment invalide rejeté");
         assert!(matches!(err, crate::error::Error::Config(_)));
