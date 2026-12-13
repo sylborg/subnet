@@ -28,6 +28,23 @@ pub struct Registry {
     members: RwLock<HashMap<MemberId, Member>>,
     manifest: SignedManifest,
     health: HealthMonitor,
+    /// Tokens d'authentification `POST /notify` par membre (résolus depuis
+    /// l'env au chargement, issue #8) — jamais loggués.
+    notify_tokens: HashMap<MemberId, String>,
+}
+
+/// Comparaison de secrets en temps constant (longueur + XOR fold) :
+/// invariant §3, un token ne doit pas fuiter par timing.
+fn tokens_equal(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut acc = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        acc |= x ^ y;
+    }
+    acc == 0
 }
 
 impl Registry {
@@ -62,11 +79,31 @@ impl Registry {
                 )
             })
             .collect();
+        let notify_tokens = resolved
+            .iter()
+            .filter_map(|r| {
+                r.notify_token
+                    .clone()
+                    .map(|t| (MemberId(r.def.id.clone()), t))
+            })
+            .collect();
         Ok(Self {
             members: RwLock::new(members),
             manifest,
             health: HealthMonitor::new(),
+            notify_tokens,
         })
+    }
+
+    /// Authentifie un `POST /notify?member=<id>&token=<…>` (issue #8, B4) :
+    /// le membre doit être déclaré **et** présenter le token du manifeste
+    /// (comparaison en temps constant, jamais loggué). Sans token déclaré
+    /// pour ce membre → refus (pas de /notify ouvert).
+    pub fn verify_notify(&self, member: &str, token: &str) -> bool {
+        match self.notify_tokens.get(&MemberId(member.to_string())) {
+            Some(expected) => tokens_equal(expected, token),
+            None => false,
+        }
     }
 
     pub async fn members(&self) -> Vec<Member> {
@@ -149,6 +186,7 @@ mod tests {
             credential: crate::registry::manifest::CredentialRef::ApiKey {
                 env: format!("SUBNET_TEST_{}_API_KEY", id.to_ascii_uppercase()),
             },
+            notify: None,
         }
     }
 
@@ -157,6 +195,7 @@ mod tests {
             .map(|d| ResolvedMember {
                 def: d.clone(),
                 credential: Credential::ApiKey("k".to_string()),
+                notify_token: None,
             })
             .collect()
     }

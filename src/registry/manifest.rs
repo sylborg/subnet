@@ -89,6 +89,20 @@ pub struct ManifestMember {
     /// Référence de credential : **jamais de secret en clair** — la valeur
     /// est lue dans la variable d'environnement `env` au chargement.
     pub credential: CredentialRef,
+    /// Token d'authentification du `POST /notify` (issue #8, B4) : permet au
+    /// membre de signaler au Hub qu'un scan a eu lieu. Optionnel ; lui aussi
+    /// **jamais en clair**, résolu depuis `env` au chargement.
+    #[serde(default)]
+    pub notify: Option<NotifyRef>,
+}
+
+/// Référence de token de notification `POST /notify` vers l'environnement
+/// (aucune valeur en clair possible dans le schéma).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyRef {
+    /// Variable d'environnement contenant le token partagé membre ↔ Hub.
+    pub env: String,
 }
 
 /// Référence de credential vers l'environnement (aucune valeur en clair
@@ -120,11 +134,14 @@ impl std::fmt::Debug for Credential {
     }
 }
 
-/// Membre du manifeste + son credential résolu.
+/// Membre du manifeste + ses secrets résolus (credential Hub→membre,
+/// token de notification membre→Hub pour `/notify`, issue #8).
 #[derive(Debug, Clone)]
 pub struct ResolvedMember {
     pub def: ManifestMember,
     pub credential: Credential,
+    /// Token `POST /notify` résolu depuis l'env (None si le membre n'en déclare pas).
+    pub notify_token: Option<String>,
 }
 
 /// Enveloppe signée du manifeste : corps + signature HMAC-SHA256 hex.
@@ -188,6 +205,25 @@ impl CredentialRef {
     }
 }
 
+impl NotifyRef {
+    /// Résout le token depuis l'environnement (mêmes règles que les
+    /// credentials : variable requise, non vide, jamais logguée).
+    pub fn resolve(&self, member_id: &str) -> Result<String> {
+        let var = &self.env;
+        let value = std::env::var(var).map_err(|_| {
+            Error::Config(format!(
+                "membre '{member_id}' : variable d'environnement '{var}' absente (token /notify non fourni)"
+            ))
+        })?;
+        if value.is_empty() {
+            return Err(Error::Config(format!(
+                "membre '{member_id}' : variable d'environnement '{var}' vide"
+            )));
+        }
+        Ok(value)
+    }
+}
+
 impl ManifestBody {
     /// Validation stricte du schéma et des règles de domaine (hors signature).
     pub fn validate(&self) -> Result<()> {
@@ -248,6 +284,15 @@ impl ManifestBody {
                     m.id
                 )));
             }
+            if let Some(notify) = &m.notify {
+                let env = &notify.env;
+                if env.trim().is_empty() || env.contains(['=', ' ', '\t']) {
+                    return Err(Error::Config(format!(
+                        "membre '{}' : nom de variable d'environnement '{env}' invalide (notify)",
+                        m.id
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -297,7 +342,8 @@ impl SignedManifest {
         Ok(signed)
     }
 
-    /// Résout les credentials de tous les membres depuis l'environnement.
+    /// Résout les credentials (et tokens `/notify`, issue #8) de tous les
+    /// membres depuis l'environnement.
     pub fn resolve_members(&self) -> Result<Vec<ResolvedMember>> {
         self.manifest
             .members
@@ -306,6 +352,10 @@ impl SignedManifest {
                 Ok(ResolvedMember {
                     def: m.clone(),
                     credential: m.credential.resolve(&m.id)?,
+                    notify_token: match &m.notify {
+                        Some(n) => Some(n.resolve(&m.id)?),
+                        None => None,
+                    },
                 })
             })
             .collect()

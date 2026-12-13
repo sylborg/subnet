@@ -98,15 +98,27 @@ impl AppState {
         });
     }
 
-    /// Refresh post-scan demandé par un membre via `POST /notify`.
-    pub fn trigger_rescan(&self) {
+    /// Ré-index **ciblé** demandé par un membre via `POST /notify` (issue #8,
+    /// B4) : seul le membre notifié est rescanné, et seulement s'il est
+    /// disponible (`down` → acquitté mais sauté). Idempotent : le scan
+    /// refait `delete_member` + rescan, donc deux appels ont le même effet.
+    pub fn rescan_member(&self, member: &crate::domain::MemberId) {
         let scanner = self.scanner.clone();
         let registry = self.registry.clone();
-        let store = self.store.clone();
+        let id = member.clone();
         tokio::spawn(async move {
-            registry.refresh_health(&store).await;
-            if let Err(e) = scanner.scan_all(&registry).await {
-                tracing::warn!(error = %e, "rescan demandé par /notify en échec");
+            match registry.get(&id).await {
+                Some(m) if m.is_available() => {
+                    if let Err(e) = scanner.scan_member(&m).await {
+                        tracing::warn!(member = %id, error = %e, "rescan ciblé /notify en échec");
+                    }
+                }
+                Some(_) => {
+                    tracing::info!(member = %id, "rescan /notify : membre down, sauté");
+                }
+                None => {
+                    tracing::warn!(member = %id, "rescan /notify : membre inconnu du registre");
+                }
             }
         });
     }
