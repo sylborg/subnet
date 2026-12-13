@@ -62,6 +62,15 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/download/{id}", get(stream_by_id))
         .route("/rest/getCoverArt", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
+        // Toute route `/rest/*` inconnue répond en JSON Subsonic propre
+        // (erreur code 0) et non en 404 HTML illisible pour les clients.
+        // NB axum 0.8 : route_layer ne couvre PAS le fallback -> le
+        // middleware require_auth est appliqué explicitement au fallback
+        // (401 sans credentials, comme les autres routes).
+        .fallback_service(
+            axum::routing::any(rest_unknown)
+                .layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()
         .merge(api)
@@ -155,6 +164,13 @@ async fn ping(State(_state): State<AppState>) -> Json<Value> {
         "serverVersion": env!("CARGO_PKG_VERSION"),
         "openSubsonic": true
     })))
+}
+
+/// Route `/rest/*` inconnue : réponse Subsonic JSON propre
+/// (`status:"failed"`, code 0, HTTP 501) — jamais le 404 HTML d'axum,
+/// que les clients Subsonic ne savent pas parser ("réplique incomprise").
+async fn rest_unknown() -> Response {
+    Error::NotImplemented("endpoint non exposé par la facade du Hub (v1)").into_response()
 }
 
 /// Capacités agrégées des membres sains. Si aucun membre n'annonce
