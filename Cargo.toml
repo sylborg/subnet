@@ -35,6 +35,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 sea-orm = { version = "2.0.4", features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls"] }
+sea-orm-migration = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 
 # SonarCloud (SonarScanner for Cargo, `cargo sonar-scanner`) : les clés en
 # kebab-case reçoivent le préfixe `sonar.` (ex. project-key → sonar.projectKey).

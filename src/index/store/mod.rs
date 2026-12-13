@@ -3,16 +3,17 @@
 //! requêtes par query builder typé, **aucun SQL brut** et aucune base requise
 //! au build (contrairement aux macros `query!` de sqlx).
 //!
-//! - [`schema`] : migration (DDL généré depuis les entities SeaORM) ;
 //! - [`entries`] : table `index_entries` (index global, pivot MBID) ;
 //! - [`profiles`] : table `member_profiles` (profils de capacités, issue #6).
+//!
+//! Le schéma est versionné par migrations sea-orm-migration (voir
+//! [`crate::migration`], issue #57 / C10).
 //!
 //! L'API publique reste [`IndexStore`] (chemin inchangé : `index::store::IndexStore`).
 
 pub mod entity;
 mod entries;
 mod profiles;
-mod schema;
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
@@ -56,10 +57,13 @@ impl IndexStore {
         Ok(Self { db })
     }
 
-    /// Applique le schéma (DDL généré depuis les entities, voir [`schema`]) :
-    /// idempotent (`IF NOT EXISTS`).
+    /// Applique les migrations du schéma (sea-orm-migration, versionnées via
+    /// `seaql_migrations` — issue #57 / C10, ADR 0004 option 3b). Idempotent :
+    /// une migration déjà appliquée n'est pas rejouée.
     pub async fn migrate(&self) -> Result<()> {
-        schema::migrate(&self.db).await
+        use sea_orm_migration::MigratorTrait;
+        crate::migration::Migrator::up(&self.db, None).await?;
+        Ok(())
     }
 }
 
@@ -157,6 +161,107 @@ mod tests {
         println!("2000 entrées (20 lots de 100) en {elapsed:?}");
         assert_eq!(store.count().await.unwrap(), 2000);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Issue #54 (C7, invariant §5) : un membre retiré du manifeste voit ses
+    /// entrées purgées au démarrage — test dédié « pas d'orphelines ».
+    #[tokio::test]
+    async fn purge_absent_members_ne_laisse_pas_d_orphelines() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        store
+            .upsert(&entry("ancien", "a1"))
+            .await
+            .expect("upsert ancien");
+        store
+            .upsert(&entry("actuel", "b1"))
+            .await
+            .expect("upsert actuel");
+
+        // Le manifeste ne contient plus que « actuel ».
+        let purged = store
+            .purge_absent_members(&[MemberId("actuel".into())])
+            .await
+            .expect("purge");
+        assert_eq!(purged, 1);
+        assert_eq!(store.count().await.unwrap(), 1);
+
+        let orpheline = ComposedId::new(MemberId("ancien".into()), LocalId("a1".into()));
+        assert!(
+            store.find_by_composed(&orpheline).await.unwrap().is_empty(),
+            "l'entrée de l'ancien membre est purgée"
+        );
+        let reste = ComposedId::new(MemberId("actuel".into()), LocalId("b1".into()));
+        assert_eq!(store.find_by_composed(&reste).await.unwrap().len(), 1);
+
+        // Manifeste vide : tout est orphelin.
+        let purged = store.purge_absent_members(&[]).await.expect("purge vide");
+        assert_eq!(purged, 1);
+        assert_eq!(store.count().await.unwrap(), 0);
+    }
+
+    /// Issue #55 (C8) : un `match_status` inconnu en base est une donnée
+    /// corrompue — la lecture échoue avec une erreur tracée, elle n'est
+    /// jamais assimilée à `WeakMatch`.
+    #[tokio::test]
+    async fn match_status_inconnu_en_base_est_une_erreur() {
+        use super::entity::index_entry;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let store = in_memory_store().await.expect("store en mémoire");
+        // Écriture directe d'une ligne corrompue (hors upsert, qui valide).
+        index_entry::ActiveModel {
+            member: Set("nas".into()),
+            local_id: Set("tr-1".into()),
+            mbid: Set(None),
+            title: Set("Titre".into()),
+            artist: Set("Artiste".into()),
+            album: Set("Album".into()),
+            year: Set(None),
+            match_status: Set("bogus".into()),
+        }
+        .insert(&store.db)
+        .await
+        .expect("insert ligne corrompue");
+
+        // Lecture par ID composé : erreur, pas de WeakMatch.
+        let id = ComposedId::new(MemberId("nas".into()), LocalId("tr-1".into()));
+        let err = store
+            .find_by_composed(&id)
+            .await
+            .expect_err("match_status inconnu = erreur");
+        assert!(matches!(err, crate::error::Error::Store(_)));
+
+        // La recherche aussi propage l'erreur (elle lit les mêmes lignes).
+        assert!(store.search("Titre", 10).await.is_err());
+    }
+
+    /// Issue #56 (C9) : les jokers LIKE de la requête sont échappés
+    /// (`ESCAPE '|'`) — « 100% » ne renvoie que les titres contenant
+    /// littéralement « 100% », pas tout le catalogue.
+    #[tokio::test]
+    async fn search_echappe_les_jokers_like() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let mk = |local: &str, title: &str| IndexEntry {
+            local_id: LocalId(local.into()),
+            title: title.into(),
+            ..entry("nas", "x")
+        };
+        store.upsert(&mk("t1", "100% Coverage")).await.unwrap();
+        store.upsert(&mk("t2", "100x Coverage")).await.unwrap();
+        store.upsert(&mk("t3", "playlist")).await.unwrap();
+
+        let res = store.search("100%", 100).await.expect("search");
+        let titles: Vec<&str> = res.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["100% Coverage"],
+            "seul le titre littéral matche"
+        );
+
+        // « _ » aussi est un littéral maintenant.
+        let res = store.search("100x", 100).await.unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].title, "100x Coverage");
     }
 
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.

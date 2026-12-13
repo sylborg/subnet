@@ -1,0 +1,73 @@
+//! Migrations du schéma SQLite via **sea-orm-migration** (issue #57 / C10,
+//! arbitrage tranché le 2026-12-13 : ADR 0004, option 3b).
+//!
+//! Le schéma est **généré depuis les entities SeaORM** (zéro SQL brut) ;
+//! `seaql_migrations` versionne les migrations appliquées, donc le DDL
+//! `IF NOT EXISTS` ad hoc de l'ancien `schema.rs` disparaît : un schéma
+//! existant évolue désormais par migrations ordonnées.
+
+use sea_orm_migration::prelude::*;
+
+mod m0001_create_index_schema;
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(m0001_create_index_schema::Migration)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{LocalId, MemberId, MusicBrainzId};
+    use crate::index::model::{IndexEntry, MatchStatus};
+    use crate::index::store::IndexStore;
+    use sea_orm_migration::MigrationStatus;
+
+    /// Issue #57 (C10) : les migrations sont versionnées (seaql_migrations),
+    /// un second démarrage est un no-op, et les données sont conservées.
+    #[tokio::test]
+    async fn migrations_versionnees_et_donnees_conservees_au_redemarrage() {
+        let store = IndexStore::connect_memory().await.expect("store mémoire");
+        store.migrate().await.expect("migration v1");
+
+        // m0001 enregistrée comme appliquée, plus rien en attente.
+        let applied = Migrator::get_applied_migrations(&store.db)
+            .await
+            .expect("applied");
+        let names: Vec<&str> = applied.iter().map(|m| m.name()).collect();
+        assert!(
+            applied
+                .iter()
+                .any(|m| m.name() == "m0001_create_index_schema"
+                    && m.status() == MigrationStatus::Applied),
+            "m0001 enregistrée Applied, trouvées : {names:?}"
+        );
+        assert!(Migrator::get_pending_migrations(&store.db)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Donnée écrite entre deux démarrages.
+        store
+            .upsert(&IndexEntry {
+                mbid: Some(MusicBrainzId("mbid-1".into())),
+                member: MemberId("nas".into()),
+                local_id: LocalId("tr-1".into()),
+                title: "Titre".into(),
+                artist: "Artiste".into(),
+                album: "Album".into(),
+                year: Some(2026),
+                match_status: MatchStatus::ExactMbid,
+            })
+            .await
+            .expect("upsert");
+
+        // « Second démarrage » : up est idempotent, la donnée est conservée.
+        store.migrate().await.expect("migration au redémarrage");
+        assert_eq!(store.count().await.unwrap(), 1);
+    }
+}

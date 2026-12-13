@@ -44,6 +44,21 @@ impl AppState {
         let identity = Arc::new(IdentityManager::from_resolved(&config.users, &resolved));
         let store = IndexStore::connect(&config.database_url).await?;
         store.migrate().await?;
+        // Issue #54 (C7, invariant §5 « pas d'orphelines ») : au démarrage,
+        // purge des entrées des membres absents du manifeste chargé.
+        let member_ids: Vec<crate::domain::MemberId> = registry
+            .members()
+            .await
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        let purged = store.purge_absent_members(&member_ids).await?;
+        if purged > 0 {
+            tracing::info!(
+                purged,
+                "entrées orphelines purgées au démarrage (membres absents du manifeste)"
+            );
+        }
         let query = Arc::new(QueryEngine::new(store.clone()));
         let stream = Arc::new(StreamRouter::new(
             registry.clone(),
