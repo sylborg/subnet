@@ -10,7 +10,7 @@ pub mod scan;
 pub mod stats;
 pub mod store;
 
-pub use model::{IndexEntry, MatchStatus, MemberScan, ScanStatus};
+pub use model::{EntryKind, IndexEntry, MatchStatus, MemberScan, ScanStatus};
 pub use reconcile::ContentGroup;
 pub use stats::{format_index_stats, DuplicateGroup, IndexStats, MemberIndexStats};
 pub use store::IndexStore;

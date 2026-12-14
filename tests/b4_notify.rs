@@ -102,7 +102,11 @@ async fn post_notify(hub: &str, query: &str) -> (u16, Value) {
 #[tokio::test]
 async fn notify_authentifie_declenche_rescan_cible_uniquement() {
     let (stub_a, stub_b, state, hub) = hub_two_members().await;
-    assert_eq!(state.store.count().await.unwrap(), 10, "index initial: 5+5");
+    assert_eq!(
+        state.store.count().await.unwrap(),
+        18,
+        "index initial: 9+9 (morceaux+albums+artistes)"
+    );
 
     let before_a = stub_a.called_endpoints().len();
     let before_b = stub_b.called_endpoints().len();
@@ -133,7 +137,7 @@ async fn notify_authentifie_declenche_rescan_cible_uniquement() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         state.store.count().await.unwrap(),
-        10,
+        18,
         "pas de doublons après rescan"
     );
     let ca = state
@@ -148,8 +152,8 @@ async fn notify_authentifie_declenche_rescan_cible_uniquement() {
         .unwrap();
     assert_eq!(
         (ca, exact),
-        (4, 1),
-        "membre a ré-indexé (5 entrées : 4 heuristique + 1 MBID)"
+        (6, 3),
+        "membre a ré-indexé (9 entrées : 6 heuristique + 3 MBID — morceaux, album al-1, artiste ar-1)"
     );
 }
 
@@ -213,7 +217,7 @@ async fn notify_est_idempotent() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         state.store.count().await.unwrap(),
-        10,
+        18,
         "idempotent : index stable, pas de doublons"
     );
 }

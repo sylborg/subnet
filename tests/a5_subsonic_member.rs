@@ -156,7 +156,11 @@ async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
 
     // Index rempli : 5 morceaux, 1 avec MBID (exact), 4 sans MBID (mode dégradé).
     let all = state.store.search("", 100).await.unwrap();
-    assert_eq!(all.len(), 5, "tout le catalogue du stub est indexé");
+    assert_eq!(
+        all.len(),
+        9,
+        "tout le catalogue du stub est indexé (5 morceaux + 2 albums + 2 artistes)"
+    );
     let degraded = state
         .store
         .count_by_status(&MemberId(MEMBER_ID.into()), MatchStatus::Heuristic)
@@ -168,10 +172,10 @@ async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
         .await
         .unwrap();
     assert_eq!(
-        degraded, 4,
-        "entrées sans MBID tracées mode dégradé (heuristique)"
+        degraded, 6,
+        "entrées sans MBID tracées mode dégradé (heuristique) : 4 morceaux + album al-2 + artiste ar-2"
     );
-    assert_eq!(exact, 1);
+    assert_eq!(exact, 3, "so-1, al-1 et ar-1 ont un MBID");
     assert!(all
         .iter()
         .all(|e| e.match_status.is_degraded() || e.mbid.is_some()));
@@ -187,7 +191,7 @@ async fn ping_ko_degrades_member_gracefully() {
     let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
     let before = state.store.count().await.unwrap();
-    assert_eq!(before, 5);
+    assert_eq!(before, 9);
 
     // Panne simulée du membre.
     stub.fail_ping.store(true, Ordering::SeqCst);
@@ -219,7 +223,7 @@ async fn ping_ko_degrades_member_gracefully() {
     state.scan_now().await.unwrap();
     assert_eq!(
         state.store.count().await.unwrap(),
-        5,
+        9,
         "pas de rescan du membre KO"
     );
 
@@ -313,8 +317,11 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
         .as_array()
         .unwrap();
     assert_eq!(albums.len(), 2);
-    assert_eq!(albums[0]["id"], "nas.al-1");
-    assert_eq!(albums[0]["artistId"], "nas.ar-1");
+    // Servi depuis l'index (issue #14), tri alphabeticalByName : « Album Deux » d'abord.
+    assert_eq!(albums[0]["id"], "nas.al-2");
+    assert_eq!(albums[0]["artistId"], "nas.ar-2");
+    assert_eq!(albums[1]["id"], "nas.al-1");
+    assert_eq!(albums[1]["artistId"], "nas.ar-1");
 
     // getAlbum (id composé en entrée).
     let body = get_json(
@@ -434,7 +441,7 @@ async fn scan_indexes_songs_with_heuristic_fallback_traced() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
     let entries = state.store.search("", 100).await.unwrap();
-    assert_eq!(entries.len(), 5);
+    assert_eq!(entries.len(), 9, "5 morceaux + 2 albums + 2 artistes");
     let so1 = entries
         .iter()
         .find(|e| e.local_id.0 == "so-1")
@@ -465,10 +472,10 @@ async fn scan_indexes_songs_with_heuristic_fallback_traced() {
 async fn rescan_replaces_member_entries() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
     state.scan_now().await.unwrap();
-    assert_eq!(state.store.count().await.unwrap(), 5);
-    // Rescan : delete_member + réinsertion → toujours 5, pas de doublon.
+    assert_eq!(state.store.count().await.unwrap(), 9);
+    // Rescan incrémental (upsert + purge par génération) → toujours 9, pas de doublon.
     state.scan_now().await.unwrap();
-    assert_eq!(state.store.count().await.unwrap(), 5);
+    assert_eq!(state.store.count().await.unwrap(), 9);
 }
 
 /// Issue #5 (B1) : le credential d'un membre n'est jamais en clair — le
@@ -558,7 +565,7 @@ async fn scan_retries_on_transient_504() {
         .await
         .expect("scan OK malgré les 504 transitoires");
     let entries = state.store.search("", 100).await.unwrap();
-    assert_eq!(entries.len(), 5, "le retry a permis de terminer le scan");
+    assert_eq!(entries.len(), 9, "le retry a permis de terminer le scan");
 }
 
 /// Latence artificielle (NAS lent) : le timeout par défaut (120 s) laisse
@@ -568,7 +575,7 @@ async fn scan_tolerates_latency() {
     let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
     stub.latency_ms.store(50, Ordering::SeqCst);
     state.scan_now().await.unwrap();
-    assert_eq!(state.store.count().await.unwrap(), 5);
+    assert_eq!(state.store.count().await.unwrap(), 9);
 }
 
 /// La facade refuse proprement un id non composé (pas d'id « nu » accepté).
@@ -594,6 +601,7 @@ async fn facade_rejects_bare_local_id() {
 #[tokio::test]
 async fn facade_serves_get_album_list_legacy() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    state.scan_now().await.unwrap();
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
     let auth = auth_q("alice", ALICE_PASS);
@@ -608,7 +616,9 @@ async fn facade_serves_get_album_list_legacy() {
         .as_array()
         .unwrap();
     assert_eq!(albums.len(), 2);
-    assert_eq!(albums[0]["id"], "nas.al-1");
+    // Servi depuis l'index (issue #14), tri alphabeticalByName.
+    assert_eq!(albums[0]["id"], "nas.al-2");
+    assert_eq!(albums[1]["id"], "nas.al-1");
 }
 
 /// Issue #35 (C1) : la facade exige une authentification sur **tous** les
@@ -819,9 +829,11 @@ async fn facade_error_response_does_not_leak_service_credentials() {
 /// Helper de confort : construit une entrée d'index (évite la répétition).
 fn entry(member: &str, local: &str) -> IndexEntry {
     IndexEntry {
+        kind: subnet::index::EntryKind::Track,
         mbid: None,
         member: MemberId(member.into()),
         local_id: LocalId(local.into()),
+        parent_local_id: None,
         title: "T".into(),
         artist: "A".into(),
         album: "Al".into(),

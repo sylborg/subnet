@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::domain::{ComposedId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
-use crate::index::model::IndexEntry;
+use crate::index::model::{EntryKind, IndexEntry};
 use crate::index::reconcile::{group_by_entry_key, ContentGroup};
 use crate::index::store::IndexStore;
 use crate::registry::Registry;
@@ -26,6 +26,11 @@ use super::policy::{select_source, MemberView, SourcePolicy};
 /// `song_count` et on dédoublonne ensuite par groupe (cluster fermé de petite
 /// taille, v1 ; à paginer si un gros cluster sature).
 const SEARCH_OVERFETCH: i64 = 4;
+
+/// Borne de lecture des agrégats de browse (issue #14 / D2) : on lit tout un
+/// `kind` puis on dédoublonne par groupe — acceptable pour un cluster fermé
+/// de petite taille (v1).
+const BROWSE_OVERFETCH: i64 = 10_000;
 
 #[derive(Debug, Serialize)]
 pub struct SearchResults {
@@ -127,6 +132,155 @@ impl QueryEngine {
     /// Localise les occurrences d'un contenu (entrée du routeur de flux).
     pub async fn resolve(&self, id: &ComposedId) -> Result<Vec<IndexEntry>> {
         self.store.find_by_composed(id).await
+    }
+
+    /// Occurrence à **exposer** pour un groupe (browse, issue #14 / D2) :
+    /// l'occurrence représentative (membres disponibles d'abord, politique de
+    /// source, ordre du manifeste) ; si **tous** les membres du groupe sont
+    /// `down`, repli sur la première occurrence dans l'ordre du manifeste —
+    /// l'index est un cache lisible même membre down (invariant §5).
+    async fn display_source(&self, occurrences: Vec<IndexEntry>) -> Option<IndexEntry> {
+        if let Some(rep) = self.pick_source(occurrences.clone()).await {
+            return Some(rep);
+        }
+        let order = self.registry.manifest_order();
+        let mut occ = occurrences;
+        occ.sort_by_key(|e| {
+            order
+                .iter()
+                .position(|m| m == &e.member)
+                .unwrap_or(usize::MAX)
+        });
+        occ.into_iter().next()
+    }
+
+    /// Occurrences représentatives d'un `kind` entier, dédoublonnées par
+    /// groupe de réconciliation (`entry_key`).
+    async fn representatives_of_kind(&self, kind: EntryKind) -> Result<Vec<IndexEntry>> {
+        let raw = self.store.find_by_kind(kind, BROWSE_OVERFETCH).await?;
+        let mut out = Vec::new();
+        for g in group_by_entry_key(raw) {
+            if let Some(rep) = self.display_source(g.occurrences).await {
+                out.push(rep);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `getArtists` (issue #14 / D2) : artistes du cluster, dédoublonnés par
+    /// groupe de réconciliation, triés par nom.
+    pub async fn list_artists(&self) -> Result<Vec<IndexEntry>> {
+        let mut artists = self.representatives_of_kind(EntryKind::Artist).await?;
+        artists.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| {
+                    a.composed_id()
+                        .to_string()
+                        .cmp(&b.composed_id().to_string())
+                })
+        });
+        Ok(artists)
+    }
+
+    /// `getArtist?id=<id composé>` (issue #14 / D2) : l'artiste (occurrence
+    /// représentative) + ses albums sur **tout le cluster**, dédoublonnés.
+    /// `None` si l'id est inconnu de l'index ou ne désigne pas un artiste.
+    pub async fn artist_albums(
+        &self,
+        id: &ComposedId,
+    ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
+        let Some(key) = self.store.entry_key_of(id).await? else {
+            return Ok(None);
+        };
+        let occurrences = self.store.find_by_entry_key(&key).await?;
+        if occurrences
+            .first()
+            .is_none_or(|e| e.kind != EntryKind::Artist)
+        {
+            return Ok(None);
+        }
+        let Some(artist) = self.display_source(occurrences.clone()).await else {
+            return Ok(None);
+        };
+        // Albums de chaque occurrence de l'artiste (parent local), puis
+        // dédoublonnage inter-membres par entry_key.
+        let mut albums = Vec::new();
+        for occ in &occurrences {
+            albums.extend(
+                self.store
+                    .find_children(&occ.member, &occ.local_id, EntryKind::Album)
+                    .await?,
+            );
+        }
+        let mut reps = Vec::new();
+        for g in group_by_entry_key(albums) {
+            if let Some(rep) = self.display_source(g.occurrences).await {
+                reps.push(rep);
+            }
+        }
+        reps.sort_by(|a, b| {
+            a.artist
+                .to_lowercase()
+                .cmp(&b.artist.to_lowercase())
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        Ok(Some((artist, reps)))
+    }
+
+    /// `getAlbumList` / `getAlbumList2` (issue #14 / D2) : albums du cluster,
+    /// dédoublonnés par groupe de réconciliation, triés par
+    /// `(artiste, nom)` (les autres critères de tri sont ramenés à celui-ci
+    /// en v1).
+    pub async fn list_albums(&self) -> Result<Vec<IndexEntry>> {
+        let mut albums = self.representatives_of_kind(EntryKind::Album).await?;
+        albums.sort_by(|a, b| {
+            a.artist
+                .to_lowercase()
+                .cmp(&b.artist.to_lowercase())
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        Ok(albums)
+    }
+
+    /// `getAlbum?id=<id composé>` (issue #14 / D2) : l'album (occurrence
+    /// représentative) + ses morceaux sur **tout le cluster**,
+    /// dédoublonnés, triés par id local (ordre du membre).
+    /// `None` si l'id est inconnu de l'index ou ne désigne pas un album.
+    pub async fn album_songs(
+        &self,
+        id: &ComposedId,
+    ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
+        let Some(key) = self.store.entry_key_of(id).await? else {
+            return Ok(None);
+        };
+        let occurrences = self.store.find_by_entry_key(&key).await?;
+        if occurrences
+            .first()
+            .is_none_or(|e| e.kind != EntryKind::Album)
+        {
+            return Ok(None);
+        }
+        let Some(album) = self.display_source(occurrences.clone()).await else {
+            return Ok(None);
+        };
+        let mut songs = Vec::new();
+        for occ in &occurrences {
+            songs.extend(
+                self.store
+                    .find_children(&occ.member, &occ.local_id, EntryKind::Track)
+                    .await?,
+            );
+        }
+        let mut reps = Vec::new();
+        for g in group_by_entry_key(songs) {
+            if let Some(rep) = self.display_source(g.occurrences).await {
+                reps.push(rep);
+            }
+        }
+        reps.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
+        Ok(Some((album, reps)))
     }
 
     /// **Provenance requêtable** (critère C2 « aucune fusion destructive ») :

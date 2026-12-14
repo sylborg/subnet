@@ -1,0 +1,182 @@
+//! Sérialisation des entrées de l'index global en réponses Subsonic
+//! (issue #14 / D2, ADR 0003 option 1) : le browse fédéré
+//! (`getArtists`, `getArtist`, `getAlbumList*`, `getAlbum`) est servi
+//! **depuis l'index seul** — tous les identifiants exposés sont des IDs
+//! composés `membre.idLocal` (invariant §1, ADR 0001).
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use crate::domain::{ComposedId, LocalId, MemberId};
+use crate::index::model::IndexEntry;
+
+/// ID composé `membre.idLocal` d'une occurrence.
+fn composed(member: &MemberId, local: &LocalId) -> String {
+    ComposedId::new(member.clone(), local.clone()).to_string()
+}
+
+/// Artiste (`ArtistID3`) : `id`/`coverArt` composés ; `albumCount` quand
+/// connu (détail `getArtist`), omis sinon (champ optionnel de la spec).
+pub fn artist_json(e: &IndexEntry, album_count: Option<i64>) -> Value {
+    let id = composed(&e.member, &e.local_id);
+    let mut v = json!({
+        "id": id,
+        "name": e.title,
+        "coverArt": id,
+    });
+    if let Some(n) = album_count {
+        v["albumCount"] = json!(n);
+    }
+    if let Some(mbid) = &e.mbid {
+        v["musicBrainzId"] = json!(mbid.to_string());
+    }
+    v
+}
+
+/// Album (`AlbumID3`) : `artistId` = parent local (artiste) composé.
+pub fn album_json(e: &IndexEntry) -> Value {
+    let id = composed(&e.member, &e.local_id);
+    let mut v = json!({
+        "id": id,
+        "name": e.title,
+        "artist": e.artist,
+        "coverArt": id,
+    });
+    if let Some(parent) = &e.parent_local_id {
+        v["artistId"] = json!(composed(&e.member, parent));
+    }
+    if let Some(year) = e.year {
+        v["year"] = json!(year);
+    }
+    if let Some(mbid) = &e.mbid {
+        v["musicBrainzId"] = json!(mbid.to_string());
+    }
+    v
+}
+
+/// Morceau (`Child`) : `parent`/`albumId`/`coverArt` = album local composé.
+pub fn song_json(e: &IndexEntry) -> Value {
+    let id = composed(&e.member, &e.local_id);
+    let mut v = json!({
+        "id": id,
+        "isDir": false,
+        "title": e.title,
+        "album": e.album,
+        "artist": e.artist,
+    });
+    if let Some(parent) = &e.parent_local_id {
+        let parent = composed(&e.member, parent);
+        v["parent"] = json!(parent);
+        v["albumId"] = json!(parent);
+        v["coverArt"] = json!(parent);
+    }
+    if let Some(year) = e.year {
+        v["year"] = json!(year);
+    }
+    if let Some(mbid) = &e.mbid {
+        v["musicBrainzId"] = json!(mbid.to_string());
+    }
+    v
+}
+
+/// Payload `getArtists` : `artists.index[]`, groupes alphabétiques par
+/// première lettre (les caractères non alphabétiques tombent dans `#`).
+pub fn artists_payload(artists: &[IndexEntry]) -> Value {
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for a in artists {
+        let letter = a
+            .title
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().next().unwrap_or(c).to_string())
+            .filter(|l| l.chars().next().is_some_and(|c| c.is_alphabetic()))
+            .unwrap_or_else(|| "#".to_string());
+        groups.entry(letter).or_default().push(artist_json(a, None));
+    }
+    let index: Vec<Value> = groups
+        .into_iter()
+        .map(|(name, artist)| json!({ "name": name, "artist": artist }))
+        .collect();
+    json!({ "artists": { "ignoredArticles": "The", "index": index } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{LocalId, MemberId, MusicBrainzId};
+    use crate::index::model::{EntryKind, MatchStatus};
+
+    fn entry(kind: EntryKind, local: &str, title: &str, parent: Option<&str>) -> IndexEntry {
+        IndexEntry {
+            kind,
+            mbid: None,
+            member: MemberId("nas".into()),
+            local_id: LocalId(local.into()),
+            parent_local_id: parent.map(|p| LocalId(p.into())),
+            title: title.into(),
+            artist: "Artiste A".into(),
+            album: "Album Un".into(),
+            year: Some(2020),
+            match_status: MatchStatus::Heuristic,
+            entry_key: String::new(),
+            score: None,
+        }
+    }
+
+    #[test]
+    fn song_json_compose_les_ids_avec_provenance() {
+        let e = entry(EntryKind::Track, "so-1", "Love Song", Some("al-1"));
+        let v = song_json(&e);
+        assert_eq!(v["id"], "nas.so-1");
+        assert_eq!(v["parent"], "nas.al-1");
+        assert_eq!(v["albumId"], "nas.al-1");
+        assert_eq!(v["coverArt"], "nas.al-1");
+        assert_eq!(v["title"], "Love Song");
+        assert_eq!(v["album"], "Album Un");
+        assert_eq!(v["artist"], "Artiste A");
+        assert_eq!(v["year"], 2020);
+        assert!(v.get("musicBrainzId").is_none());
+    }
+
+    #[test]
+    fn song_json_avec_mbid_et_sans_parent() {
+        let mut e = entry(EntryKind::Track, "so-9", "Solo", None);
+        e.mbid = Some(MusicBrainzId("mbid-9".into()));
+        let v = song_json(&e);
+        assert_eq!(v["musicBrainzId"], "mbid-9");
+        assert!(v.get("parent").is_none(), "pas de parent = pas d'albumId");
+    }
+
+    #[test]
+    fn album_json_artist_id_composé() {
+        let e = entry(EntryKind::Album, "al-1", "Album Un", Some("ar-1"));
+        let v = album_json(&e);
+        assert_eq!(v["id"], "nas.al-1");
+        assert_eq!(v["name"], "Album Un");
+        assert_eq!(v["artistId"], "nas.ar-1");
+        assert_eq!(v["coverArt"], "nas.al-1");
+    }
+
+    #[test]
+    fn artists_payload_groupe_par_lettre() {
+        let artists = vec![
+            entry(EntryKind::Artist, "ar-1", "Alpha", None),
+            entry(EntryKind::Artist, "ar-2", "Beta", None),
+            entry(EntryKind::Artist, "ar-3", "123 Oranges", None),
+        ];
+        let v = artists_payload(&artists);
+        let index = v["artists"]["index"].as_array().unwrap();
+        let names: Vec<&str> = index.iter().map(|g| g["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["#", "A", "B"]);
+        let a = &index[1]["artist"][0];
+        assert_eq!(a["id"], "nas.ar-1");
+        assert_eq!(a["name"], "Alpha");
+        assert!(
+            a.get("albumCount").is_none(),
+            "albumCount omis dans la liste"
+        );
+        let with_count = artist_json(&artists[0], Some(3));
+        assert_eq!(with_count["albumCount"], 3);
+    }
+}

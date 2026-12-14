@@ -25,6 +25,7 @@ use crate::error::{Error, Result};
 use crate::identity::HubUser;
 use crate::stream::router::StreamDecision;
 
+use super::from_index;
 use super::proxy;
 use super::subsonic;
 
@@ -196,40 +197,42 @@ async fn open_subsonic_extensions(State(state): State<AppState>) -> Json<Value> 
     ))
 }
 
-/// `getArtists` : fan-out vers les membres sains, index fusionnés par nom.
+/// `getArtists` : servi depuis l'index global (issue #14 / D2, ADR 0003
+/// option 1) — artistes du cluster dédoublonnés par groupe de
+/// réconciliation, IDs composés. Aucun membre n'est contacté.
 async fn get_artists(
     State(state): State<AppState>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(_params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let members = proxy::available_members(&state).await?;
-    let forward = proxy::forward_params(&params);
-    let mut acc = json!({});
-    for member in members {
-        let mut payload = member
-            .client()
-            .call_raw("getArtists.view", &forward)
-            .await?;
-        proxy::rewrite_ids(&mut payload, &member.id);
-        proxy::merge_artists(&mut acc, payload);
-    }
-    Ok(Json(subsonic::ok(acc)))
+    let artists = state.query.list_artists().await?;
+    Ok(Json(subsonic::ok(from_index::artists_payload(&artists))))
 }
 
-/// `getArtist?id=<id composé>` : acheminé vers le membre propriétaire.
+/// `getArtist?id=<id composé>` : servi depuis l'index — l'artiste +
+/// **tous ses albums sur tout le cluster** (issue #14 / D2).
+/// 404/code 70 si l'id est inconnu de l'index.
 async fn get_artist(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let member = proxy::owner_member(&state, &requested_id(&params)?).await?;
-    let mut forward = proxy::forward_params(&params);
-    forward.retain(|(k, _)| k != "id");
-    forward.push(("id".to_string(), requested_id(&params)?.local.0));
-    let mut payload = member.client().call_raw("getArtist.view", &forward).await?;
-    proxy::rewrite_ids(&mut payload, &member.id);
-    Ok(Json(subsonic::ok(payload)))
+    let id = requested_id(&params)?;
+    match state.query.artist_albums(&id).await? {
+        Some((artist, albums)) => {
+            let mut a = from_index::artist_json(&artist, Some(albums.len() as i64));
+            a["album"] =
+                serde_json::Value::Array(albums.iter().map(from_index::album_json).collect());
+            Ok(Json(subsonic::ok(json!({ "artist": a }))))
+        }
+        None => Err(Error::DataNotFound(format!(
+            "artiste inconnu de l'index : {id}"
+        ))),
+    }
 }
 
-/// `getAlbumList` / `getAlbumList2` : fan-out vers les membres sains.
+/// `getAlbumList` / `getAlbumList2` : servis depuis l'index global
+/// (issue #14 / D2) — albums du cluster dédoublonnés, IDs composés.
+/// `type=alphabeticalByName` trie par nom ; les autres critères sont
+/// ramenés au tri `(artiste, nom)` en v1. Pagination `size`/`offset`.
 async fn get_album_list(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -246,33 +249,55 @@ async fn get_album_list(
     } else {
         "albumList"
     };
-    let members = proxy::available_members(&state).await?;
-    let forward = proxy::forward_params(&params);
-    let mut acc = json!({});
-    for member in members {
-        let mut payload = member
-            .client()
-            .call_raw(&format!("{endpoint}.view"), &forward)
-            .await?;
-        proxy::rewrite_ids(&mut payload, &member.id);
-        proxy::merge_album_list(&mut acc, key, payload);
+    let mut albums = state.query.list_albums().await?;
+    if params.get("type").map(String::as_str) == Some("alphabeticalByName") {
+        albums.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| {
+                    a.composed_id()
+                        .to_string()
+                        .cmp(&b.composed_id().to_string())
+                })
+        });
     }
-    Ok(Json(subsonic::ok(acc)))
+    // Pagination size/offset (comme getAlbumList2 côté membre).
+    let offset = params
+        .get("offset")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(albums.len());
+    let end = match params.get("size").and_then(|v| v.parse::<usize>().ok()) {
+        Some(size) => (offset + size).min(albums.len()),
+        None => albums.len(),
+    };
+    let page: Vec<Value> = albums[offset..end]
+        .iter()
+        .map(from_index::album_json)
+        .collect();
+    Ok(Json(subsonic::ok(json!({ key: { "album": page } }))))
 }
 
-/// `getAlbum?id=<id composé>` : acheminé vers le membre propriétaire.
+/// `getAlbum?id=<id composé>` : servi depuis l'index — l'album +
+/// **tous ses morceaux sur tout le cluster**, dédoublonnés (issue #14 / D2).
+/// 404/code 70 si l'id est inconnu de l'index.
 async fn get_album(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     let id = requested_id(&params)?;
-    let member = proxy::owner_member(&state, &id).await?;
-    let mut forward = proxy::forward_params(&params);
-    forward.retain(|(k, _)| k != "id");
-    forward.push(("id".to_string(), id.local.0));
-    let mut payload = member.client().call_raw("getAlbum.view", &forward).await?;
-    proxy::rewrite_ids(&mut payload, &member.id);
-    Ok(Json(subsonic::ok(payload)))
+    match state.query.album_songs(&id).await? {
+        Some((album, songs)) => {
+            let mut a = from_index::album_json(&album);
+            a["songCount"] = json!(songs.len());
+            a["song"] = serde_json::Value::Array(songs.iter().map(from_index::song_json).collect());
+            Ok(Json(subsonic::ok(json!({ "album": a }))))
+        }
+        None => Err(Error::DataNotFound(format!(
+            "album inconnu de l'index : {id}"
+        ))),
+    }
 }
 
 /// `search3` : fan-out vers les membres sains, résultats fusionnés et

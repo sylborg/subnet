@@ -45,7 +45,7 @@ use crate::client::models::AlbumListType;
 use crate::client::ClientError;
 use crate::domain::{LocalId, MemberId, MusicBrainzId};
 use crate::error::Result;
-use crate::index::model::{IndexEntry, MatchStatus, ScanStatus};
+use crate::index::model::{EntryKind, IndexEntry, MatchStatus, ScanStatus};
 use crate::registry::member::Member;
 use crate::registry::Registry;
 
@@ -134,9 +134,9 @@ impl Scanner {
     ///   (suppressions côté membre) + marquage `complete` ;
     /// - en cas d'échec définitif, marquage `failed` et **aucune purge**.
     ///
-    /// Retourne le nombre de morceaux indexés (entrées écrites avec ce scan).
-    /// Une erreur sur un album dégrade localement (on saute l'album) sans faire
-    /// tomber le scan.
+    /// Retourne le nombre d'entrées indexées (artistes + albums + morceaux,
+    /// issue #14 / D2 — écrites avec ce scan). Une erreur sur un album
+    /// dégrade localement (on saute l'album) sans faire tomber le scan.
     pub async fn scan_member(&self, member: &Member) -> Result<usize> {
         let lock = self.lock_for(&member.id);
         let _guard = lock.lock().await;
@@ -146,6 +146,7 @@ impl Scanner {
         // 1. Reprise sur checkpoint : un scan resté `running` (interrompu)
         //    reprend avec le même scan_id, depuis le dernier offset persisté.
         let previous = self.store.get_scan(&member.id).await?;
+        let reprise = matches!(&previous, Some(s) if s.status == ScanStatus::Running);
         let (scan_id, mut offset, mut total) = match previous {
             Some(s) if s.status == ScanStatus::Running => {
                 tracing::info!(
@@ -171,7 +172,7 @@ impl Scanner {
         self.store.start_scan(&member.id, &scan_id).await?;
 
         let result = self
-            .run_scan(member, &client, &scan_id, &mut offset, &mut total)
+            .run_scan(member, &client, &scan_id, &mut offset, &mut total, reprise)
             .await;
         match result {
             Ok(()) => {
@@ -211,7 +212,44 @@ impl Scanner {
         scan_id: &str,
         offset: &mut u32,
         total: &mut usize,
+        reprise: bool,
     ) -> Result<()> {
+        // 0. Artistes (`getArtists`, noyau 1.13+) : indexés comme entrées
+        //    `kind=artist` (issue #14 / D2) — fatale comme une page : la purge
+        //    par génération ne doit jamais vider les artistes sur un échec
+        //    transitoire.
+        let artists = with_retry("getArtists", || client.get_artists()).await?;
+        let artist_entries: Vec<IndexEntry> = artists
+            .index
+            .into_iter()
+            .flat_map(|group| group.artist)
+            .map(|a| IndexEntry {
+                kind: EntryKind::Artist,
+                mbid: a.music_brainz_id.clone().map(MusicBrainzId),
+                member: member.id.clone(),
+                local_id: LocalId(a.id.clone()),
+                parent_local_id: None,
+                title: a.name.clone(),
+                artist: a.name,
+                album: String::new(),
+                year: None,
+                match_status: MatchStatus::Heuristic,
+                entry_key: String::new(),
+                score: None,
+            })
+            .collect();
+        // À la reprise, les artistes sont déjà comptés dans `entries` du
+        // checkpoint (mêmes entrées, upsertées) : on ne les re-comptabilise pas.
+        if !reprise {
+            *total += artist_entries.len();
+        }
+        self.store.upsert_batch(&artist_entries, scan_id).await?;
+        // Checkpoint aussi après les artistes : une interruption juste après
+        // ne doit pas perdre leur comptabilisation dans `member_scans.entries`.
+        self.store
+            .update_scan_checkpoint(&member.id, scan_id, *offset as i64, *total as i64)
+            .await?;
+
         loop {
             // Erreur fatale sur une page (après retries) : le scan s'arrête,
             // statut `failed`, aucune purge (voir scan_member).
@@ -246,11 +284,13 @@ impl Scanner {
         Ok(())
     }
 
+    /// Entrées de la page : chaque album (`kind=album`, parent = artiste) +
     /// `getAlbum` pour chaque album de la page, concurrence bornée
-    /// ([`ALBUM_CONCURRENCY`]) ; retourne les entrées à indexer. Un album en
-    /// échec définitif est sauté (dégradation locale, tracé) : ses entrées
-    /// gardent l'ancien `scan_id` et seront purgées en fin de scan — c'est le
-    /// comportement voulu (l'album n'a pas été revu par ce scan).
+    /// ([`ALBUM_CONCURRENCY`]) pour les morceaux (`kind=track`, parent =
+    /// album). Un album en échec définitif est sauté (dégradation locale,
+    /// tracé) : ses entrées gardent l'ancien `scan_id` et seront purgées en
+    /// fin de scan — c'est le comportement voulu (l'album n'a pas été revu
+    /// par ce scan).
     async fn fetch_albums(
         &self,
         member: &Member,
@@ -263,11 +303,26 @@ impl Scanner {
             let client = client.clone();
             let member_id = member.id.clone();
             let sem = sem.clone();
-            let album_id = album.id.clone();
+            let album = album.clone();
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await.expect("semaphore");
-                let detail = with_retry("getAlbum", || client.get_album(&album_id)).await?;
-                let mut entries = Vec::with_capacity(detail.song.len());
+                let detail = with_retry("getAlbum", || client.get_album(&album.id)).await?;
+                let mut entries = Vec::with_capacity(detail.song.len() + 1);
+                // L'album lui-même (issue #14 / D2) : parent = artiste local.
+                entries.push(IndexEntry {
+                    kind: EntryKind::Album,
+                    mbid: album.music_brainz_id.clone().map(MusicBrainzId),
+                    member: member_id.clone(),
+                    local_id: LocalId(album.id.clone()),
+                    parent_local_id: album.artist_id.clone().map(LocalId),
+                    title: album.name.clone(),
+                    artist: album.artist.clone().unwrap_or_default(),
+                    album: album.name.clone(),
+                    year: album.year,
+                    match_status: MatchStatus::Heuristic,
+                    entry_key: String::new(),
+                    score: None,
+                });
                 for song in &detail.song {
                     let mbid = song.music_brainz_id.clone().map(MusicBrainzId);
                     // Hint ; `entry_key`/`score`/`match_status` définitifs sont
@@ -279,9 +334,11 @@ impl Scanner {
                         MatchStatus::Heuristic
                     };
                     entries.push(IndexEntry {
+                        kind: EntryKind::Track,
                         mbid,
                         member: member_id.clone(),
                         local_id: LocalId(song.id.clone()),
+                        parent_local_id: song.parent.clone().map(LocalId),
                         title: song.title.clone(),
                         artist: song
                             .artist
@@ -338,6 +395,7 @@ impl Scanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::model::EntryKind;
     use crate::index::store::IndexStore;
     use crate::registry::manifest::{Credential, ManifestMember};
     use crate::registry::member::Transport;
@@ -392,16 +450,20 @@ mod tests {
         let m = member("nas", &url);
 
         let n = scanner.scan_member(&m).await.expect("scan OK");
-        assert_eq!(n, 5);
-        assert_eq!(store.count().await.unwrap(), 5);
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 5);
+        // 5 morceaux + 2 albums + 2 artistes (issue #14 / D2).
+        assert_eq!(n, 9);
+        assert_eq!(store.count().await.unwrap(), 9);
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 9);
+        assert_eq!(store.count_kind(&m.id, EntryKind::Track).await.unwrap(), 5);
+        assert_eq!(store.count_kind(&m.id, EntryKind::Album).await.unwrap(), 2);
+        assert_eq!(store.count_kind(&m.id, EntryKind::Artist).await.unwrap(), 2);
 
         let scan = store.get_scan(&m.id).await.unwrap().expect("scan présent");
         assert_eq!(scan.status, ScanStatus::Complete);
         assert!(scan.finished_at.is_some());
-        assert_eq!(scan.entries, 5);
+        assert_eq!(scan.entries, 9);
         // Toutes les entrées portent le scan_id du scan terminé.
-        assert_eq!(store.count_by_scan(&m.id, &scan.scan_id).await.unwrap(), 5);
+        assert_eq!(store.count_by_scan(&m.id, &scan.scan_id).await.unwrap(), 9);
     }
 
     /// Rescan sans changement côté membre : scan incrémental (nouveau scan_id),
@@ -417,16 +479,16 @@ mod tests {
         let scan1 = store.get_scan(&m.id).await.unwrap().unwrap();
 
         let n = scanner.scan_member(&m).await.expect("rescan OK");
-        assert_eq!(n, 5);
+        assert_eq!(n, 9);
         assert_eq!(
             store.count().await.unwrap(),
-            5,
+            9,
             "pas de doublon ni de perte"
         );
         let scan2 = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan2.status, ScanStatus::Complete);
         assert_ne!(scan1.scan_id, scan2.scan_id, "nouvelle génération de scan");
-        assert_eq!(store.count_by_scan(&m.id, &scan2.scan_id).await.unwrap(), 5);
+        assert_eq!(store.count_by_scan(&m.id, &scan2.scan_id).await.unwrap(), 9);
     }
 
     /// Purge par génération : un album supprimé côté membre disparaît de
@@ -439,17 +501,23 @@ mod tests {
         let m = member("nas", &url);
 
         scanner.scan_member(&m).await.unwrap();
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 5);
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 9);
 
         // Suppression d'un album (2 morceaux) côté membre.
         stub.remove_album("al-2");
         let n = scanner.scan_member(&m).await.expect("rescan OK");
-        assert_eq!(n, 3, "seuls les morceaux vus sont réindexés");
+        assert_eq!(n, 6, "3 morceaux + 1 album + 2 artistes vus");
         assert_eq!(
-            store.count_member(&m.id).await.unwrap(),
+            store.count_kind(&m.id, EntryKind::Track).await.unwrap(),
             3,
-            "les 2 entrées de l'album supprimé sont purgées (scan_id <> courant)"
+            "les 2 morceaux de l'album supprimé sont purgés (scan_id <> courant)"
         );
+        assert_eq!(
+            store.count_kind(&m.id, EntryKind::Album).await.unwrap(),
+            1,
+            "l'album supprimé est purgé aussi"
+        );
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 6);
         let scan = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan.status, ScanStatus::Complete);
     }
@@ -463,11 +531,16 @@ mod tests {
         let m = member("nas", &url);
 
         scanner.scan_member(&m).await.unwrap();
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 5);
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 9);
 
         stub.add_album("al-3", "Album Trois", "ar-1", 2022, 2);
         scanner.scan_member(&m).await.expect("rescan OK");
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 7);
+        assert_eq!(
+            store.count_kind(&m.id, EntryKind::Track).await.unwrap(),
+            7,
+            "les 2 morceaux du nouvel album sont indexés"
+        );
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 12);
     }
 
     /// Scan en échec définitif (page `getAlbumList2` en 500 persistant) :
@@ -482,7 +555,7 @@ mod tests {
         let m = member("nas", &url);
 
         scanner.scan_member(&m).await.unwrap();
-        assert_eq!(store.count().await.unwrap(), 5);
+        assert_eq!(store.count().await.unwrap(), 9);
         let scan_ok = store.get_scan(&m.id).await.unwrap().unwrap();
 
         // Les 3 prochaines requêtes (les 3 tentatives de la page 0) en 504/500.
@@ -504,18 +577,18 @@ mod tests {
         );
         assert_eq!(
             store.count().await.unwrap(),
-            5,
+            9,
             "aucune purge sur scan en échec : l'index est conservé"
         );
 
         // Reprise : le membre répond à nouveau, le scan repart (failed →
         // nouveau scan_id depuis 0) et termine.
         let n = scanner.scan_member(&m).await.expect("rescan OK");
-        assert_eq!(n, 5);
+        assert_eq!(n, 9);
         let scan = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan.status, ScanStatus::Complete);
         assert_ne!(scan.scan_id, scan_ok.scan_id);
-        assert_eq!(store.count().await.unwrap(), 5);
+        assert_eq!(store.count().await.unwrap(), 9);
     }
 
     /// Reprise sur checkpoint : un scan interrompu (tâche abortée) laisse un
@@ -557,8 +630,8 @@ mod tests {
         assert_eq!(scan_interrompu.status, ScanStatus::Running);
         assert_eq!(scan_interrompu.offset, 500);
         assert_eq!(
-            scan_interrompu.entries, 5000,
-            "page 0 (500 albums x 10) écrite"
+            scan_interrompu.entries, 5502,
+            "2 artistes (stub en dur) + page 0 (500 albums x 10 morceaux + 500 albums) écrits"
         );
 
         // Interruption brutale du scan (processus tué = tâche abortée).
@@ -569,8 +642,11 @@ mod tests {
         stub.hang_album_list2_from_offset
             .store(u32::MAX, Ordering::SeqCst);
         let n = scanner.scan_member(&m).await.expect("reprise OK");
-        assert_eq!(n, 6000, "6000 morceaux au total (600 albums x 10)");
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 6000);
+        assert_eq!(
+            n, 6602,
+            "6000 morceaux + 600 albums + 2 artistes (stub en dur) au total"
+        );
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 6602);
 
         let scan = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan.status, ScanStatus::Complete);
@@ -586,7 +662,7 @@ mod tests {
         );
         assert_eq!(
             store.count_by_scan(&m.id, &scan.scan_id).await.unwrap(),
-            6000
+            6602
         );
     }
 
@@ -630,10 +706,10 @@ mod tests {
         first.abort();
         let _ = first.await;
         let n = second.await.expect("tâche second").expect("second scan OK");
-        assert_eq!(n, 5);
+        assert_eq!(n, 9);
         let scan = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan.status, ScanStatus::Complete);
-        assert_eq!(store.count().await.unwrap(), 5);
+        assert_eq!(store.count().await.unwrap(), 9);
     }
 
     /// Gros catalogue : 1200 albums x 10 morceaux = 12 000 morceaux (> 10k,
@@ -648,8 +724,15 @@ mod tests {
         let start = std::time::Instant::now();
         let n = scanner.scan_member(&m).await.expect("scan OK");
         let elapsed = start.elapsed();
-        assert_eq!(n, 12_000);
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 12_000);
+        assert_eq!(
+            n, 13_202,
+            "12 000 morceaux + 1 200 albums + 2 artistes (stub en dur)"
+        );
+        assert_eq!(store.count_member(&m.id).await.unwrap(), 13_202);
+        assert_eq!(
+            store.count_kind(&m.id, EntryKind::Track).await.unwrap(),
+            12_000
+        );
         let scan = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan.status, ScanStatus::Complete);
         // 3 pages demandées : offsets 0, 500, 1000.

@@ -9,7 +9,9 @@
 //! - **bascule immédiate sans erreur côté client** : dès le `ping` KO d'un
 //!   membre, les requêtes suivantes l'esquivent (les autres membres répondent,
 //!   aucun appel ne lui est adressé) ; si tous les membres sont `down`,
-//!   réponse 503 propre.
+//!   réponse 503 propre. Le browse (`getAlbum`), servi depuis l'index
+//!   (issue #14 / D2), continue de répondre depuis le cache sur l'occurrence
+//!   représentative restante.
 
 mod common;
 
@@ -128,6 +130,7 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
         .await
         .expect("build");
     state.registry.refresh_health(&state.store).await;
+    state.scan_now().await.unwrap(); // index rempli (browse servi depuis l'index, #14)
     let hub = spawn_hub(state.clone()).await;
     let http = reqwest::Client::new();
     let auth = auth_q("alice", ALICE_PASS);
@@ -179,17 +182,29 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
         "membre down esquivé : aucun appel ne lui est adressé"
     );
 
-    // Requête ciblée sur le membre down (id composé) → 503 propre.
+    // Requête ciblée sur le membre down (id composé) : le browse est servi
+    // depuis l'index (issue #14 / D2) — l'occurrence représentative bascule sur
+    // l'autre membre (pur), aucun appel n'est adressé à 'open'.
+    let before = open_stub.called_endpoints().len();
     let (status, body) = get_json_status(
         &http,
         &format!("{hub}/rest/getAlbum.view?id=open.al-1&v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
     assert_eq!(
-        status, 503,
-        "membre down → 503 propre, pas d'erreur interne"
+        status, 200,
+        "getAlbum servi depuis l'index malgré le membre down (cache, invariant §5)"
     );
-    assert_eq!(body["subsonic-response"]["status"], "failed");
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        body["subsonic-response"]["album"]["id"], "pur.al-1",
+        "occurrence représentative basculée sur le membre sain"
+    );
+    assert_eq!(
+        open_stub.called_endpoints().len(),
+        before,
+        "membre down esquivé : aucun appel ne lui est adressé"
+    );
 
     // Tous les membres down → 503 propre « aucun membre disponible ».
     pur_stub.fail_ping.store(true, Ordering::SeqCst);

@@ -13,6 +13,8 @@ pub enum Error {
     Unauthorized,
     #[error("membre inconnu : {0}")]
     UnknownMember(String),
+    #[error("donnée introuvable : {0}")]
+    DataNotFound(String),
     #[error("aucun membre sain disponible (tous les membres sont dégradés)")]
     NoHealthyMember,
     #[error("jeton de flux invalide ou expiré")]
@@ -54,6 +56,8 @@ impl IntoResponse for Error {
                 "non autorisé : credentials invalides ou absents".into(),
             ),
             Error::UnknownMember(m) => (StatusCode::NOT_FOUND, 0, format!("membre inconnu : {m}")),
+            // Code Subsonic 70 : donnée introuvable (id inconnu de l'index).
+            Error::DataNotFound(m) => (StatusCode::NOT_FOUND, 70, m.clone()),
             Error::NoHealthyMember => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 0,

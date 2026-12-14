@@ -11,6 +11,7 @@ use sea_orm_migration::prelude::*;
 mod m0001_create_index_schema;
 mod m0002_scan_checkpoints;
 mod m0003_reconciliation_keys;
+mod m0004_entry_kind;
 
 pub struct Migrator;
 
@@ -21,6 +22,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0001_create_index_schema::Migration),
             Box::new(m0002_scan_checkpoints::Migration),
             Box::new(m0003_reconciliation_keys::Migration),
+            Box::new(m0004_entry_kind::Migration),
         ]
     }
 }
@@ -61,9 +63,11 @@ mod tests {
         store
             .upsert(
                 &IndexEntry {
+                    kind: crate::index::model::EntryKind::Track,
                     mbid: Some(MusicBrainzId("mbid-1".into())),
                     member: MemberId("nas".into()),
                     local_id: LocalId("tr-1".into()),
+                    parent_local_id: None,
                     title: "Titre".into(),
                     artist: "Artiste".into(),
                     album: "Album".into(),

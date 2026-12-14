@@ -71,7 +71,7 @@ impl IndexStore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::{IndexEntry, MatchStatus};
+    use super::super::model::{EntryKind, IndexEntry, MatchStatus};
     use super::*;
     use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 
@@ -83,9 +83,11 @@ mod tests {
 
     pub(crate) fn entry(member: &str, local: &str) -> IndexEntry {
         IndexEntry {
+            kind: EntryKind::Track,
             mbid: Some(MusicBrainzId("mbid-1".into())),
             member: MemberId(member.into()),
             local_id: LocalId(local.into()),
+            parent_local_id: None,
             title: "Titre".into(),
             artist: "Artiste".into(),
             album: "Album".into(),
@@ -219,6 +221,8 @@ mod tests {
         index_entry::ActiveModel {
             member: Set("nas".into()),
             local_id: Set("tr-1".into()),
+            kind: Set("track".into()),
+            parent_local_id: Set(None),
             mbid: Set(None),
             title: Set("Titre".into()),
             artist: Set("Artiste".into()),

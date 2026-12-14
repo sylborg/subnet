@@ -1,7 +1,11 @@
-//! Proxy de la facade vers les membres : forward des endpoints noyau
-//! Subsonic 1.13+ (`search3`, `getArtists`, `getArtist`, `getAlbumList*`,
-//! `getAlbum`, `getCoverArt`) avec réécriture des identifiants en IDs composés
-//! `membre.idLocal` (ADR 0001) et merge des réponses.
+//! Proxy de la facade vers les membres : forward des endpoints encore servis
+//! par acheminement vers un membre (`search3` temporairement — basculé sur
+//! l'index en #15, `getLyrics` en #16, secours de `getCoverArt`) avec
+//! réécriture des identifiants en IDs composés `membre.idLocal` (ADR 0001).
+//!
+//! Le browse fédéré (`getArtists`, `getArtist`, `getAlbumList*`, `getAlbum`)
+//! est servi **depuis l'index global** (issue #14 / D2, voir
+//! [`super::from_index`]) : plus de fusion JSON multi-membres ici.
 //!
 //! - Seuls les membres **sains** (`ping` OK) reçoivent des requêtes ; si aucun
 //!   n'est sain, la requête échoue proprement (`Error::NoHealthyMember`).
@@ -117,66 +121,6 @@ pub fn merge_search3(acc: &mut Value, member_payload: Value) {
             }
         }
     }
-}
-
-/// Merge d'un `artists` (`getArtists`) : index fusionnés par `name`,
-/// artistes dédoublonnés par `id`.
-pub fn merge_artists(acc: &mut Value, member_payload: Value) {
-    let Some(src) = member_payload.get("artists") else {
-        return;
-    };
-    if acc.get("artists").is_none() {
-        *acc = json!({ "artists": src });
-        return;
-    }
-    let (Some(dst), Some(src_index)) = (
-        acc.pointer_mut("/artists/index"),
-        src.get("artists")
-            .and_then(|a| a.get("index"))
-            .and_then(Value::as_array),
-    ) else {
-        return;
-    };
-    let Some(dst_index) = dst.as_array_mut() else {
-        return;
-    };
-    for src_group in src_index {
-        let Some(name) = src_group.get("name").cloned() else {
-            continue;
-        };
-        let Some(dst_group) = dst_index.iter_mut().find(|g| g.get("name") == Some(&name)) else {
-            dst_index.push(src_group.clone());
-            continue;
-        };
-        if let (Some(d), Some(s)) = (
-            dst_group.get_mut("artist").and_then(Value::as_array_mut),
-            src_group.get("artist").and_then(Value::as_array),
-        ) {
-            merge_array_by_id(d, s);
-        }
-    }
-}
-
-/// Merge d'une liste d'albums (`albumList` / `albumList2`) dans la clé `key`.
-pub fn merge_album_list(acc: &mut Value, key: &str, member_payload: Value) {
-    let Some(src) = member_payload
-        .get(key)
-        .and_then(|l| l.get("album"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    if acc.get(key).is_none() {
-        acc[key] = json!({ "album": [] });
-    }
-    let Some(dst) = acc
-        .get_mut(key)
-        .and_then(|l| l.get_mut("album"))
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    merge_array_by_id(dst, src);
 }
 
 #[cfg(test)]

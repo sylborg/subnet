@@ -72,15 +72,16 @@ async fn scan_initial_complet_3_instances_dont_une_10k() {
 
     state.scan_now().await.expect("scan initial");
 
-    // Index rempli : 5 + 5 + 12 000 = 12 010 entrées.
-    assert_eq!(state.store.count().await.unwrap(), 12_010);
+    // Index rempli : 9 + 9 + 13 202 = 13 220 entrées (morceaux + albums +
+    // artistes, issue #14 / D2).
+    assert_eq!(state.store.count().await.unwrap(), 13_220);
     assert_eq!(
         state
             .store
             .count_member(&MemberId("pur".into()))
             .await
             .unwrap(),
-        5
+        9
     );
     assert_eq!(
         state
@@ -88,7 +89,7 @@ async fn scan_initial_complet_3_instances_dont_une_10k() {
             .count_member(&MemberId("os".into()))
             .await
             .unwrap(),
-        5
+        9
     );
     assert_eq!(
         state
@@ -96,8 +97,17 @@ async fn scan_initial_complet_3_instances_dont_une_10k() {
             .count_member(&MemberId("gros".into()))
             .await
             .unwrap(),
-        12_000,
+        13_202,
         "> 10k morceaux indexés"
+    );
+    assert_eq!(
+        state
+            .store
+            .count_kind(&MemberId("gros".into()), subnet::index::EntryKind::Track)
+            .await
+            .unwrap(),
+        12_000,
+        "> 10k morceaux (kind=track) indexés"
     );
 
     // Pagination du gros membre : 3 pages (0, 500, 1000).
@@ -111,7 +121,7 @@ async fn scan_initial_complet_3_instances_dont_une_10k() {
         assert!(s.finished_at.is_some());
     }
     let gros = scans.iter().find(|s| s.member.0 == "gros").unwrap();
-    assert_eq!(gros.entries, 12_000);
+    assert_eq!(gros.entries, 13_202);
     // Toutes les entrées du gros membre portent son scan_id.
     assert_eq!(
         state
@@ -119,7 +129,7 @@ async fn scan_initial_complet_3_instances_dont_une_10k() {
             .count_by_scan(&MemberId("gros".into()), &gros.scan_id)
             .await
             .unwrap(),
-        12_000
+        13_202
     );
 }
 
@@ -137,7 +147,7 @@ async fn rescan_sans_changement_est_incremental() {
         .unwrap();
 
     state.scan_now().await.expect("rescan");
-    assert_eq!(state.store.count().await.unwrap(), 12_010, "aucune perte");
+    assert_eq!(state.store.count().await.unwrap(), 13_220, "aucune perte");
     let scan_apres = state
         .store
         .get_scan(&MemberId("pur".into()))
@@ -158,16 +168,16 @@ async fn ajout_et_suppression_cote_membre_refletes_apres_rescan() {
     let (state, stub_pur, _b, _c) = hub_3_instances().await;
     state.scan_now().await.unwrap();
     let pur = MemberId("pur".into());
-    assert_eq!(state.store.count_member(&pur).await.unwrap(), 5);
+    assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
 
     // Ajout d'un album (2 morceaux) + suppression d'un album (2 morceaux).
     stub_pur.add_album("al-3", "Album Trois", "ar-1", 2022, 2);
     stub_pur.remove_album("al-2");
     state.scan_now().await.unwrap();
 
-    // 5 + 2 - 2 = 5 entrées pour `pur`, mais la composition a changé :
-    // so-4/so-5 (al-2) purgés, so-al-3-0/so-al-3-1 indexés.
-    assert_eq!(state.store.count_member(&pur).await.unwrap(), 5);
+    // 5 morceaux (inchangé) + 2 albums + 2 artistes = 9 entrées pour `pur`,
+    // mais la composition a changé : so-4/so-5 (al-2) purgés, so-al-3-0/so-al-3-1 indexés.
+    assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
     let entries = state.store.search("", 100).await.unwrap();
     let pur_entries: Vec<_> = entries.iter().filter(|e| e.member.0 == "pur").collect();
     assert!(pur_entries.iter().any(|e| e.local_id.0 == "so-al-3-0"));
@@ -192,7 +202,7 @@ async fn scan_en_echec_ne_purge_pas_et_repart_au_prochain_scan() {
     let (state, stub_pur, _b, _c) = hub_3_instances().await;
     state.scan_now().await.unwrap();
     let pur = MemberId("pur".into());
-    assert_eq!(state.store.count_member(&pur).await.unwrap(), 5);
+    assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
 
     // Le membre `pur` répond 504 à tout (3 tentatives = échec définitif de la page 0).
     stub_pur.fail_first_n.store(3, Ordering::SeqCst);
@@ -206,7 +216,7 @@ async fn scan_en_echec_ne_purge_pas_et_repart_au_prochain_scan() {
     );
     assert_eq!(
         state.store.count_member(&pur).await.unwrap(),
-        5,
+        9,
         "aucune purge sur scan en échec : entrées conservées"
     );
 
@@ -214,5 +224,5 @@ async fn scan_en_echec_ne_purge_pas_et_repart_au_prochain_scan() {
     state.scan_now().await.unwrap();
     let scan = state.store.get_scan(&pur).await.unwrap().unwrap();
     assert_eq!(scan.status, ScanStatus::Complete);
-    assert_eq!(state.store.count_member(&pur).await.unwrap(), 5);
+    assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
 }
