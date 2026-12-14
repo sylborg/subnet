@@ -28,126 +28,11 @@ info:
     Ce document ne couvre que les endpoints **réellement exposés ou consommés**
     par le Hub en v1 ; le reste de la spec OpenSubsonic relève de la spec officielle.
 
-    ## Conventions communes (vérifiées dans le code)
-
-    - Réponses JSON enveloppées :
-      `{"subsonic-response": {"status": "ok"|"failed", "version": "1.16.1", "error"?, ...payload}}`
-      — `src/facade/subsonic.rs:9-33`, `src/client/mod.rs:95-144`.
-    - Paramètres communs à chaque appel du client Hub vers un membre : `v`
-      (version), `c` (nom du client, `subnet/<version>`,
-      `src/client/mod.rs:189`), `f=json` — `src/client/mod.rs:198-206`.
-    - Authentification **client Hub → membre** (compte de service) : token
-      legacy `u` + `s` + `t = md5hex(password + salt)` **ou** apiKey
-      OpenSubsonic, **en query uniquement** (plus de header
-      `x-open-subsonic-api-key`, retiré — anti-SSRF #37) —
-      `src/client/auth.rs:6-19,50-59`. L'auth HTTP Basic de la spec n'est pas
-      utilisée par le client Hub en v1.
-    - Authentification **client final → facade** : **obligatoire sur toutes
-      les routes `/rest/*`** (middleware `require_auth`,
-      `src/facade/router.rs:32-37,76-80,87-100`). Credentials acceptés, lus
-      dans la query string uniquement (`src/facade/router.rs:92`) :
-      `apiKey` (prioritaire), sinon `u` + `p` (mot de passe hex, préfixe
-      `enc:` accepté), sinon `u` + `s` + `t` — `src/identity/mod.rs:95-131`.
-      Le `u` seul n'authentifie jamais (`src/identity/mod.rs:102-103`). Échec
-      → HTTP `401`, code Subsonic `40` (`src/error.rs:53-57`). Utilisateurs
-      déclarés dans `[[users]]` de la config (`config.example.toml:54-66`).
-    - Toute route `/rest/*` non listée ici répond (après authentification)
-      HTTP `501`, enveloppe `failed` code `0` — jamais une page 404 HTML —
-      `src/facade/router.rs:71-79,186-191`.
-    - Codes d'erreur Subsonic : `0` générique, `10` paramètre requis manquant,
-      `20` client obsolète, `40` credentials invalides, `50` non autorisé,
-      `60` essai terminé, `70` donnée introuvable — `src/client/mod.rs:33-41`.
-    - **IDs exposés par la facade : IDs composés avec provenance**
-      `membre.idLocal` (ex. `navidrome1.tr-42`) ; un `idLocal` ne circule jamais
-      « nu » — `src/domain.rs:1-31,86-93`, invariant `docs/ai/invariants.md` §1
-      (exception connue : `getLyrics`, voir « À vérifier par un humain » §5).
-    - **Browse et recherche servis depuis l'index global** (aucun membre
-      contacté) : `getArtists`, `getArtist`, `getAlbumList`, `getAlbumList2`,
-      `getAlbum`, `search3` — `src/facade/from_index.rs:1-5`,
-      `src/facade/router.rs:203-339`. Chaque contenu présent sur plusieurs
-      membres n'apparaît qu'une fois (occurrence représentative du groupe de
-      réconciliation MBID/heuristique) — `src/query/engine.rs:93-144,192-305`.
-
     ## Lecture de ce fichier
 
     Chaque opération porte une extension `x-source` (et un commentaire
     `# source:` — les commentaires HTML `<!-- -->` n'existent pas en YAML)
     citant le fichier et la ligne du code qui la fonde.
-
-    ## À vérifier par un humain
-
-    ### Divergences connues code ↔ spec/invariants (signalées, non corrigées)
-
-    1. **#58 (SEC-N5) — credentials du compte de service dans l'URL 302.**
-       Pour un membre `transport = "direct"`, `stream`, `download` et
-       `getCoverArt` répondent `302` vers
-       `{membre}/rest/{stream|getCoverArt}?v=…&c=…&f=json&<u/s/t ou apiKey du compte de service>&id=<idLocal>[&size=…]&subnetToken=…`
-       — `src/stream/router.rs:47-73,77-95`, `src/client/mod.rs:198-206,324-329,454-465`.
-       Le `subnetToken` n'est vérifié par personne (`StreamToken::verify`,
-       `src/stream/token.rs:46`, n'est appelé nulle part hors tests). Viole
-       invariants §3 (jeton perpétuel exposé). `docs/ai/architecture.md` §2.4
-       (révision du 2026-12-13) prévoit que le mode `direct` soit **refusé au
-       chargement du manifeste** : ce refus n'est **pas implémenté**,
-       `transport: direct` est accepté (`src/registry/manifest.rs:82-83,229-270`,
-       `src/registry/member.rs:17-22`).
-    2. **`getLyrics` retransmet le credential final `p`** au membre :
-       `RESERVED_PARAMS` exclut `u`/`s`/`t`/`apiKey` mais pas `p`
-       (`src/facade/proxy.rs:34`) alors que la facade accepte l'auth `u`+`p`
-       (`src/identity/mod.rs:116-124`) ; `forward_params` est appelé tel quel
-       (`src/facade/router.rs:474-477`). Viole invariants §3 (« jamais de
-       retransmission des credentials finaux »). Aucune issue trouvée pour ce
-       point.
-    3. **`getLyrics` ne suit pas la spec OpenSubsonic** : la facade exige `id`
-       et conditionne la route à une extension nommée `lyrics`
-       (`src/facade/router.rs:460-466`). Dans la spec, `getLyrics` (noyau
-       Subsonic 1.2.0) prend `artist`/`title`
-       (<https://opensubsonic.github.io/docs/endpoints/getlyrics/>), et les
-       paroles par id relèvent de l'extension `songLyrics` /
-       `getLyricsBySongId`
-       (<https://opensubsonic.github.io/docs/extensions/songlyrics/>). Face à
-       des membres conformes, la route répond donc toujours `501`.
-    4. **#51 (D8) — IDs nus** : `rewrite_ids` laisse passer tel quel un id
-       local contenant `.` (simple warning, `src/facade/proxy.rs:52-59`).
-       Seul `getLyrics` l'utilise encore (`src/facade/router.rs:478`).
-    5. **#49 (D6) et #50 (D7)** : les chemins de code visés n'existent plus
-       sur main — `merge_artists` a disparu et la facade ne fait plus de
-       fan-out multi-membres (browse/recherche sur l'index ; seul `getLyrics`
-       appelle un membre, un seul : `src/facade/router.rs:467-477`). Les
-       issues restent ouvertes : à clore ou à re-cadrer.
-    6. **`getOpenSubsonicExtensions`** annonce l'union des extensions des
-       membres disponibles (`src/registry/mod.rs:142-163`), y compris des
-       extensions que la facade n'implémente pas (ex. `songLyrics`,
-       `formPost`, `transcodeOffset` si un membre les annonce). Invariant
-       `docs/ai/architecture.md` §3 : « Extensions optionnelles exposées par
-       la facade seulement si couvertes ».
-
-    ### Non confirmé / à arbitrer
-
-    7. `getAlbumList` (sans `2`) renvoie des objets au format `AlbumID3`
-       (`name`, sans `isDir`/`title`) sous `albumList.album`
-       (`src/facade/router.rs:250-254,278-282`, `src/facade/from_index.rs:47-60`) ;
-       la spec attend des `Child` (vue dossiers). Volontaire en v1 ?
-    8. `getAlbumList`/`getAlbumList2` : `type` est ignoré sauf
-       `alphabeticalByName` (autres critères → tri `(artiste, nom)`) ; sans
-       `size`, **tous** les albums sont renvoyés (spec : défaut 10, max 500) ;
-       `fromYear`/`toYear`/`genre`/`musicFolderId` ignorés —
-       `src/facade/router.rs:235-283`, `src/query/engine.rs:210-224`.
-    9. `getArtists` annonce `ignoredArticles: "The"` sans l'appliquer au
-       regroupement alphabétique (`src/facade/from_index.rs:84-100`).
-    10. `getAlbum` trie les morceaux par id local, pas par `track`/disque
-        (`src/query/engine.rs:286-304`).
-    11. Auth de la facade lue **uniquement dans la query string**
-        (`src/facade/router.rs:92`) : un client qui poste ses credentials en
-        `application/x-www-form-urlencoded` (extension `formPost`) reçoit
-        `401`.
-    12. Formes **propres au Hub** (hors spec) : `/rest/stream/{id}`,
-        `/rest/download/{id}`, `/rest/getCoverArt/{id}`
-        (`src/facade/router.rs:63-68`). À l'inverse, la forme canonique
-        `/rest/download?id=…` et `/rest/download.view` ne sont **pas** routées
-        (→ `501`, `src/facade/router.rs:64-65,76-79`) ; `/rest/stream.view`
-        non plus (`src/facade/router.rs:62-63`).
-    13. Les liens `opensubsonic.netlify.app` ci-dessus répondent `301` vers
-        `opensubsonic.github.io` (constaté le 2026-12-14) : à mettre à jour ?
   license:
     name: Voir LICENSE à la racine du dépôt.
 servers:
@@ -241,7 +126,7 @@ paths:
         Union des extensions annoncées par les membres **disponibles**
         (`up`/`degraded`), versions fusionnées et triées ; liste vide si aucun
         membre n'en annonce (facade Subsonic noyau 1.13+). Forme `.view`
-        servie aussi. Voir « À vérifier par un humain » §6.
+        servie aussi.
         source: src/facade/router.rs:42-49,193-201 ; src/registry/mod.rs:142-163
       # source: src/facade/router.rs:42-49,193-201 ; src/registry/mod.rs:142-163
       x-source: "src/facade/router.rs:42-49,193-201 ; src/registry/mod.rs:142-163"
@@ -335,7 +220,7 @@ paths:
       summary: Liste d'albums (vue legacy) — servie depuis l'index, mêmes règles que `getAlbumList2`. Forme sans `.view` acceptée.
       description: |-
         Même handler que `getAlbumList2`, réponse sous la clé `albumList`.
-        Divergence de format possible : voir « À vérifier par un humain » §7.
+        Divergence possible : la spec attend des `Child` (vue dossiers), la facade renvoie des `AlbumID3`.
         source: src/facade/router.rs:54-55,235-283
       # source: src/facade/router.rs:54-55,235-283
       x-source: "src/facade/router.rs:54-55,235-283"
@@ -672,7 +557,7 @@ paths:
         client forwardés (hors `u`/`s`/`t`/`apiKey`/`v`/`c`/`f`/`subnetToken`),
         `id` remplacé par l'id local, IDs de la réponse recomposés.
         **Divergences** : nom d'extension et paramètres hors spec, `p`
-        retransmis, IDs nus possibles — « À vérifier par un humain » §2-§4.
+        retransmis, IDs nus possibles — issues #70, #71, #51.
         source: src/facade/router.rs:69-70,450-480 ; src/facade/proxy.rs:30-59
       # source: src/facade/router.rs:69-70,450-480
       x-source: "src/facade/router.rs:69-70,450-480 ; src/facade/proxy.rs:30-59"
