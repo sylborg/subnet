@@ -57,7 +57,16 @@ impl StreamRouter {
     }
 
     /// Choisit le mode de transport selon le membre et la requête.
-    pub async fn resolve(&self, id: &ComposedId, user: &HubUser) -> Result<StreamDecision> {
+    /// `extra` : paramètres de lecture/transcodage du client final
+    /// (`maxBitRate`, `format`…) — embarqués dans l'URL signée (direct) ou
+    /// forwardés au membre (relais) : la sémantique de la requête est
+    /// préservée quel que soit le transport (invariant §6).
+    pub async fn resolve(
+        &self,
+        id: &ComposedId,
+        user: &HubUser,
+        extra: &[(String, String)],
+    ) -> Result<StreamDecision> {
         let member = self
             .registry
             .get(&id.member)
@@ -65,7 +74,9 @@ impl StreamRouter {
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
         match member.transport {
             Transport::Direct => {
-                let url = member.client().stream_url(&id.local.0)?;
+                let ex: Vec<(&str, String)> =
+                    extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                let url = member.client().stream_url_with(&id.local.0, &ex)?;
                 Ok(self.redirect_signed(id, user, url))
             }
             Transport::Relay => Ok(StreamDecision::Relay),
@@ -95,13 +106,20 @@ impl StreamRouter {
     }
 
     /// Relais : récupère le flux sur le membre et le stream vers le client.
-    pub async fn relay(&self, id: &ComposedId, range: Option<&str>) -> Result<reqwest::Response> {
+    /// `extra` : paramètres de lecture/transcodage forwardés au membre.
+    pub async fn relay(
+        &self,
+        id: &ComposedId,
+        range: Option<&str>,
+        extra: &[(String, String)],
+    ) -> Result<reqwest::Response> {
         let member = self
             .registry
             .get(&id.member)
             .await
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
-        self.relay.fetch(&member, &id.local, range).await
+        let ex: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.relay.fetch(&member, &id.local, range, &ex).await
     }
 
     /// Relais d'une pochette (`getCoverArt`, issue #16 / D4).

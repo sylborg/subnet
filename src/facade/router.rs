@@ -15,9 +15,10 @@ use axum::extract::{FromRequestParts, OriginalUri, Path, Query, Request, State};
 use axum::handler::Handler;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Redirect, Response};
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::Router;
+use rand_core::RngCore;
 use serde_json::{json, Value};
 
 use crate::app::AppState;
@@ -62,9 +63,27 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/search3", rest(search3))
         .route("/rest/search3.view", rest(search3))
         .route("/rest/stream", rest(stream))
+        .route("/rest/stream.view", rest(stream))
         .route("/rest/stream/{id}", rest(stream_by_id))
-        // v1 : download = stream
+        .route("/rest/stream.view/{id}", rest(stream_by_id))
+        // v1 : download = stream (les clients appellent `download.view`)
         .route("/rest/download/{id}", rest(stream_by_id))
+        .route("/rest/download.view", rest(stream))
+        .route("/rest/download.view/{id}", rest(stream_by_id))
+        // Onglet « Titres » d'Ultrasonic : getRandomSongs depuis l'index.
+        .route("/rest/getRandomSongs", rest(get_random_songs))
+        .route("/rest/getRandomSongs.view", rest(get_random_songs))
+        // Servis localement par le Hub (pas de fédération de dossiers/playlist/
+        // genre en v1) : réponses propres, pas d'erreur 501.
+        .route("/rest/getMusicFolders", rest(get_music_folders))
+        .route("/rest/getMusicFolders.view", rest(get_music_folders))
+        .route("/rest/getPlaylists", rest(get_playlists))
+        .route("/rest/getPlaylists.view", rest(get_playlists))
+        .route("/rest/getGenres", rest(get_genres))
+        .route("/rest/getGenres.view", rest(get_genres))
+        // Appelé par les clients à la lecture : acquitté localement en v1.
+        .route("/rest/scrobble", rest(scrobble))
+        .route("/rest/scrobble.view", rest(scrobble))
         .route("/rest/getCoverArt", rest(cover_art))
         .route("/rest/getCoverArt.view", rest(cover_art))
         .route("/rest/getCoverArt/{id}", rest(cover_art_by_id))
@@ -394,6 +413,19 @@ async fn search3(
     }))))
 }
 
+/// Paramètres de lecture/transcodage de `stream`/`download` (spec Subsonic :
+/// `maxBitRate`, `format`, `timeOffset`, `size`, `estimateContentLength`,
+/// `converted`) : forwardés tels quels au membre retenu (302 signée ou
+/// relais) — la sémantique de la requête est préservée (invariant §6).
+const STREAM_FORWARD_PARAMS: [&str; 6] = [
+    "maxBitRate",
+    "format",
+    "timeOffset",
+    "size",
+    "estimateContentLength",
+    "converted",
+];
+
 async fn stream(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -404,38 +436,53 @@ async fn stream(
         .get("id")
         .cloned()
         .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
-    stream_id(state, auth.0, &id, &headers).await
+    stream_id(state, auth.0, &id, &params, &headers).await
 }
 
 async fn stream_by_id(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
-    Query(_params): Query<HashMap<String, String>>,
+    Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    stream_id(state, auth.0, &id, &headers).await
+    stream_id(state, auth.0, &id, &params, &headers).await
 }
 
 async fn stream_id(
     state: AppState,
     user: HubUser,
     id: &str,
+    params: &HashMap<String, String>,
     headers: &HeaderMap,
 ) -> Result<Response> {
     let composed = id
         .parse::<ComposedId>()
         .map_err(|e| Error::BadRequest(format!("id invalide '{id}': {e}")))?;
+    let extra: Vec<(String, String)> = STREAM_FORWARD_PARAMS
+        .iter()
+        .filter_map(|k| params.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect();
     // L'utilisateur Hub est l'utilisateur **authentifié** par le middleware
     // (jamais le `u` brut de la requête).
-    match state.stream.resolve(&composed, &user).await? {
-        StreamDecision::RedirectSigned { url } => Ok(Redirect::temporary(&url).into_response()),
+    match state.stream.resolve(&composed, &user, &extra).await? {
+        StreamDecision::RedirectSigned { url } => Ok(redirect_302(&url)),
         StreamDecision::Relay => {
             let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-            let upstream = state.stream.relay(&composed, range).await?;
+            let upstream = state.stream.relay(&composed, range, &extra).await?;
             Ok(into_axum_response(upstream))
         }
     }
+}
+
+/// Redirection **302 Found** (et non 307) vers une URL signée : les clients
+/// Subsonic s'attendent à une 302 pour `stream`/`getCoverArt`.
+fn redirect_302(url: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header(header::LOCATION, url)
+        .body(Body::empty())
+        .expect("réponse 302 construite")
 }
 
 /// `getCoverArt?id=<id composé>` : routé via le **routeur de flux** vers le
@@ -495,7 +542,7 @@ async fn cover_art_id(
         .resolve_cover_art(&target, &auth.0, size)
         .await?
     {
-        StreamDecision::RedirectSigned { url } => Ok(Redirect::temporary(&url).into_response()),
+        StreamDecision::RedirectSigned { url } => Ok(redirect_302(&url)),
         StreamDecision::Relay => {
             let upstream = state.stream.relay_cover_art(&target, size).await?;
             Ok(into_axum_response(upstream))
@@ -626,15 +673,153 @@ fn requested_id(params: &HashMap<String, String>) -> Result<ComposedId> {
         .map_err(|e| Error::BadRequest(format!("id invalide '{id}': {e}")))
 }
 
+/// Headers hop-by-hop (RFC 9110 §7.6.1) : jamais retransmis d'un relais à
+/// l'autre. Copier `transfer-encoding: chunked` d'un membre qui stream en
+/// chunked produirait une réponse mal formée côté client (le corps ne serait
+/// pas ré-encodé en chunks) → « erreur réseau » côté client.
+const HOP_BY_HOP: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// Headers d'une réponse amont à copier telles quelles dans la réponse relayée.
+fn forwardable_headers(headers: &HeaderMap) -> Vec<(&header::HeaderName, &header::HeaderValue)> {
+    headers
+        .iter()
+        .filter(|(name, _)| !HOP_BY_HOP.contains(&name.as_str()))
+        .collect()
+}
+
 /// Convertit une réponse `reqwest` (flux amont) en réponse axum streamée.
 fn into_axum_response(upstream: reqwest::Response) -> Response {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
-    for (name, value) in upstream.headers() {
+    for (name, value) in forwardable_headers(upstream.headers()) {
         builder = builder.header(name, value);
     }
     builder
         .body(Body::from_stream(upstream.bytes_stream()))
         .expect("réponse axum construite")
+}
+
+/// `getRandomSongs` (noyau Subsonic 1.13+) : c'est **cet endpoint** que
+/// l'onglet « Titres » d'Ultrasonic appelle (`getRandomSongs.view?size=N`).
+/// Servi depuis l'index global : `size` morceaux au hasard (défaut 10),
+/// dédoublonnés par groupe de réconciliation, filtres `fromYear`/`toYear`.
+/// `genre`/`musicFolderId` ne sont pas indexés en v1 (dégradation propre).
+async fn get_random_songs(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let size = params
+        .get("size")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(10)
+        .max(1);
+    let from_year = params.get("fromYear").and_then(|v| v.parse::<i64>().ok());
+    let to_year = params.get("toYear").and_then(|v| v.parse::<i64>().ok());
+    // Aléa : seedé depuis OsRng en production (injecté dans les tests du moteur).
+    let mut seed = [0u8; 8];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    let songs = state
+        .query
+        .random_songs(size, from_year, to_year, u64::from_le_bytes(seed))
+        .await?;
+    Ok(Json(subsonic::ok(json!({
+        "randomSongs": {
+            "song": songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
+        }
+    }))))
+}
+
+/// `getMusicFolders` : servi **localement** — le Hub expose un unique
+/// dossier racine virtuel (id `0`) nommé d'après le cluster du manifeste.
+async fn get_music_folders(State(state): State<AppState>) -> Json<Value> {
+    let name = state.registry.signed_manifest().manifest.cluster.clone();
+    Json(subsonic::ok(json!({
+        "musicFolders": { "musicFolder": [{ "id": "0", "name": name }] }
+    })))
+}
+
+/// `getPlaylists` : pas de playlists fédérées en v1 → liste vide **propre**
+/// (un serveur sans playlists répond une liste vide, pas une erreur).
+async fn get_playlists() -> Json<Value> {
+    Json(subsonic::ok(json!({ "playlists": { "playlist": [] } })))
+}
+
+/// `getGenres` : le genre n'est pas indexé en v1 → liste vide propre.
+async fn get_genres() -> Json<Value> {
+    Json(subsonic::ok(json!({ "genres": { "genre": [] } })))
+}
+
+/// `scrobble` (appelé par les clients à la lecture) : pas de statistiques
+/// fédérées en v1 → acquitté localement (`ok`), tracé en debug.
+async fn scrobble(Query(params): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    let id = params
+        .get("id")
+        .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
+    let submission = params
+        .get("submission")
+        .map(String::as_str)
+        .unwrap_or("true");
+    tracing::debug!(id, submission, "scrobble acquitté localement (v1)");
+    Ok(Json(subsonic::ok(json!({}))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    /// En relais, les headers hop-by-hop du membre ne sont jamais copiés dans
+    /// la réponse au client (un `transfer-encoding: chunked` recopié produirait
+    /// une réponse mal formée — « erreur réseau » côté client).
+    #[test]
+    fn forwardable_headers_exclut_les_hop_by_hop() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mpeg"));
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("24"));
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_static("bytes 0-9/24"),
+        );
+        headers.insert(
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        headers.insert(
+            header::HeaderName::from_static("keep-alive"),
+            HeaderValue::from_static("timeout=5"),
+        );
+        let kept: Vec<&str> = forwardable_headers(&headers)
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert!(kept.contains(&"content-type"));
+        assert!(kept.contains(&"content-length"));
+        assert!(kept.contains(&"content-range"));
+        for hop in ["transfer-encoding", "connection", "keep-alive"] {
+            assert!(!kept.contains(&hop), "hop-by-hop '{hop}' filtré");
+        }
+    }
+
+    /// La redirection de flux est un **302 Found** (attendu par les clients
+    /// Subsonic), pas un 307.
+    #[test]
+    fn redirect_302_est_un_found_avec_location() {
+        let resp = redirect_302("https://membre.example/rest/stream?id=so-1&subnetToken=x");
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        assert_eq!(
+            resp.headers().get(header::LOCATION).unwrap(),
+            "https://membre.example/rest/stream?id=so-1&subnetToken=x"
+        );
+    }
 }

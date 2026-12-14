@@ -27,14 +27,14 @@ async fn rest_inconnu_renvoie_erreur_subsonic_json_et_reste_soumis_a_auth() {
     // JSON subsonic-response status=failed (et pas de 404 HTML, sinon
     // resp.json() aurait paniqué dans get_json_status).
     let q = auth_q("alice", ALICE_PASS);
-    let url = format!("{hub}/rest/getMusicFolders.view?f=json&v=1.16.1&c=test&{q}");
+    let url = format!("{hub}/rest/getChatMessages.view?f=json&v=1.16.1&c=test&{q}");
     let (status, body) = get_json_status(&http, &url).await;
     assert_ne!(status, 404, "pas de 404 nu : {url}");
     assert_eq!(body["subsonic-response"]["status"], "failed");
     assert_eq!(body["subsonic-response"]["error"]["code"], 0);
 
     // Même endpoint SANS auth -> 401 code 40 (le fallback passe par require_auth).
-    let url = format!("{hub}/rest/getMusicFolders.view?f=json");
+    let url = format!("{hub}/rest/getChatMessages.view?f=json");
     let (status, body) = get_json_status(&http, &url).await;
     assert_eq!(status, 401);
     assert_eq!(body["subsonic-response"]["error"]["code"], 40);

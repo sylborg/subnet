@@ -423,8 +423,21 @@ impl OpenSubsonicClient {
     /// `stream` : flux audio d'un morceau (réponse binaire streamée).
     /// Forme canonique spec : `/rest/stream?id=...` (et non path param).
     pub async fn stream(&self, id: &str, range: Option<&str>) -> Result<reqwest::Response> {
-        self.binary("stream", &[("id", id.to_string())], range)
-            .await
+        self.stream_with(id, &[], range).await
+    }
+
+    /// `stream` avec paramètres additionnels forwardés tels quels au membre
+    /// (`maxBitRate`, `format`, `timeOffset`, `size`, `estimateContentLength`,
+    /// `converted` — transcodage demandé par le client final).
+    pub async fn stream_with(
+        &self,
+        id: &str,
+        extra: &[(&str, String)],
+        range: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        let mut params: Vec<(&str, String)> = vec![("id", id.to_string())];
+        params.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
+        self.binary("stream", &params, range).await
     }
 
     /// `getCoverArt` : image de couverture (binaire). Forme canonique : `/rest/getCoverArt?id=...`.
@@ -452,7 +465,15 @@ impl OpenSubsonicClient {
 
     /// URL de `stream` signée (auth token en query) — pour redirection 302.
     pub fn stream_url(&self, id: &str) -> Result<String> {
-        self.signed_url("stream", &[("id", id.to_string())])
+        self.stream_url_with(id, &[])
+    }
+
+    /// URL de `stream` signée avec paramètres additionnels (transcodage…)
+    /// embarqués dans la query — pour redirection 302.
+    pub fn stream_url_with(&self, id: &str, extra: &[(&str, String)]) -> Result<String> {
+        let mut params: Vec<(&str, String)> = vec![("id", id.to_string())];
+        params.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
+        self.signed_url("stream", &params)
     }
 
     /// URL de `getCoverArt` signée (auth token en query).

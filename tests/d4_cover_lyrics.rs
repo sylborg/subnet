@@ -35,7 +35,7 @@ async fn get_cover_art_membre_direct_renvoie_302_signee_puis_le_png() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 307, "302 signée vers le membre direct");
+    assert_eq!(resp.status(), 302, "302 signée vers le membre direct");
     let location = resp
         .headers()
         .get("location")
@@ -141,7 +141,7 @@ async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
         .unwrap();
     assert_eq!(
         resp.status(),
-        307,
+        302,
         "hors index : repli propriétaire → 302 signée"
     );
     let location = resp

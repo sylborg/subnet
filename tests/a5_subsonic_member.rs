@@ -359,7 +359,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 307, "302 signée (membre direct)");
+    assert_eq!(resp.status(), 302, "302 signée (membre direct)");
     let location = resp
         .headers()
         .get("location")
@@ -407,7 +407,7 @@ async fn stream_302_signed_then_followed_by_client() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 307, "302 signée (307 Temporary Redirect)");
+    assert_eq!(resp.status(), 302, "302 signée (302 Found)");
     let location = resp
         .headers()
         .get("location")

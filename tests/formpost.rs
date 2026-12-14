@@ -84,7 +84,7 @@ async fn post_form_sur_endpoint_inconnu_renvoie_erreur_subsonic_et_non_401() {
     let hub = hub().await;
     let form = format!("v=1.16.1&c=test&f=json&{}", alice_auth());
 
-    let (status, body) = post_form(&hub, "getMusicFolders", "", &form).await;
+    let (status, body) = post_form(&hub, "getChatMessages", "", &form).await;
 
     assert_eq!(status, 501, "credentials du corps vus par le fallback");
     assert_eq!(body["subsonic-response"]["status"], "failed");
