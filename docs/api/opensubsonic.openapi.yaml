@@ -16,7 +16,7 @@ info:
       (Navidrome, Gonic, Airsonic-Advanced, Ampache…) — tag `Socle OpenSubsonic`.
 
     Version d'API ciblée des deux côtés : **1.16.1** (`v=1.16.1`)
-    — `src/client/mod.rs:24`, `src/facade/subsonic.rs:6`.
+    — `src/client/mod.rs:30`, `src/facade/subsonic.rs:6`.
 
     ## Spec officielle (référence — non dupliquée ici)
 
@@ -32,21 +32,41 @@ info:
 
     - Réponses JSON enveloppées :
       `{"subsonic-response": {"status": "ok"|"failed", "version": "1.16.1", "error"?, ...payload}}`
-      — `src/facade/subsonic.rs:9-33`, `src/client/mod.rs:80-123`.
-    - Paramètres communs à chaque appel : `v` (version), `c` (nom du client,
-      `subnet/<version>`, `src/client/mod.rs:144`), `f=json`
-      — `src/client/mod.rs:153-161`.
-    - Authentification : token legacy `u` + `s` + `t = md5hex(password + salt)`
-      **ou** apiKey OpenSubsonic (`apiKey` en query **et** header
-      `x-open-subsonic-api-key`) — `src/client/auth.rs:10-18, 52-71`,
-      `src/client/mod.rs:26`. L'auth HTTP Basic de la spec n'est pas utilisée
-      par le client Hub en v1.
+      — `src/facade/subsonic.rs:9-33`, `src/client/mod.rs:95-144`.
+    - Paramètres communs à chaque appel du client Hub vers un membre : `v`
+      (version), `c` (nom du client, `subnet/<version>`,
+      `src/client/mod.rs:189`), `f=json` — `src/client/mod.rs:198-206`.
+    - Authentification **client Hub → membre** (compte de service) : token
+      legacy `u` + `s` + `t = md5hex(password + salt)` **ou** apiKey
+      OpenSubsonic, **en query uniquement** (plus de header
+      `x-open-subsonic-api-key`, retiré — anti-SSRF #37) —
+      `src/client/auth.rs:6-19,50-59`. L'auth HTTP Basic de la spec n'est pas
+      utilisée par le client Hub en v1.
+    - Authentification **client final → facade** : **obligatoire sur toutes
+      les routes `/rest/*`** (middleware `require_auth`,
+      `src/facade/router.rs:32-37,76-80,87-100`). Credentials acceptés, lus
+      dans la query string uniquement (`src/facade/router.rs:92`) :
+      `apiKey` (prioritaire), sinon `u` + `p` (mot de passe hex, préfixe
+      `enc:` accepté), sinon `u` + `s` + `t` — `src/identity/mod.rs:95-131`.
+      Le `u` seul n'authentifie jamais (`src/identity/mod.rs:102-103`). Échec
+      → HTTP `401`, code Subsonic `40` (`src/error.rs:53-57`). Utilisateurs
+      déclarés dans `[[users]]` de la config (`config.example.toml:54-66`).
+    - Toute route `/rest/*` non listée ici répond (après authentification)
+      HTTP `501`, enveloppe `failed` code `0` — jamais une page 404 HTML —
+      `src/facade/router.rs:71-79,186-191`.
     - Codes d'erreur Subsonic : `0` générique, `10` paramètre requis manquant,
       `20` client obsolète, `40` credentials invalides, `50` non autorisé,
-      `60` essai terminé, `70` donnée introuvable — `src/client/mod.rs:29-37`.
+      `60` essai terminé, `70` donnée introuvable — `src/client/mod.rs:33-41`.
     - **IDs exposés par la facade : IDs composés avec provenance**
       `membre.idLocal` (ex. `navidrome1.tr-42`) ; un `idLocal` ne circule jamais
-      « nu » — `src/domain.rs:3-37,86`, invariant `docs/ai/invariants.md` §1.
+      « nu » — `src/domain.rs:1-31,86-93`, invariant `docs/ai/invariants.md` §1
+      (exception connue : `getLyrics`, voir « À vérifier par un humain » §5).
+    - **Browse et recherche servis depuis l'index global** (aucun membre
+      contacté) : `getArtists`, `getArtist`, `getAlbumList`, `getAlbumList2`,
+      `getAlbum`, `search3` — `src/facade/from_index.rs:1-5`,
+      `src/facade/router.rs:203-339`. Chaque contenu présent sur plusieurs
+      membres n'apparaît qu'une fois (occurrence représentative du groupe de
+      réconciliation MBID/heuristique) — `src/query/engine.rs:93-144,192-305`.
 
     ## Lecture de ce fichier
 
@@ -56,46 +76,108 @@ info:
 
     ## À vérifier par un humain
 
-    1. `search3` de la **facade** renvoie `searchResult3` avec `artists`/`albums`
-       comme **tableaux de noms (string)** et `songs` comme entrées d'index —
-       la spec attend `artist: ArtistID3[]`, `album: AlbumID3[]`,
-       `song: Child[]`. Divergence code/spec à confirmer (volontaire en v1 ?)
-       — `src/query/engine.rs:11-16,27-47`, `src/facade/router.rs:52-73`.
-    2. L'authentification des clients sur la **facade** n'est que partiellement
-       visible : seul le paramètre `u` est lu en v1 (défaut `anonymous`) —
-       `src/facade/router.rs:106-111`. Le contrôle de token/apiKey côté facade
-       n'a pas été trouvé dans le code relu.
-    3. `/rest/stream/{id}` (path param) + `subnetToken` est une **extension propre
-       au Hub** pour la redirection 302 signée vers le membre
-       (`{membre}/rest/stream/{idLocal}?subnetToken=…`) — `src/stream/router.rs:59-63`.
-       La forme canonique spec reste `/rest/stream?id=…`.
-    4. `download` est un alias de `stream` en v1 — `src/facade/router.rs:33`.
-    5. Port d'écoute par défaut `4533` — `config.example.toml:4` (à confirmer
-       contre `src/config.rs`).
+    ### Divergences connues code ↔ spec/invariants (signalées, non corrigées)
+
+    1. **#58 (SEC-N5) — credentials du compte de service dans l'URL 302.**
+       Pour un membre `transport = "direct"`, `stream`, `download` et
+       `getCoverArt` répondent `302` vers
+       `{membre}/rest/{stream|getCoverArt}?v=…&c=…&f=json&<u/s/t ou apiKey du compte de service>&id=<idLocal>[&size=…]&subnetToken=…`
+       — `src/stream/router.rs:47-73,77-95`, `src/client/mod.rs:198-206,324-329,454-465`.
+       Le `subnetToken` n'est vérifié par personne (`StreamToken::verify`,
+       `src/stream/token.rs:46`, n'est appelé nulle part hors tests). Viole
+       invariants §3 (jeton perpétuel exposé). `docs/ai/architecture.md` §2.4
+       (révision du 2026-12-13) prévoit que le mode `direct` soit **refusé au
+       chargement du manifeste** : ce refus n'est **pas implémenté**,
+       `transport: direct` est accepté (`src/registry/manifest.rs:82-83,229-270`,
+       `src/registry/member.rs:17-22`).
+    2. **`getLyrics` retransmet le credential final `p`** au membre :
+       `RESERVED_PARAMS` exclut `u`/`s`/`t`/`apiKey` mais pas `p`
+       (`src/facade/proxy.rs:34`) alors que la facade accepte l'auth `u`+`p`
+       (`src/identity/mod.rs:116-124`) ; `forward_params` est appelé tel quel
+       (`src/facade/router.rs:474-477`). Viole invariants §3 (« jamais de
+       retransmission des credentials finaux »). Aucune issue trouvée pour ce
+       point.
+    3. **`getLyrics` ne suit pas la spec OpenSubsonic** : la facade exige `id`
+       et conditionne la route à une extension nommée `lyrics`
+       (`src/facade/router.rs:460-466`). Dans la spec, `getLyrics` (noyau
+       Subsonic 1.2.0) prend `artist`/`title`
+       (<https://opensubsonic.github.io/docs/endpoints/getlyrics/>), et les
+       paroles par id relèvent de l'extension `songLyrics` /
+       `getLyricsBySongId`
+       (<https://opensubsonic.github.io/docs/extensions/songlyrics/>). Face à
+       des membres conformes, la route répond donc toujours `501`.
+    4. **#51 (D8) — IDs nus** : `rewrite_ids` laisse passer tel quel un id
+       local contenant `.` (simple warning, `src/facade/proxy.rs:52-59`).
+       Seul `getLyrics` l'utilise encore (`src/facade/router.rs:478`).
+    5. **#49 (D6) et #50 (D7)** : les chemins de code visés n'existent plus
+       sur main — `merge_artists` a disparu et la facade ne fait plus de
+       fan-out multi-membres (browse/recherche sur l'index ; seul `getLyrics`
+       appelle un membre, un seul : `src/facade/router.rs:467-477`). Les
+       issues restent ouvertes : à clore ou à re-cadrer.
+    6. **`getOpenSubsonicExtensions`** annonce l'union des extensions des
+       membres disponibles (`src/registry/mod.rs:142-163`), y compris des
+       extensions que la facade n'implémente pas (ex. `songLyrics`,
+       `formPost`, `transcodeOffset` si un membre les annonce). Invariant
+       `docs/ai/architecture.md` §3 : « Extensions optionnelles exposées par
+       la facade seulement si couvertes ».
+
+    ### Non confirmé / à arbitrer
+
+    7. `getAlbumList` (sans `2`) renvoie des objets au format `AlbumID3`
+       (`name`, sans `isDir`/`title`) sous `albumList.album`
+       (`src/facade/router.rs:250-254,278-282`, `src/facade/from_index.rs:47-60`) ;
+       la spec attend des `Child` (vue dossiers). Volontaire en v1 ?
+    8. `getAlbumList`/`getAlbumList2` : `type` est ignoré sauf
+       `alphabeticalByName` (autres critères → tri `(artiste, nom)`) ; sans
+       `size`, **tous** les albums sont renvoyés (spec : défaut 10, max 500) ;
+       `fromYear`/`toYear`/`genre`/`musicFolderId` ignorés —
+       `src/facade/router.rs:235-283`, `src/query/engine.rs:210-224`.
+    9. `getArtists` annonce `ignoredArticles: "The"` sans l'appliquer au
+       regroupement alphabétique (`src/facade/from_index.rs:84-100`).
+    10. `getAlbum` trie les morceaux par id local, pas par `track`/disque
+        (`src/query/engine.rs:286-304`).
+    11. Auth de la facade lue **uniquement dans la query string**
+        (`src/facade/router.rs:92`) : un client qui poste ses credentials en
+        `application/x-www-form-urlencoded` (extension `formPost`) reçoit
+        `401`.
+    12. Formes **propres au Hub** (hors spec) : `/rest/stream/{id}`,
+        `/rest/download/{id}`, `/rest/getCoverArt/{id}`
+        (`src/facade/router.rs:63-68`). À l'inverse, la forme canonique
+        `/rest/download?id=…` et `/rest/download.view` ne sont **pas** routées
+        (→ `501`, `src/facade/router.rs:64-65,76-79`) ; `/rest/stream.view`
+        non plus (`src/facade/router.rs:62-63`).
+    13. Les liens `opensubsonic.netlify.app` ci-dessus répondent `301` vers
+        `opensubsonic.github.io` (constaté le 2026-12-14) : à mettre à jour ?
   license:
     name: Voir LICENSE à la racine du dépôt.
 servers:
   - url: "http://localhost:4533"
-    description: Facade du Hub (listen_addr par défaut, config.example.toml:4)
-  - url: "https://navidrome-maison.example.tld"
-    description: Exemple de serveur membre OpenSubsonic (config.example.toml:28-34)
+    description: >-
+      Facade du Hub (listen_addr de config.example.toml:9 ; aucun défaut dans
+      le code, champ obligatoire src/config.rs:18)
+  - url: "https://nd.example.tld"
+    description: Exemple de serveur membre OpenSubsonic (manifest.example.json:7-9)
+security:
+  - subsonicApiKeyQuery: []
+  - subsonicToken: []
+  - subsonicPassword: []
 tags:
   - name: Facade Hub
     description: >-
       Endpoints exposés par le Hub aux applications clientes Subsonic/OpenSubsonic.
-      source: src/facade/router.rs:21-35
+      source: src/facade/router.rs:32-85
   - name: Socle OpenSubsonic
     description: >-
       Endpoints OpenSubsonic consommés par le Hub sur chaque membre du cluster
-      (client typé). source: src/client/mod.rs:260-368
+      (client typé). source: src/client/mod.rs:331-465
 paths:
   /rest/ping:
     get:
       tags: [Facade Hub]
       operationId: facadePing
       summary: Santé + version du Hub (forme sans `.view` acceptée aussi).
-      # source: src/facade/router.rs:23,38-43
-      x-source: "src/facade/router.rs:23,38-43"
+      # source: src/facade/router.rs:38,168-173
+      x-source: "src/facade/router.rs:38,168-173"
       responses:
         "200":
           description: "Enveloppe `ok` avec `serverVersion` et `openSubsonic: true`."
@@ -109,13 +191,15 @@ paths:
                   version: "1.16.1"
                   serverVersion: 0.1.0
                   openSubsonic: true
+        "401":
+          $ref: "#/components/responses/SubsonicError"
   /rest/ping.view:
     get:
       tags: [Facade Hub, Socle OpenSubsonic]
       operationId: pingView
       summary: "`ping` canonique (`.view`). Côté Hub : facade ; côté membres : sonde de santé."
-      # source: src/facade/router.rs:24 ; src/client/mod.rs:260-262
-      x-source: "src/facade/router.rs:24 ; src/client/mod.rs:260-262"
+      # source: src/facade/router.rs:39,168-173 ; src/client/mod.rs:333-336
+      x-source: "src/facade/router.rs:39,168-173 ; src/client/mod.rs:333-336"
       responses:
         "200":
           description: Enveloppe `ok` (payload vide côté client, `serverVersion` + `openSubsonic` côté facade).
@@ -123,13 +207,44 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SubsonicResponse"
+  /rest/getLicense.view:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetLicense
+      summary: Licence — servie localement, toujours valide (forme sans `.view` acceptée aussi).
+      description: |-
+        Pseudo-endpoint système répondu par le Hub sans contacter aucun
+        membre. source: src/facade/router.rs:40-41,175-184
+      # source: src/facade/router.rs:40-41,175-184
+      x-source: "src/facade/router.rs:40-41,175-184"
+      responses:
+        "200":
+          description: "Enveloppe `ok` avec `license: {valid: true}`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+              example:
+                subsonic-response:
+                  status: ok
+                  version: "1.16.1"
+                  license:
+                    valid: true
+        "401":
+          $ref: "#/components/responses/SubsonicError"
   /rest/getOpenSubsonicExtensions:
     get:
       tags: [Facade Hub]
       operationId: facadeGetOpenSubsonicExtensions
       summary: Capacités OpenSubsonic agrégées du cluster (découverte des extensions supportées).
-      # source: src/facade/router.rs:25-28,45-50
-      x-source: "src/facade/router.rs:25-28,45-50"
+      description: |-
+        Union des extensions annoncées par les membres **disponibles**
+        (`up`/`degraded`), versions fusionnées et triées ; liste vide si aucun
+        membre n'en annonce (facade Subsonic noyau 1.13+). Forme `.view`
+        servie aussi. Voir « À vérifier par un humain » §6.
+        source: src/facade/router.rs:42-49,193-201 ; src/registry/mod.rs:142-163
+      # source: src/facade/router.rs:42-49,193-201 ; src/registry/mod.rs:142-163
+      x-source: "src/facade/router.rs:42-49,193-201 ; src/registry/mod.rs:142-163"
       responses:
         "200":
           description: Enveloppe `ok` avec `openSubsonicExtensions`.
@@ -144,13 +259,15 @@ paths:
                   openSubsonicExtensions:
                     - name: apiKeyAuthentication
                       versions: [1]
+        "401":
+          $ref: "#/components/responses/SubsonicError"
   /rest/getOpenSubsonicExtensions.view:
     get:
-      tags: [Socle OpenSubsonic]
+      tags: [Facade Hub, Socle OpenSubsonic]
       operationId: getOpenSubsonicExtensionsView
-      summary: Capacités annoncées par un membre (forme canonique `.view`).
-      # source: src/client/mod.rs:343-354
-      x-source: "src/client/mod.rs:343-354"
+      summary: "Capacités (forme canonique `.view`). Facade : comme la forme sans `.view` ; membre : capacités annoncées."
+      # source: src/facade/router.rs:46-49 ; src/client/mod.rs:440-451
+      x-source: "src/facade/router.rs:46-49 ; src/client/mod.rs:440-451"
       responses:
         "200":
           description: "Enveloppe `ok` avec `openSubsonicExtensions: [{name, versions[]}]`."
@@ -160,11 +277,19 @@ paths:
                 $ref: "#/components/schemas/SubsonicResponse"
   /rest/getArtists.view:
     get:
-      tags: [Socle OpenSubsonic]
+      tags: [Facade Hub, Socle OpenSubsonic]
       operationId: getArtistsView
-      summary: Liste des artistes d'un membre (index alphabétique), pour le scan de l'index global.
-      # source: src/client/mod.rs:267-275 ; modèle src/client/models.rs:23-42
-      x-source: "src/client/mod.rs:265-272 ; src/client/models.rs:12-41"
+      summary: Liste des artistes (index alphabétique). Forme sans `.view` acceptée par la facade.
+      description: |-
+        - **Facade Hub** : servi depuis l'index global — artistes du cluster
+          dédoublonnés, triés par nom, groupés par première lettre (`#` pour
+          les non-alphabétiques), IDs composés, `albumCount` omis.
+          source: src/facade/router.rs:50-51,203-212 ;
+          src/facade/from_index.rs:32-44,84-101 ; src/query/engine.rs:192-209
+        - **Socle** : scan de l'index global sur chaque membre.
+          source: src/client/mod.rs:338-345 ; src/client/models.rs:17-45
+      # source: src/facade/router.rs:50-51,203-212 ; src/client/mod.rs:338-345
+      x-source: "src/facade/router.rs:50-51,203-212 ; src/client/mod.rs:338-345 ; src/client/models.rs:17-45"
       responses:
         "200":
           description: "Enveloppe `ok` avec `artists: {ignoredArticles, index: [{name, artist[]}]}`."
@@ -172,27 +297,79 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SubsonicResponse"
+  /rest/getArtist.view:
+    get:
+      tags: [Facade Hub, Socle OpenSubsonic]
+      operationId: getArtistView
+      summary: Détail d'un artiste + ses albums. Forme sans `.view` acceptée par la facade.
+      description: |-
+        - **Facade Hub** : servi depuis l'index global — l'artiste + **ses
+          albums sur tout le cluster**, dédoublonnés, triés `(artiste, nom)`,
+          `albumCount` renseigné. `id` inconnu de l'index → `404`, code `70`.
+          source: src/facade/router.rs:52-53,214-233 ; src/query/engine.rs:263-284
+        - **Socle** : utilisé par le scan. source: src/client/mod.rs:347-357 ;
+          src/client/models.rs:112-124
+      # source: src/facade/router.rs:52-53,214-233 ; src/client/mod.rs:347-357
+      x-source: "src/facade/router.rs:52-53,214-233 ; src/client/mod.rs:347-357"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: Facade — ID composé `membre.idLocal` ; membre — id local.
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Enveloppe `ok` avec `artist: {id, name, coverArt, albumCount, album[]}`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "404":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getAlbumList.view:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetAlbumList
+      summary: Liste d'albums (vue legacy) — servie depuis l'index, mêmes règles que `getAlbumList2`. Forme sans `.view` acceptée.
+      description: |-
+        Même handler que `getAlbumList2`, réponse sous la clé `albumList`.
+        Divergence de format possible : voir « À vérifier par un humain » §7.
+        source: src/facade/router.rs:54-55,235-283
+      # source: src/facade/router.rs:54-55,235-283
+      x-source: "src/facade/router.rs:54-55,235-283"
+      parameters:
+        - $ref: "#/components/parameters/albumListType"
+        - $ref: "#/components/parameters/albumListSize"
+        - $ref: "#/components/parameters/albumListOffset"
+      responses:
+        "200":
+          description: "Enveloppe `ok` avec `albumList: {album: [...]}`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
   /rest/getAlbumList2.view:
     get:
-      tags: [Socle OpenSubsonic]
+      tags: [Facade Hub, Socle OpenSubsonic]
       operationId: getAlbumList2View
-      summary: Liste d'albums d'un membre selon un critère (`type`), pour le scan de l'index global.
-      # source: src/client/mod.rs:274-297
-      x-source: "src/client/mod.rs:274-297"
+      summary: Liste d'albums selon un critère (`type`). Forme sans `.view` acceptée par la facade.
+      description: |-
+        - **Facade Hub** : servi depuis l'index global — albums du cluster
+          dédoublonnés ; `type=alphabeticalByName` trie par nom, tout autre
+          critère est ramené au tri `(artiste, nom)` ; pagination
+          `size`/`offset` (sans `size` : tout). Voir « À vérifier par un
+          humain » §8. source: src/facade/router.rs:56-57,235-283 ;
+          src/query/engine.rs:210-224
+        - **Socle** : scan de l'index global, `type`/`size`/`offset` toujours
+          envoyés. source: src/client/mod.rs:371-394
+      # source: src/facade/router.rs:56-57,235-283 ; src/client/mod.rs:371-394
+      x-source: "src/facade/router.rs:56-57,235-283 ; src/client/mod.rs:371-394"
       parameters:
-        - name: type
-          in: query
-          required: true
-          schema:
-            $ref: "#/components/schemas/AlbumListType"
-        - name: size
-          in: query
-          required: true
-          schema: { type: integer, format: int32 }
-        - name: offset
-          in: query
-          required: true
-          schema: { type: integer, format: int32 }
+        - $ref: "#/components/parameters/albumListType"
+        - $ref: "#/components/parameters/albumListSize"
+        - $ref: "#/components/parameters/albumListOffset"
       responses:
         "200":
           description: "Enveloppe `ok` avec `albumList2: {album: [AlbumID3]}`."
@@ -200,19 +377,55 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SubsonicResponse"
+  /rest/getAlbum.view:
+    get:
+      tags: [Facade Hub, Socle OpenSubsonic]
+      operationId: getAlbumView
+      summary: Détail d'un album + ses morceaux. Forme sans `.view` acceptée par la facade.
+      description: |-
+        - **Facade Hub** : servi depuis l'index global — l'album + **ses
+          morceaux sur tout le cluster**, dédoublonnés, triés par id local,
+          `songCount` = nombre de morceaux renvoyés. `id` inconnu de l'index →
+          `404`, code `70`. source: src/facade/router.rs:58-59,285-304 ;
+          src/query/engine.rs:286-304
+        - **Socle** : utilisé par le scan. source: src/client/mod.rs:359-369 ;
+          src/client/models.rs:127-149
+      # source: src/facade/router.rs:58-59,285-304 ; src/client/mod.rs:359-369
+      x-source: "src/facade/router.rs:58-59,285-304 ; src/client/mod.rs:359-369"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: Facade — ID composé `membre.idLocal` ; membre — id local.
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Enveloppe `ok` avec `album: {id, name, artist, artistId, coverArt, songCount, song[]}`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "404":
+          $ref: "#/components/responses/SubsonicError"
   /rest/search3:
     get:
       tags: [Facade Hub]
       operationId: facadeSearch3
       summary: Recherche agrégée sur tout le cluster (index global pré-calculé, v1).
       description: |-
-        Recherche dans l'index global du Hub (pas de fan-out en v1).
-        **Divergence spec en v1** : `searchResult3.artists`/`albums` sont des
-        tableaux de noms (string), `songs` des entrées d'index — voir
-        « À vérifier par un humain » en tête de document.
-        source: src/facade/router.rs:29,52-73 ; src/query/engine.rs:27-47
-      # source: src/facade/router.rs:29,52-73
-      x-source: "src/facade/router.rs:29,52-73"
+        Recherche dans l'index global du Hub (aucun membre contacté) : LIKE
+        sur titre/artiste/album (jokers `%`/`_` échappés), un résultat par
+        groupe de réconciliation (occurrence représentative, membres `down`
+        exclus), limité par `artistCount`/`albumCount`/`songCount`.
+        `searchResult3` a la forme de la spec (`artist[]`, `album[]`, `song[]`),
+        IDs composés, sous-ensemble de champs (voir schémas `ArtistID3`,
+        `AlbumID3`, `Child`). Forme `.view` servie aussi.
+        source: src/facade/router.rs:60-61,306-339 ; src/query/engine.rs:93-144 ;
+        src/index/store/entries.rs:475-497 ; src/facade/from_index.rs:32-80
+      # source: src/facade/router.rs:60-61,306-339
+      x-source: "src/facade/router.rs:60-61,306-339 ; src/query/engine.rs:93-144"
       parameters:
         - name: query
           in: query
@@ -237,11 +450,11 @@ paths:
                 $ref: "#/components/schemas/SubsonicResponse"
   /rest/search3.view:
     get:
-      tags: [Socle OpenSubsonic]
+      tags: [Facade Hub, Socle OpenSubsonic]
       operationId: search3View
-      summary: Recherche sur un membre (forme canonique `.view` côté client Hub).
-      # source: src/client/mod.rs:304-328 ; modèle src/client/models.rs:90-94
-      x-source: "src/client/mod.rs:249-325 ; src/client/models.rs:107-116"
+      summary: "Recherche (forme canonique `.view`). Facade : comme `search3` ; membre : recherche du client Hub."
+      # source: src/facade/router.rs:61 ; src/client/mod.rs:396-421 ; modèle src/client/models.rs:152-160
+      x-source: "src/facade/router.rs:61 ; src/client/mod.rs:396-421 ; src/client/models.rs:152-160"
       parameters:
         - name: query
           in: query
@@ -269,14 +482,20 @@ paths:
       operationId: streamByQuery
       summary: Flux audio d'un morceau — forme canonique spec `?id=…`.
       description: |-
-        - **Facade Hub** : `id` est un **ID composé** `membre.idLocal` ; le Hub
-          répond soit `302` (redirection signée vers le membre joignable), soit
-          `200` (flux relayé via le Hub, membre derrière NAT ; `Range` supporté).
-          source: src/facade/router.rs:30,75-121 ; src/stream/router.rs:43-78
+        - **Facade Hub** : `id` est un **ID composé** `membre.idLocal` ; selon
+          le `transport` du membre propriétaire : `302` (membre `direct`) ou
+          `200`/`206` (flux relayé via le Hub, membre `relay` ; `Range`
+          transmis, statut et en-têtes du membre recopiés). Utilisateur Hub =
+          utilisateur authentifié, jamais le `u` brut.
+          **Divergence #58** : la `Location` de la 302 embarque les
+          credentials du compte de service — voir « À vérifier par un
+          humain » §1.
+          source: src/facade/router.rs:62,341-352,364-383,524-535 ;
+          src/stream/router.rs:59-73
         - **Socle** : appel binaire au membre, `id` = id local Subsonic,
-          `Range` transmis. source: src/client/mod.rs:327-330
-      # source: src/facade/router.rs:30,75-121 ; src/client/mod.rs:327-330
-      x-source: "src/facade/router.rs:30,75-121 ; src/client/mod.rs:327-330"
+          `Range` transmis. source: src/client/mod.rs:423-428
+      # source: src/facade/router.rs:62,341-352,364-383 ; src/client/mod.rs:423-428
+      x-source: "src/facade/router.rs:62,341-352,364-383 ; src/client/mod.rs:423-428"
       parameters:
         - name: id
           in: query
@@ -285,7 +504,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Flux binaire audio (relai via le Hub, ou flux direct côté membre).
+          description: Flux binaire audio (relai via le Hub, ou flux direct côté membre ; `206` si `Range`).
           headers:
             Content-Type:
               schema: { type: string, example: audio/flac }
@@ -293,28 +512,32 @@ paths:
             audio/*:
               schema: { type: string, format: binary }
         "302":
-          description: Redirection signée (facade, membre `transport = "direct"`) vers `{membre}/rest/stream/{idLocal}?subnetToken=…`.
+          description: >-
+            Redirection (facade, membre `transport = "direct"`) vers
+            `{membre}/rest/stream?v=…&c=…&f=json&<auth compte de service>&id=<idLocal>&subnetToken=…`
+            (src/client/mod.rs:198-206,324-329,453-456 ; src/stream/router.rs:47-56).
           headers:
             Location:
               schema: { type: string }
         "400":
           $ref: "#/components/responses/SubsonicError"
-        "403":
+        "401":
           $ref: "#/components/responses/SubsonicError"
         "404":
+          $ref: "#/components/responses/SubsonicError"
+        "502":
           $ref: "#/components/responses/SubsonicError"
   /rest/stream/{id}:
     get:
       tags: [Facade Hub]
       operationId: facadeStreamById
-      summary: Flux audio par ID composé en path — extension Hub (302 signée cible cette forme côté membre).
+      summary: Flux audio par ID composé en path — forme propre au Hub, même comportement que `stream?id=…`.
       description: |-
-        Extension propre au Hub : la cible de la redirection 302 signée est
-        `{membre}/rest/stream/{idLocal}?subnetToken=…`. Côté facade, `id` est
-        un ID composé `membre.idLocal`. source: src/facade/router.rs:35,95-102 ;
-        src/stream/router.rs:59-63
-      # source: src/facade/router.rs:31,87-94 ; src/stream/router.rs:59-63
-      x-source: "src/facade/router.rs:31,87-94 ; src/stream/router.rs:59-63"
+        Extension propre au Hub (hors spec) : alias de `/rest/stream?id=…`
+        avec l'ID composé `membre.idLocal` en path ; mêmes réponses (302 ou
+        relais). source: src/facade/router.rs:63,354-362
+      # source: src/facade/router.rs:63,354-362
+      x-source: "src/facade/router.rs:63,354-362"
       parameters:
         - name: id
           in: path
@@ -328,7 +551,7 @@ paths:
             audio/*:
               schema: { type: string, format: binary }
         "302":
-          description: Redirection signée vers le membre.
+          description: Redirection vers le membre (même `Location` que `stream?id=…`, divergence #58).
           headers:
             Location:
               schema: { type: string }
@@ -340,9 +563,13 @@ paths:
     get:
       tags: [Facade Hub]
       operationId: facadeDownload
-      summary: Téléchargement — alias de `stream` en v1.
-      # source: src/facade/router.rs:33
-      x-source: "src/facade/router.rs:33"
+      summary: Téléchargement — alias de `stream` en v1 (forme path uniquement).
+      description: |-
+        Même handler que `/rest/stream/{id}`. `/rest/download?id=…` et
+        `/rest/download.view` ne sont pas routés (→ `501`).
+        source: src/facade/router.rs:64-65
+      # source: src/facade/router.rs:64-65
+      x-source: "src/facade/router.rs:64-65"
       parameters:
         - name: id
           in: path
@@ -350,26 +577,37 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Flux binaire (relai) ou 302 signée, comme `stream`.
+          description: Flux binaire (relai) ou 302, comme `stream`.
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
         "302":
-          description: Redirection signée vers le membre.
+          description: Redirection vers le membre (divergence #58).
           headers:
             Location:
               schema: { type: string }
   /rest/getCoverArt:
     get:
-      tags: [Socle OpenSubsonic]
+      tags: [Facade Hub, Socle OpenSubsonic]
       operationId: getCoverArt
-      summary: Image de couverture d'un contenu (binaire), forme canonique `?id=…`.
-      # source: src/client/mod.rs:333-341
-      x-source: "src/client/mod.rs:333-341"
+      summary: Image de couverture d'un contenu (binaire), forme canonique `?id=…` (`.view` acceptée par la facade).
+      description: |-
+        - **Facade Hub** : routé via le routeur de flux vers l'occurrence
+          représentative du groupe (index) ; id hors index → membre
+          propriétaire (`503` s'il est indisponible). `302` si le membre
+          retenu est `direct` (vers `{membre}/rest/getCoverArt?…&id=<idLocal>[&size=…]&subnetToken=…`,
+          divergence #58), relais sinon.
+          source: src/facade/router.rs:66-67,385-400,411-448 ;
+          src/stream/router.rs:75-95,107-119 ; src/client/mod.rs:458-465
+        - **Socle** : appel binaire au membre. source: src/client/mod.rs:430-438 ;
+          src/stream/relay.rs:31-47
+      # source: src/facade/router.rs:66-67,385-448 ; src/client/mod.rs:430-438
+      x-source: "src/facade/router.rs:66-67,385-448 ; src/client/mod.rs:430-438"
       parameters:
         - name: id
           in: query
           required: true
+          description: Facade — ID composé `membre.idLocal` ; membre — id local.
           schema: { type: string }
         - name: size
           in: query
@@ -382,20 +620,125 @@ paths:
           content:
             image/*:
               schema: { type: string, format: binary }
-  /notify:
-    post:
+        "302":
+          description: Redirection vers le membre (facade, membre `direct`).
+          headers:
+            Location:
+              schema: { type: string }
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "404":
+          $ref: "#/components/responses/SubsonicError"
+        "503":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getCoverArt/{id}:
+    get:
       tags: [Facade Hub]
-      operationId: notify
-      summary: Endpoint de fédération — un membre notifie le Hub d'un scan terminé (déclenche un rescan de l'index).
-      # source: src/facade/router.rs:34,123-128
-      x-source: "src/facade/router.rs:34,123-128"
+      operationId: facadeGetCoverArtById
+      summary: Couverture par ID composé en path — forme propre au Hub, même comportement que `getCoverArt?id=…`.
+      # source: src/facade/router.rs:68,402-409
+      x-source: "src/facade/router.rs:68,402-409"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID composé `membre.idLocal`.
+          schema: { type: string }
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, format: int32 }
       responses:
         "200":
-          description: Enveloppe `ok` vide (`{}`).
+          description: Image binaire (relais).
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        "302":
+          description: Redirection vers le membre (divergence #58).
+          headers:
+            Location:
+              schema: { type: string }
+  /rest/getLyrics.view:
+    get:
+      tags: [Facade Hub, Socle OpenSubsonic]
+      operationId: facadeGetLyrics
+      summary: Paroles — servies seulement si un membre annonce l'extension `lyrics` (forme sans `.view` acceptée).
+      description: |-
+        Si aucun membre disponible n'annonce une extension nommée `lyrics` :
+        `501`, code `0`, aucun membre contacté. Sinon la requête est acheminée
+        (`getLyrics.view`) au membre propriétaire de l'`id` s'il annonce
+        `lyrics`, sinon au premier membre sain qui l'annonce ; paramètres du
+        client forwardés (hors `u`/`s`/`t`/`apiKey`/`v`/`c`/`f`/`subnetToken`),
+        `id` remplacé par l'id local, IDs de la réponse recomposés.
+        **Divergences** : nom d'extension et paramètres hors spec, `p`
+        retransmis, IDs nus possibles — « À vérifier par un humain » §2-§4.
+        source: src/facade/router.rs:69-70,450-480 ; src/facade/proxy.rs:30-59
+      # source: src/facade/router.rs:69-70,450-480
+      x-source: "src/facade/router.rs:69-70,450-480 ; src/facade/proxy.rs:30-59"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: ID composé `membre.idLocal` (exigé par le code, hors spec).
+          schema: { type: string }
+      responses:
+        "200":
+          description: Enveloppe `ok`, payload du membre (IDs recomposés).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SubsonicResponse"
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "501":
+          $ref: "#/components/responses/SubsonicError"
+        "503":
+          $ref: "#/components/responses/SubsonicError"
+  /notify:
+    post:
+      tags: [Facade Hub]
+      operationId: notify
+      summary: Endpoint de fédération — un membre notifie le Hub d'un scan terminé (déclenche un ré-index ciblé de ce membre).
+      description: |-
+        Hors du middleware `/rest/*` : authentifié par `member` + `token`
+        (token `/notify` du membre déclaré dans le manifeste, résolu depuis
+        l'environnement, comparaison en temps constant). Idempotent : chaque
+        appel valide programme le même ré-index ciblé, en tâche de fond
+        (membre `down` → sauté). source: src/facade/router.rs:81-84,482-513 ;
+        src/registry/mod.rs:102-107 ; src/registry/manifest.rs:90-96 ;
+        src/app.rs:124-136
+      # source: src/facade/router.rs:83,482-513
+      x-source: "src/facade/router.rs:83,482-513"
+      security: []
+      parameters:
+        - name: member
+          in: query
+          required: true
+          description: Id du membre déclaré dans le manifeste.
+          schema: { type: string }
+        - name: token
+          in: query
+          required: true
+          description: Token `/notify` du membre.
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Enveloppe `ok` avec `notified: <member>` et `rescan: \"scheduled\"`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+              example:
+                subsonic-response:
+                  status: ok
+                  version: "1.16.1"
+                  notified: navidrome-maison
+                  rescan: scheduled
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "401":
+          $ref: "#/components/responses/SubsonicError"
 components:
   securitySchemes:
     subsonicToken:
@@ -404,73 +747,104 @@ components:
       name: t
       description: >-
         Auth token legacy Subsonic : `t = md5hex(password + salt)`, toujours
-        accompagnée des paramètres `u` (utilisateur) et `s` (salt).
-        source: src/client/auth.rs:52-62,73
+        accompagnée des paramètres `u` (utilisateur) et `s` (salt). Émise par
+        le client Hub, vérifiée par la facade.
+        source: src/client/auth.rs:50-59,68-72 ; src/identity/mod.rs:126-130
     subsonicApiKeyQuery:
       type: apiKey
       in: query
       name: apiKey
       description: >-
         Extension OpenSubsonic `apiKeyAuthentication` (auth machine-à-machine),
-        envoyée en query. source: src/client/auth.rs:52-62
-    subsonicApiKeyHeader:
+        envoyée en query uniquement (aucun header). Prioritaire côté facade.
+        source: src/client/auth.rs:14-18,57 ; src/identity/mod.rs:105-111
+    subsonicPassword:
       type: apiKey
-      in: header
-      name: x-open-subsonic-api-key
+      in: query
+      name: p
       description: >-
-        apiKey aussi envoyée en header (certains serveurs spec-only lisent le
-        header). source: src/client/mod.rs:26 ; src/client/auth.rs:64-71
+        **Facade uniquement** : auth legacy `u` + `p` (mot de passe
+        hex-encodé, préfixe `enc:` accepté, ex. Ultrasonic). Jamais émise par
+        le client Hub. source: src/identity/mod.rs:114-124
     subsonicBasic:
       type: http
       scheme: basic
       description: >-
         Prévu par la spec OpenSubsonic, **non utilisé** par le client Hub en v1
-        (seuls Token et ApiKey sont implémentés). source: src/client/auth.rs:10-18
+        ni par la facade (seuls Token, ApiKey et `p` sont implémentés).
+        source: src/client/auth.rs:6-19 ; src/identity/mod.rs:104-131
   parameters:
     paramV:
       name: v
       in: query
       required: true
-      description: "Version de l'API demandée (`1.16.1`). source: src/client/mod.rs:24,153-161"
+      description: "Version de l'API demandée (`1.16.1`). source: src/client/mod.rs:30,198-206"
       schema: { type: string, default: "1.16.1" }
     paramC:
       name: c
       in: query
       required: true
-      description: "Nom du client (`subnet/<version>`). source: src/client/mod.rs:144,153-161"
+      description: "Nom du client (`subnet/<version>`). source: src/client/mod.rs:189,198-206"
       schema: { type: string, example: "subnet/0.1.0" }
     paramF:
       name: f
       in: query
       required: true
-      description: "Format de réponse (`json`). source: src/client/mod.rs:153-161"
+      description: "Format de réponse (`json`). source: src/client/mod.rs:198-206"
       schema: { type: string, default: json, enum: [json] }
     paramU:
       name: u
       in: query
-      description: Nom d'utilisateur (auth token, ou identité côté facade en v1 — src/facade/router.rs:106-111).
+      description: "Nom d'utilisateur (auth token ou `p`) ; seul, il n'authentifie jamais côté facade. source: src/identity/mod.rs:102-103,112-113"
       schema: { type: string }
     paramS:
       name: s
       in: query
-      description: "Salt aléatoire de l'auth token. source: src/client/auth.rs:52-62"
+      description: "Salt aléatoire de l'auth token. source: src/client/auth.rs:22-27,52-56"
       schema: { type: string }
     paramT:
       name: t
       in: query
-      description: "Token = md5hex(password + salt). source: src/client/auth.rs:52-62,73"
+      description: "Token = md5hex(password + salt). source: src/client/auth.rs:30-42,68-72"
       schema: { type: string }
     paramApiKey:
       name: apiKey
       in: query
-      description: "Clé API OpenSubsonic (auth machine-à-machine). source: src/client/auth.rs:52-62"
+      description: "Clé API OpenSubsonic (auth machine-à-machine). source: src/client/auth.rs:57"
       schema: { type: string }
+    albumListType:
+      name: type
+      in: query
+      required: false
+      description: >-
+        Critère. Facade : seul `alphabeticalByName` change le tri (sinon tri
+        `(artiste, nom)`) ; socle : toujours envoyé.
+        source: src/facade/router.rs:256-267 ; src/client/mod.rs:384-390
+      schema:
+        $ref: "#/components/schemas/AlbumListType"
+    albumListSize:
+      name: size
+      in: query
+      required: false
+      description: "Taille de page. Facade : absent = tous les albums. source: src/facade/router.rs:274-277"
+      schema: { type: integer, format: int32 }
+    albumListOffset:
+      name: offset
+      in: query
+      required: false
+      description: "Décalage. Facade : défaut 0. source: src/facade/router.rs:269-273"
+      schema: { type: integer, format: int32 }
   responses:
     SubsonicError:
       description: >-
-        Enveloppe `failed` avec code d'erreur Subsonic. La facade mappe aussi un
-        statut HTTP (400/403/404/500/501/502 → code 0, sauf 403 → 70).
-        source: src/facade/subsonic.rs:25-33 ; src/error.rs:29-43
+        Enveloppe `failed` avec code d'erreur Subsonic. Correspondance de la
+        facade (HTTP → code) : 400 → 10 (paramètre manquant/id invalide) ou 0
+        (config) ; 401 → 40 (credentials) ; 403 → 70 (jeton de flux, non
+        atteignable en v1) ; 404 → 70 (id inconnu de l'index) ou 0 (membre
+        inconnu) ; 501 → 0 (non implémenté / route inconnue) ; 503 → 0 (aucun
+        membre sain) ; 502 → code renvoyé par le membre, ou 0 avec message
+        générique « erreur interne du Hub » (aucun détail interne) ; 500 → 0.
+        source: src/facade/subsonic.rs:24-33 ; src/error.rs:45-98
       content:
         application/json:
           schema:
@@ -478,7 +852,7 @@ components:
   schemas:
     SubsonicResponse:
       type: object
-      description: "Enveloppe standard de toute réponse JSON Subsonic/OpenSubsonic. source: src/client/mod.rs:80-123 ; src/facade/subsonic.rs:9-33"
+      description: "Enveloppe standard de toute réponse JSON Subsonic/OpenSubsonic. source: src/client/mod.rs:95-144 ; src/facade/subsonic.rs:9-33"
       required: [subsonic-response]
       properties:
         subsonic-response:
@@ -495,22 +869,33 @@ components:
               $ref: "#/components/schemas/SubsonicError"
             serverVersion:
               type: string
-              description: "Renvoyé par `ping` (facade). source: src/facade/router.rs:38-43"
+              description: "Renvoyé par `ping` (facade). source: src/facade/router.rs:168-173"
             openSubsonic:
               type: boolean
-              description: "`true` côté facade (`ping`). source: src/facade/router.rs:38-43"
+              description: "`true` côté facade (`ping`). source: src/facade/router.rs:168-173"
             openSubsonicExtensions:
               type: array
               items:
                 $ref: "#/components/schemas/OpenSubsonicExtension"
             searchResult3:
-              $ref: "#/components/schemas/SearchResult3Facade"
+              type: object
+              description: "Facade et socle : forme spec. source: src/facade/router.rs:332-338 ; src/client/models.rs:152-160"
+              properties:
+                artist:
+                  type: array
+                  items: { $ref: "#/components/schemas/ArtistID3" }
+                album:
+                  type: array
+                  items: { $ref: "#/components/schemas/AlbumID3" }
+                song:
+                  type: array
+                  items: { $ref: "#/components/schemas/Child" }
     SubsonicError:
       type: object
       description: >-
         Codes standard : 0 générique, 10 paramètre requis manquant, 20 client
         obsolète, 40 credentials invalides, 50 non autorisé, 60 essai terminé,
-        70 donnée introuvable. source: src/client/mod.rs:29-37
+        70 donnée introuvable. source: src/client/mod.rs:33-41
       required: [code, message]
       properties:
         code:
@@ -520,7 +905,7 @@ components:
           type: string
     OpenSubsonicExtension:
       type: object
-      description: "Extension OpenSubsonic annoncée par un serveur. source: src/client/models.rs:161-165"
+      description: "Extension OpenSubsonic annoncée par un serveur. source: src/client/models.rs:206-211"
       required: [name]
       properties:
         name:
@@ -530,60 +915,13 @@ components:
           type: array
           items: { type: integer }
           example: [1]
-    SearchResult3Facade:
-      type: object
-      description: >-
-        `searchResult3` servi par la **facade** en v1. Divergence spec : noms
-        `artists`/`albums` en tableaux de string et `songs` en entrées
-        d'index — src/query/engine.rs:11-16,27-47.
-      properties:
-        artists:
-          type: array
-          items: { type: string }
-        albums:
-          type: array
-          items: { type: string }
-        songs:
-          type: array
-          items:
-            $ref: "#/components/schemas/IndexEntry"
-    IndexEntry:
-      type: object
-      description: "Occurrence d'un contenu sur un membre, telle que servie dans `searchResult3.songs` (facade). source: src/index/model.rs:21-32"
-      required: [member, local_id, title, artist, album, match_status]
-      properties:
-        mbid:
-          type: string
-          nullable: true
-          description: musicBrainzId (pivot de réconciliation).
-        member:
-          type: string
-          example: navidrome1
-        local_id:
-          type: string
-          example: tr-42
-        title:
-          type: string
-        artist:
-          type: string
-        album:
-          type: string
-        year:
-          type: integer
-          nullable: true
-        match_status:
-          $ref: "#/components/schemas/MatchStatus"
-    MatchStatus:
-      type: string
-      enum: [exact_mbid, heuristic, weak_match]
-      description: "Statut de réconciliation d'une entrée d'index. source: src/index/model.rs:10-17"
     AlbumListType:
       type: string
       enum: [random, newest, highest, frequent, recent, starred, alphabeticalByName, alphabeticalByArtist, byGenre, byYear]
-      description: "Critère `type` de `getAlbumList2`. source: src/client/models.rs:43-77"
+      description: "Critère `type` de `getAlbumList2`. source: src/client/models.rs:48-77"
     ArtistID3:
       type: object
-      description: "Artiste (socle, champs lus par le client). source: src/client/models.rs:28-41"
+      description: "Artiste (socle, champs lus par le client). Facade : seulement `id`, `name`, `coverArt` (= id), `albumCount` (getArtist), `year`, `musicBrainzId`, IDs composés. source: src/client/models.rs:33-45 ; src/facade/from_index.rs:16-44"
       required: [id, name]
       properties:
         id: { type: string }
@@ -594,7 +932,7 @@ components:
         starred: { type: string, nullable: true }
     AlbumID3:
       type: object
-      description: "Album (socle, champs lus par le client). source: src/client/models.rs:82-105"
+      description: "Album (socle, champs lus par le client). Facade : seulement `id`, `name`, `artist`, `coverArt` (= id), `artistId`, `year`, `musicBrainzId` (+ `songCount` dans getAlbum), IDs composés. source: src/client/models.rs:87-109 ; src/facade/from_index.rs:46-60"
       required: [id, name]
       properties:
         id: { type: string }
@@ -610,7 +948,7 @@ components:
         starred: { type: string, nullable: true }
     Child:
       type: object
-      description: "Morceau (`Child`/`Song`, socle, champs lus par le client). source: src/client/models.rs:118-159"
+      description: "Morceau (`Child`/`Song`, socle, champs lus par le client). Facade : seulement `id`, `isDir: false`, `title`, `album`, `artist`, `parent`/`albumId`/`coverArt` (= album), `year`, `musicBrainzId`, IDs composés. source: src/client/models.rs:163-203 ; src/facade/from_index.rs:62-80"
       required: [id, title]
       properties:
         id: { type: string }
