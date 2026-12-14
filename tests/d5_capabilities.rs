@@ -23,12 +23,14 @@ use std::sync::atomic::Ordering;
 use subnet::registry::member::Transport;
 
 use common::{
-    get_json, get_json_status, http_no_redirect, hub_scanned, manifest_member, pure_credential,
-    rest, spawn_stub,
+    get_json, get_json_status, http_no_redirect, hub_scanned, manifest_member, open_credential,
+    pure_credential, rest, spawn_stub,
 };
 
 const ENV_OPEN: &str = "SUBNET_D5_TEST_OPEN_API_KEY";
 const ENV_PUR: &str = "SUBNET_D5_TEST_PUR_PASSWORD";
+const ENV_O1: &str = "SUBNET_D5_TEST_O1_API_KEY";
+const ENV_O2: &str = "SUBNET_D5_TEST_O2_API_KEY";
 
 fn extensions(body: &serde_json::Value) -> Vec<String> {
     body["subsonic-response"]["openSubsonicExtensions"]
@@ -137,6 +139,48 @@ async fn matrice_open_down_plus_d_extensions_et_lyrics_501_propre() {
         .unwrap();
     assert_eq!(songs.len(), 1);
     assert_eq!(songs[0]["id"], "pur.so-1", "représentant basculé sur pur");
+}
+
+/// Matrice, repli : `o1` (propriétaire de l'id) est down mais `o2` couvre
+/// `lyrics` → l'extension **reste annoncée** (union des membres sains) et
+/// `getLyrics` est servie par `o2` ; aucun appel n'est adressé à `o1` ;
+/// le noyau continue de répondre (dégradation propre, invariant §4).
+#[tokio::test]
+async fn matrice_repli_membre_couvrant_down_lyrics_servie_par_l_autre() {
+    let (url_o1, stub_o1) = spawn_stub(true).await;
+    let (url_o2, stub_o2) = spawn_stub(true).await;
+    let members = vec![
+        manifest_member("o1", &url_o1, open_credential(ENV_O1)),
+        manifest_member("o2", &url_o2, open_credential(ENV_O2)),
+    ];
+    let (hub, state) = hub_scanned(members, "d5-repli").await;
+    let http = http_no_redirect();
+
+    // `o1` tombe.
+    stub_o1.fail_ping.store(true, Ordering::SeqCst);
+    state.registry.refresh_health(&state.store).await;
+    let calls_o1_avant = stub_o1.called_endpoints().len();
+
+    // L'extension reste annoncée : `o2` la couvre.
+    let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
+    let exts = extensions(&body);
+    assert!(exts.contains(&"lyrics".to_string()), "{exts:?}");
+
+    // getLyrics id=o1.so-1 → repli sur o2, 200 ok.
+    let body = get_json(&http, &rest(&hub, "getLyrics", "id=o1.so-1")).await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert!(stub_o2
+        .called_endpoints()
+        .contains(&"getLyrics".to_string()));
+    assert_eq!(
+        stub_o1.called_endpoints().len(),
+        calls_o1_avant,
+        "aucun appel adressé au membre down"
+    );
+
+    // Noyau toujours servi.
+    let body = get_json(&http, &rest(&hub, "getArtists", "")).await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
 }
 
 /// Cluster 100% Subsonic pur (rôle Gonic sans annonce) : extensions vides,
