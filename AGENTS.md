@@ -28,6 +28,24 @@ sqlx directe), hmac/sha2 (jetons 302). MSRV: voir Cargo.toml.
   spec OpenSubsonic uniquement.
 - Invariants (manifeste acyclique, allowNested: false en v1,
   pas de retransmission des credentials finaux) : non négociables.
+- **KISS, DRY, Less is more** : la solution la plus simple qui marche ;
+  pas de duplication de logique (factoriser à la deuxième répétition réelle,
+  pas par anticipation) ; pas d'abstraction, d'option ni de dépendance
+  sans besoin présent. Supprimer vaut mieux qu'ajouter.
+
+## Tests (standard FIRST)
+- **Fast** : millisecondes ; stub HTTP local et SQLite en mémoire, jamais
+  de `sleep` ni de réseau réel.
+- **Independent** : aucun ordre ni état partagé entre tests ; chaque test
+  construit ses propres données (pas de fichier/port/base commun).
+- **Repeatable** : déterministe partout (CI, local, hors ligne) ; horloge,
+  aléa et ports injectés ou fixés.
+- **Self-validating** : assertions explicites, verdict pass/fail sans
+  lecture de logs.
+- **Timely** : écrit avec le code (ou avant) ; tout correctif de bug
+  arrive avec le test qui le reproduit.
+- Un test = un comportement, nom qui le décrit ; helpers de test partagés
+  (DRY) mais assertions lisibles dans le test lui-même.
 
 ## Rôles d'agents (docs/ai/agents/)
 Quand la tâche correspond à un rôle, suis le prompt correspondant :
