@@ -212,6 +212,30 @@ pub async fn get_json_status(http: &reqwest::Client, url: &str) -> (u16, Value) 
     (status, body)
 }
 
+/// Attend qu'une condition devienne vraie (poll 100 ms, timeout 5 s).
+pub async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
+    for _ in 0..50 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("timeout en attendant : {what}");
+}
+
+/// POST `/notify?{query}` sur le hub de test, retourne (status HTTP, body JSON).
+pub async fn post_notify(hub: &str, query: &str) -> (u16, Value) {
+    let http = reqwest::Client::new();
+    let resp = http
+        .post(format!("{hub}/notify?{query}"))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.json().await.unwrap();
+    (status, body)
+}
+
 // --- Helpers de construction de Hub de test (évite la duplication entre
 // --- suites : chaque suite `mod common;` embarque ces helpers) ---
 

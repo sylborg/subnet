@@ -15,14 +15,12 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
-
 use subnet::app::AppState;
 use subnet::domain::MemberId;
 use subnet::registry::manifest::{CredentialRef, ManifestMember, NotifyRef};
 use subnet::subsonic_stub::StubState;
 
-use common::{build_state, pure_credential, spawn_hub, spawn_stub};
+use common::{build_state, post_notify, pure_credential, spawn_hub, spawn_stub, wait_for};
 
 const ENV_NOTIFY_A: &str = "SUBNET_B4_TEST_NOTIFY_A";
 const ENV_NOTIFY_B: &str = "SUBNET_B4_TEST_NOTIFY_B";
@@ -71,29 +69,6 @@ async fn hub_two_members() -> (Arc<StubState>, Arc<StubState>, AppState, String)
     state.scan_now().await.expect("scan initial");
     let hub = spawn_hub(state.clone()).await;
     (stub_a, stub_b, state, hub)
-}
-
-/// Attend qu'une condition devienne vraie (poll 100 ms, timeout 5 s).
-async fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
-    for _ in 0..50 {
-        if cond() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("timeout en attendant : {what}");
-}
-
-async fn post_notify(hub: &str, query: &str) -> (u16, Value) {
-    let http = reqwest::Client::new();
-    let resp = http
-        .post(format!("{hub}/notify?{query}"))
-        .send()
-        .await
-        .unwrap();
-    let status = resp.status().as_u16();
-    let body = resp.json().await.unwrap();
-    (status, body)
 }
 
 /// Critère « ré-index ciblé au membre notifié » + authentifié :
