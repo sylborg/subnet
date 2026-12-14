@@ -36,6 +36,8 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/rest/ping", get(ping))
         .route("/rest/ping.view", get(ping))
+        .route("/rest/getLicense", get(get_license))
+        .route("/rest/getLicense.view", get(get_license))
         .route(
             "/rest/getOpenSubsonicExtensions",
             get(open_subsonic_extensions),
@@ -163,6 +165,17 @@ async fn ping(State(_state): State<AppState>) -> Json<Value> {
     Json(subsonic::ok(json!({
         "serverVersion": env!("CARGO_PKG_VERSION"),
         "openSubsonic": true
+    })))
+}
+
+/// `getLicense` : pseudo-endpoint système servi **localement** par le Hub
+/// (issue #13 / D1) — le Hub n'a pas de licence à vérifier : toujours valide.
+/// Un client Subsonic standard (Symfonium, Feishin…) appelle `ping` puis
+/// `getLicense` à la connexion : les deux répondent `ok` sans contacter
+/// aucun membre.
+async fn get_license() -> Json<Value> {
+    Json(subsonic::ok(json!({
+        "license": { "valid": true }
     })))
 }
 
