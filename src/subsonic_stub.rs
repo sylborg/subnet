@@ -34,6 +34,9 @@ use crate::client::auth::md5_hex;
 pub struct StubState {
     pub password: String,
     pub called: Mutex<Vec<String>>,
+    /// Requêtes reçues : (endpoint, paramètres query) — permet de vérifier ce
+    /// que le Hub forward réellement au membre (ex. jamais `p`, issue #70).
+    pub received: Mutex<Vec<(String, HashMap<String, String>)>>,
     pub fail_ping: AtomicBool,
     /// Mode OpenSubsonic : `getOpenSubsonicExtensions` répond une liste
     /// d'extensions et l'auth `apiKey` est acceptée (issue #6, B2).
@@ -80,6 +83,7 @@ impl StubState {
         Self {
             password: password.to_string(),
             called: Mutex::new(Vec::new()),
+            received: Mutex::new(Vec::new()),
             fail_ping: AtomicBool::new(false),
             open_subsonic: AtomicBool::new(false),
             fail_first_n: AtomicUsize::new(0),
@@ -98,6 +102,11 @@ impl StubState {
     /// Liste des endpoints appelés (nom sans `.view`), dans l'ordre.
     pub fn called_endpoints(&self) -> Vec<String> {
         self.called.lock().expect("mutex called").clone()
+    }
+
+    /// Requêtes reçues (endpoint, paramètres query), dans l'ordre.
+    pub fn received(&self) -> Vec<(String, HashMap<String, String>)> {
+        self.received.lock().expect("mutex received").clone()
     }
 
     /// Offsets demandés à `getAlbumList2`, dans l'ordre (pagination / reprise
@@ -303,6 +312,11 @@ async fn gate(
     params: &HashMap<String, String>,
 ) -> Option<Response> {
     state.record(endpoint);
+    state
+        .received
+        .lock()
+        .expect("mutex received")
+        .push((endpoint.to_string(), params.clone()));
     apply_latency(state).await;
     if params.get("v").is_none() || params.get("c").is_none() {
         return Some(failed(10, "paramètre v ou c requis"));

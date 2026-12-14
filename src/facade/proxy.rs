@@ -30,8 +30,9 @@ use crate::registry::member::Member;
 const ID_KEYS: [&str; 5] = ["id", "parent", "artistId", "albumId", "coverArt"];
 
 /// Paramètres réservés jamais forwardés vers un membre (auth du client final
-/// et params transverses remis par le client du membre).
-const RESERVED_PARAMS: [&str; 8] = ["u", "s", "t", "apiKey", "v", "c", "f", "subnetToken"];
+/// — y compris `p`, mot de passe clair ou `enc:<hex>` : invariant §3, issue
+/// #70 — et params transverses remis par le client du membre).
+const RESERVED_PARAMS: [&str; 9] = ["u", "s", "t", "p", "apiKey", "v", "c", "f", "subnetToken"];
 
 /// Paramètres du client final à forwarder tels quels vers le membre.
 pub fn forward_params(params: &HashMap<String, String>) -> Vec<(String, String)> {
@@ -227,6 +228,7 @@ mod tests {
             ("u", "alice"),
             ("s", "x"),
             ("t", "y"),
+            ("p", "enc:deadbeef"),
             ("apiKey", "k"),
             ("v", "1.16.1"),
             ("c", "feishin"),
