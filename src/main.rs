@@ -37,6 +37,10 @@ enum Commands {
     /// (découverte `ping` + `getOpenSubsonicExtensions`, issue #6) :
     /// santé, mode (OpenSubsonic / noyau 1.13+), version serveur, extensions.
     Members,
+    /// Statistiques de l'index global (issue #12 / C4) : albums/artistes par
+    /// membre, taux de couverture MBID, doublons inter-membres. **Lecture
+    /// seule de la base** : aucun membre n'est contacté.
+    Stats,
     /// Opérations sur le manifeste de cluster signé (JSON versionné, HMAC — issue #5).
     Manifest {
         #[command(subcommand)]
@@ -92,12 +96,16 @@ async fn main() -> Result<()> {
     let state = AppState::build(config).await?;
 
     // Premier passage de découverte santé/capacités (profils persistés en
-    // base, issue #6), puis scans périodiques en arrière-plan.
-    state.registry.refresh_health(&state.store).await;
+    // base, issue #6), puis scans périodiques en arrière-plan. `stats` est
+    // une lecture seule de la base : aucun membre n'est contacté (issue #12).
+    if !matches!(&cli.command, Some(Commands::Stats)) {
+        state.registry.refresh_health(&state.store).await;
+    }
 
     match &cli.command {
         Some(Commands::Scan) => return run_scan(&state).await,
         Some(Commands::Members) => return run_members(&state).await,
+        Some(Commands::Stats) => return run_stats(&state).await,
         _ => {}
     }
 
@@ -178,6 +186,14 @@ async fn run_members(state: &AppState) -> Result<()> {
         "{}",
         subnet::registry::profile::format_member_profiles(&profiles)
     );
+    Ok(())
+}
+
+/// `subnet stats` : statistiques de l'index global lues en base (issue #12 /
+/// C4) — aucun membre contacté, aucun appel réseau.
+async fn run_stats(state: &AppState) -> Result<()> {
+    let stats = state.store.index_stats().await?;
+    print!("{}", subnet::index::stats::format_index_stats(&stats));
     Ok(())
 }
 

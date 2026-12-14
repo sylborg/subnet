@@ -15,6 +15,7 @@ pub mod entity;
 mod entries;
 mod profiles;
 mod scans;
+mod stats;
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
