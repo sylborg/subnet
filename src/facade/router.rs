@@ -23,6 +23,7 @@ use crate::app::AppState;
 use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
+use crate::registry::member::Member;
 use crate::stream::router::StreamDecision;
 
 use super::from_index;
@@ -452,7 +453,9 @@ async fn cover_art_id(
 /// invariant §4 : sinon réponse « non supporté » propre, 501/code 0, et
 /// aucun appel hors capacité n'est tenté vers les membres). Quand elle est
 /// couverte, la requête est acheminée au membre propriétaire de l'id s'il
-/// annonce `lyrics`, sinon au premier membre sain qui l'annonce.
+/// annonce `lyrics`, sinon au premier membre sain qui l'annonce ; un membre
+/// qui répond en erreur (500/timeout) est sauté au profit du suivant
+/// (tolérance aux pannes partielles, issue #49 / D6, invariant §4).
 async fn get_lyrics(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -465,18 +468,36 @@ async fn get_lyrics(
     }
     let id = requested_id(&params)?;
     let members = state.registry.available_members().await;
-    let target = members
+    // Candidats ordonnés : le membre propriétaire de l'id d'abord, puis les
+    // autres membres sains couvrant `lyrics`. Un membre qui répond en
+    // erreur (500/timeout) est sauté : il ne fait pas tomber la requête
+    // (issue #49 / D6, invariant §4).
+    let mut candidates: Vec<Member> = members
         .iter()
-        .find(|m| m.id == id.member && m.supports("lyrics"))
-        .or_else(|| members.iter().find(|m| m.supports("lyrics")))
+        .filter(|m| m.supports("lyrics"))
         .cloned()
-        .ok_or(Error::NoHealthyMember)?;
+        .collect();
+    candidates.sort_by_key(|m| m.id != id.member);
+    if candidates.is_empty() {
+        return Err(Error::NoHealthyMember);
+    }
     let mut forward = proxy::forward_params(&params);
     forward.retain(|(k, _)| k != "id");
     forward.push(("id".to_string(), id.local.0));
-    let mut payload = target.client().call_raw("getLyrics.view", &forward).await?;
-    proxy::rewrite_ids(&mut payload, &target.id);
-    Ok(Json(subsonic::ok(payload)))
+    let mut last_err = None;
+    for target in &candidates {
+        match target.client().call_raw("getLyrics.view", &forward).await {
+            Ok(mut payload) => {
+                proxy::rewrite_ids(&mut payload, &target.id);
+                return Ok(Json(subsonic::ok(payload)));
+            }
+            Err(e) => {
+                tracing::warn!(member = %target.id, error = %e, "getLyrics : membre en échec, repli sur le suivant");
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(Error::Client(last_err.expect("candidats non vide")))
 }
 
 /// Endpoint de fédération (issue #8, B4) : un membre déclare qu'un scan a
