@@ -90,6 +90,8 @@ mod tests {
             album: "Album".into(),
             year: Some(2026),
             match_status: MatchStatus::ExactMbid,
+            entry_key: String::new(),
+            score: None,
         }
     }
 
@@ -222,6 +224,10 @@ mod tests {
             album: Set("Album".into()),
             year: Set(None),
             match_status: Set("bogus".into()),
+            entry_key: Set("heur:titre|artiste|-".into()),
+            score: Set(None),
+            title_norm: Set("titre".into()),
+            artist_norm: Set("artiste".into()),
             scan_id: Set("scan-x".into()),
         }
         .insert(&store.db)
@@ -276,6 +282,58 @@ mod tests {
         let res = store.search("100x", 100).await.unwrap();
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].title, "100x Coverage");
+    }
+
+    /// Lot contenant deux entrées sans MBID de même forme normalisée : la
+    /// seconde réutilise le cache de candidats du lot (`Entry::Occupied`) et
+    /// trouve la première comme candidat intra-lot — même `entry_key`,
+    /// score tracé des deux côtés.
+    #[tokio::test]
+    async fn upsert_batch_meme_cle_heur_dans_le_lot_candidat_intra_lot() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let mk = |local: &str, title: &str| IndexEntry {
+            mbid: None,
+            local_id: LocalId(local.into()),
+            title: title.into(),
+            artist: "Artiste A".into(),
+            year: Some(2020),
+            ..entry("nas", "x")
+        };
+        let a = mk("x-1", "Love Song");
+        let b = mk("x-2", "LÖVE song!"); // même forme normalisée
+        store
+            .upsert_batch(&[a, b], "scan-test")
+            .await
+            .expect("batch");
+
+        let fa = store
+            .find_by_composed(&ComposedId::new(
+                MemberId("nas".into()),
+                LocalId("x-1".into()),
+            ))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let fb = store
+            .find_by_composed(&ComposedId::new(
+                MemberId("nas".into()),
+                LocalId("x-2".into()),
+            ))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            fa.entry_key, fb.entry_key,
+            "même clé heuristique normalisée"
+        );
+        assert!(
+            fb.score.is_some_and(|s| s >= 0.99),
+            "candidat intra-lot scoré, score = {:?}",
+            fb.score
+        );
+        assert!(fa.score.is_some_and(|s| s >= 0.99));
     }
 
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.

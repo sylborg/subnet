@@ -1,5 +1,14 @@
 //! Table `index_entries` (index global) : requêtes par **query builder SeaORM
 //! typé** (plus de SQL brut) + conversions entity ↔ [`IndexEntry`].
+//!
+//! **Réconciliation à l'écriture** (issue #10 / C2) : [`IndexStore::upsert_batch`]
+//! calcule pour chaque entrée sa clé de regroupement `entry_key` (`mbid:<uuid>`
+//! ou `heur:<…>` normalisés), les formes normalisées `title_norm`/`artist_norm`,
+//! et pour les entrées sans MBID le **score** du meilleur candidat heuristique
+//! (titre/artiste/année normalisés) + le statut (`heuristic` / `weak_match`).
+
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 
 use sea_orm::sea_query::{ExprTrait, LikeExpr, OnConflict};
 use sea_orm::{
@@ -11,6 +20,7 @@ use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 
 use super::super::model::{IndexEntry, MatchStatus};
+use super::super::reconcile;
 use super::entity::index_entry;
 use super::IndexStore;
 
@@ -52,7 +62,8 @@ fn match_status_str(s: MatchStatus) -> &'static str {
 }
 
 /// Domaine → entity (insert/upsert), avec la génération de scan courante
-/// (`scan_id`, issue #9) — interne, jamais exposée dans l'API.
+/// (`scan_id`, issue #9) — interne, jamais exposée dans l'API. Les formes
+/// normalisées sont calculées ici (déterministes, ADR 0002).
 fn to_active_model(e: &IndexEntry, scan_id: &str) -> index_entry::ActiveModel {
     index_entry::ActiveModel {
         member: Set(e.member.to_string()),
@@ -63,6 +74,10 @@ fn to_active_model(e: &IndexEntry, scan_id: &str) -> index_entry::ActiveModel {
         album: Set(e.album.clone()),
         year: Set(e.year),
         match_status: Set(match_status_str(e.match_status).to_string()),
+        entry_key: Set(e.entry_key.clone()),
+        score: Set(e.score),
+        title_norm: Set(reconcile::normalize_text(&e.title)),
+        artist_norm: Set(reconcile::normalize_text(&e.artist)),
         scan_id: Set(scan_id.to_string()),
     }
 }
@@ -97,19 +112,25 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
         album: m.album,
         year: m.year,
         match_status,
+        entry_key: m.entry_key,
+        score: m.score,
     })
 }
 
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
 /// `scan_id` est aussi mise à jour : une entrée revue par le scan courant
 /// appartient à la génération courante (elle survivra à la purge par génération).
-const UPSERT_COLUMNS: [index_entry::Column; 7] = [
+const UPSERT_COLUMNS: [index_entry::Column; 11] = [
     index_entry::Column::Mbid,
     index_entry::Column::Title,
     index_entry::Column::Artist,
     index_entry::Column::Album,
     index_entry::Column::Year,
     index_entry::Column::MatchStatus,
+    index_entry::Column::EntryKey,
+    index_entry::Column::Score,
+    index_entry::Column::TitleNorm,
+    index_entry::Column::ArtistNorm,
     index_entry::Column::ScanId,
 ];
 
@@ -118,9 +139,81 @@ impl IndexStore {
         self.upsert_batch(std::slice::from_ref(e), scan_id).await
     }
 
+    /// Réconciliation d'un lot avant écriture (issue #10 / C2) : calcule
+    /// `entry_key`, et pour les entrées **sans MBID** le `score` du meilleur
+    /// candidat heuristique (titre/artiste/année normalisés) + le statut
+    /// (`heuristic`, ou `weak_match` sous le seuil). Candidats = entrées déjà
+    /// en base de même `(title_norm, artist_norm)` (lookup indexé, mis en
+    /// cache par clé pour le lot) + entrées du lot courant. L'entrée elle-même
+    /// est exclue des candidats.
+    async fn reconcile_batch(&self, entries: &mut [IndexEntry]) -> Result<()> {
+        // 1. Clé de regroupement déterministe ; index du lot par clé normalisée.
+        let mut lot_by_key: HashMap<(String, String), Vec<IndexEntry>> = HashMap::new();
+        for e in entries.iter_mut() {
+            if let Some(mbid) = &e.mbid {
+                e.entry_key = reconcile::mbid_entry_key(mbid);
+                e.score = None;
+                e.match_status = MatchStatus::ExactMbid;
+            } else {
+                e.entry_key = reconcile::heuristic_entry_key(&e.title, &e.artist, e.year);
+            }
+            let key = (
+                reconcile::normalize_text(&e.title),
+                reconcile::normalize_text(&e.artist),
+            );
+            lot_by_key.entry(key).or_default().push(e.clone());
+        }
+        // 2. Entrées sans MBID : meilleur score contre les candidats.
+        let mut base_cache: HashMap<(String, String), Vec<IndexEntry>> = HashMap::new();
+        for e in entries.iter_mut() {
+            if e.mbid.is_some() {
+                continue;
+            }
+            let key = (
+                reconcile::normalize_text(&e.title),
+                reconcile::normalize_text(&e.artist),
+            );
+            let base_cands = match base_cache.entry(key.clone()) {
+                Entry::Occupied(o) => o.get().clone(),
+                Entry::Vacant(v) => {
+                    let c = self.find_heuristic_candidates(&key.0, &key.1, 50).await?;
+                    v.insert(c).clone()
+                }
+            };
+            let is_self = |c: &IndexEntry| c.member == e.member && c.local_id == e.local_id;
+            let mut cands: Vec<&IndexEntry> = base_cands
+                .iter()
+                .chain(lot_by_key.get(&key).into_iter().flatten())
+                .filter(|c| !is_self(c))
+                .collect();
+            cands.dedup_by(|a, b| a.member == b.member && a.local_id == b.local_id);
+            let best = cands
+                .iter()
+                .map(|c| reconcile::similarity(e, c))
+                .fold(0.0_f64, f64::max);
+            if cands.is_empty() {
+                // Aucune occurrence similaire connue : entrée isolée, mode
+                // dégradé nominal (pas de MBID).
+                e.score = None;
+                e.match_status = MatchStatus::Heuristic;
+            } else if best >= reconcile::WEAK_MATCH_THRESHOLD {
+                e.score = Some(best);
+                e.match_status = MatchStatus::Heuristic;
+            } else {
+                // Match heuristique trouvé mais score sous le seuil :
+                // « match faible » tracé, à confirmer (critère C2).
+                e.score = Some(best);
+                e.match_status = MatchStatus::WeakMatch;
+            }
+        }
+        Ok(())
+    }
+
     /// Upsert d'un lot d'entrées dans **une seule transaction** (un commit
     /// pour tout le lot) : indispensable pour la perf du scan (~10k+ entrées).
     /// Toutes les entrées du lot reçoivent le `scan_id` courant.
+    /// La réconciliation (entry_key/score/statut, issue #10) est recalculée ici :
+    /// c'est le seul point d'écriture de l'index.
     pub async fn upsert_batch(&self, entries: &[IndexEntry], scan_id: &str) -> Result<()> {
         // Invariant (docs/ai/invariants.md §1) : la provenance stockée en base
         // respecte le schéma d'encodage — un segment invalide (vide, avec '.'
@@ -130,7 +223,9 @@ impl IndexStore {
                 Error::Config(format!("id composé non stockable en base : {err}"))
             })?;
         }
-        let models: Vec<index_entry::ActiveModel> = entries
+        let mut reconciled = entries.to_vec();
+        self.reconcile_batch(&mut reconciled).await?;
+        let models: Vec<index_entry::ActiveModel> = reconciled
             .iter()
             .map(|e| to_active_model(e, scan_id))
             .collect();
@@ -167,6 +262,47 @@ impl IndexStore {
     pub async fn find_by_mbid(&self, mbid: &MusicBrainzId) -> Result<Vec<IndexEntry>> {
         let rows = index_entry::Entity::find()
             .filter(index_entry::Column::Mbid.eq(mbid.to_string()))
+            .all(&self.db)
+            .await?;
+        rows.into_iter().map(entry_from_model).collect()
+    }
+
+    /// Toutes les occurrences d'un **groupe de réconciliation** (issue #10 :
+    /// doublons inter-membres, même `entry_key` — MBID ou clé heuristique).
+    /// Aucune fusion : chaque occurrence garde sa provenance `(member, local_id)`.
+    pub async fn find_by_entry_key(&self, entry_key: &str) -> Result<Vec<IndexEntry>> {
+        let rows = index_entry::Entity::find()
+            .filter(index_entry::Column::EntryKey.eq(entry_key))
+            .all(&self.db)
+            .await?;
+        rows.into_iter().map(entry_from_model).collect()
+    }
+
+    /// `entry_key` de l'occurrence désignée par son ID composé, si elle est
+    /// indexée — permet de requêter la provenance complète d'un contenu
+    /// (critère C2 « provenance requêtable »).
+    pub async fn entry_key_of(&self, id: &ComposedId) -> Result<Option<String>> {
+        let row = index_entry::Entity::find()
+            .filter(index_entry::Column::Member.eq(id.member.to_string()))
+            .filter(index_entry::Column::LocalId.eq(id.local.to_string()))
+            .one(&self.db)
+            .await?;
+        Ok(row.map(|m| m.entry_key))
+    }
+
+    /// Candidats du fallback heuristique (issue #10) : entrées de même
+    /// `(title_norm, artist_norm)`, via l'index composite
+    /// `(title_norm, artist_norm, year)` (ADR 0002 option 2).
+    pub async fn find_heuristic_candidates(
+        &self,
+        title_norm: &str,
+        artist_norm: &str,
+        limit: i64,
+    ) -> Result<Vec<IndexEntry>> {
+        let rows = index_entry::Entity::find()
+            .filter(index_entry::Column::TitleNorm.eq(title_norm))
+            .filter(index_entry::Column::ArtistNorm.eq(artist_norm))
+            .limit(limit as u64)
             .all(&self.db)
             .await?;
         rows.into_iter().map(entry_from_model).collect()

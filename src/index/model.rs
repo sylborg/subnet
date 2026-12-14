@@ -26,6 +26,14 @@ impl MatchStatus {
 }
 
 /// Une occurrence d'un contenu sur un membre du cluster.
+///
+/// - `entry_key` : clé de regroupement interne (issue #10 / C2, ADR 0002) :
+///   `mbid:<uuid>` si MBID, sinon `heur:<titre>|<artiste>|<année>` normalisés.
+///   Calculée à l'écriture par [`super::reconcile`], lue pour le
+///   dédoublonnage ; **jamais exposée** dans les réponses API
+///   (`#[serde(skip)]`).
+/// - `score` : score du match heuristique dans [0, 1] (None si `exact_mbid`)
+///   — tracé comme mode dégradé (invariant §5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexEntry {
     pub mbid: Option<MusicBrainzId>,
@@ -36,6 +44,9 @@ pub struct IndexEntry {
     pub album: String,
     pub year: Option<i64>,
     pub match_status: MatchStatus,
+    #[serde(skip)]
+    pub entry_key: String,
+    pub score: Option<f64>,
 }
 
 impl IndexEntry {

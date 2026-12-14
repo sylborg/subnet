@@ -28,9 +28,11 @@
 //!   un scan incrémental ne vide pas l'index du membre en début de parcours.
 //!
 //! Réconciliation par `musicBrainzId` quand présent ; sinon **fallback
-//! heuristique** (titre/artiste/année), entrée tracée `MatchStatus::Heuristic`
-//! = mode dégradé (invariant §5) — chemin nominal pour un membre Subsonic pur
-//! sans MBID.
+//! heuristique** (titre/artiste/année normalisés) avec score et statut
+//! « match faible » sous le seuil — calculés à l'écriture par le store
+//! (issue #10 / C2, module [`crate::index::reconcile`]) : le scan ne fait que
+//! poser les métadonnées brutes, `upsert_batch` calcule `entry_key`/`score`/
+//! `match_status`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -268,11 +270,12 @@ impl Scanner {
                 let mut entries = Vec::with_capacity(detail.song.len());
                 for song in &detail.song {
                     let mbid = song.music_brainz_id.clone().map(MusicBrainzId);
+                    // Hint ; `entry_key`/`score`/`match_status` définitifs sont
+                    // recalculés à l'upsert par réconciliation (issue #10 / C2) :
+                    // `exact_mbid` si MBID, sinon fallback heuristique tracé.
                     let match_status = if mbid.is_some() {
                         MatchStatus::ExactMbid
                     } else {
-                        // Pas de MBID (Subsonic pur) : fallback heuristique
-                        // titre/artiste/année, tracé mode dégradé.
                         MatchStatus::Heuristic
                     };
                     entries.push(IndexEntry {
@@ -287,6 +290,8 @@ impl Scanner {
                         album: song.album.clone().unwrap_or_else(|| detail.name.clone()),
                         year: song.year.or(detail.year),
                         match_status,
+                        entry_key: String::new(),
+                        score: None,
                     });
                 }
                 Ok(entries)
@@ -307,11 +312,17 @@ impl Scanner {
         out
     }
 
-    /// Scanne tous les membres **sains** du cluster. Un membre dégradé
-    /// (`ping` KO) est sauté : aucune requête ne lui est adressée, les requêtes
-    /// du Hub dégradent proprement (invariant §4).
+    /// Scanne tous les membres **sains** du cluster, dans l'**ordre du
+    /// manifeste** (déterministe — `Registry::members()` itère une `HashMap`,
+    /// et l'ordre de scan inter-membres a un effet observable : le score de
+    /// réconciliation heuristique de la première occurrence vue, issue #10).
+    /// Un membre dégradé (`ping` KO) est sauté : aucune requête ne lui est
+    /// adressée, les requêtes du Hub dégradent proprement (invariant §4).
     pub async fn scan_all(&self, registry: &Registry) -> Result<()> {
-        for member in registry.members().await {
+        let mut members = registry.members().await;
+        let order = registry.manifest_order();
+        members.sort_by_key(|m| order.iter().position(|x| x == &m.id).unwrap_or(usize::MAX));
+        for member in members {
             if !member.is_available() {
                 tracing::warn!(member = %member.id, "scan sauté : membre dégradé (ping KO)");
                 continue;

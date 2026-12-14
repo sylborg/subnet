@@ -827,5 +827,7 @@ fn entry(member: &str, local: &str) -> IndexEntry {
         album: "Al".into(),
         year: None,
         match_status: MatchStatus::Heuristic,
+        entry_key: String::new(),
+        score: None,
     }
 }
