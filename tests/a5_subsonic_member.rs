@@ -349,7 +349,9 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     assert_eq!(songs.len(), 3);
     assert_eq!(songs[0]["id"], "nas.so-1");
 
-    // getCoverArt (id composé) → binaire proxied.
+    // getCoverArt (id composé) → routé via le routeur de flux (issue #16) :
+    // membre direct → 302 signée vers le membre, puis le client suit et
+    // obtient le PNG.
     let resp = http
         .get(format!(
             "{hub}/rest/getCoverArt?id=nas.al-1&size=300&v=1.16.1&c=test&f=json&{auth}"
@@ -357,10 +359,31 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
         .send()
         .await
         .unwrap();
+    assert_eq!(resp.status(), 307, "302 signée (membre direct)");
+    let location = resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(location.contains("/rest/getCoverArt"), "{location}");
+    assert!(
+        location.contains("id=al-1") && location.contains("size=300"),
+        "{location}"
+    );
+    assert!(
+        location.contains("subnetToken="),
+        "jeton HMAC embarqué: {location}"
+    );
+    let resp = http.get(&location).send().await.unwrap();
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers().get("content-type").unwrap(), "image/png");
     let bytes = resp.bytes().await.unwrap();
-    assert!(bytes.starts_with(b"\x89PNG"), "cover PNG renvoyée");
+    assert!(
+        bytes.starts_with(b"\x89PNG"),
+        "cover PNG renvoyée après la 302"
+    );
 
     // Aucun appel hors noyau vers le membre.
     assert_core_only(&stub.called_endpoints());

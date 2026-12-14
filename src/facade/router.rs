@@ -65,6 +65,8 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/download/{id}", get(stream_by_id))
         .route("/rest/getCoverArt", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
+        .route("/rest/getLyrics", get(get_lyrics))
+        .route("/rest/getLyrics.view", get(get_lyrics))
         // Toute route `/rest/*` inconnue répond en JSON Subsonic propre
         // (erreur code 0) et non en 404 HTML illisible pour les clients.
         // NB axum 0.8 : route_layer ne couvre PAS le fallback -> le
@@ -379,45 +381,101 @@ async fn stream_id(
     }
 }
 
-/// `getCoverArt?id=<id composé>` : proxy binaire vers le membre propriétaire
-/// (les pochettes sont de petits flux ; pas de 302 nécessaire).
+/// `getCoverArt?id=<id composé>` : routé via le **routeur de flux** vers le
+/// membre retenu (issue #16 / D4) — 302 signée si le membre retenu est
+/// `direct`, relais via le Hub sinon. Le membre retenu est l'occurrence
+/// représentative du groupe de réconciliation (index) ; si l'id est inconnu
+/// de l'index (pas encore scanné), repli sur le membre propriétaire.
 async fn cover_art(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     let id = params
         .get("id")
         .cloned()
         .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
-    cover_art_id(state, &id, &params).await
+    cover_art_id(state, auth, &id, &params).await
 }
 
 async fn cover_art_by_id(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
-    cover_art_id(state, &id, &params).await
+    cover_art_id(state, auth, &id, &params).await
 }
 
 async fn cover_art_id(
     state: AppState,
+    auth: AuthUser,
     id: &str,
     params: &HashMap<String, String>,
 ) -> Result<Response> {
     let composed = id
         .parse::<ComposedId>()
         .map_err(|e| Error::BadRequest(format!("id invalide '{id}': {e}")))?;
-    let member = proxy::owner_member(&state, &composed).await?;
-    let mut extra: Vec<(&str, String)> = vec![("id", composed.local.0.clone())];
-    if let Some(size) = params.get("size") {
-        extra.push(("size", size.clone()));
+    let size = params.get("size").and_then(|v| v.parse::<u32>().ok());
+    // Membre retenu : occurrence représentative du groupe (index) ; repli sur
+    // le membre propriétaire si l'id est hors index ou si tous les membres
+    // du groupe sont down (owner_member → 503 propre dans ce cas).
+    let target = match state.query.occurrences_of(&composed).await {
+        Ok(occ) => match state.query.pick_source(occ).await {
+            Some(rep) => rep.composed_id(),
+            None => {
+                proxy::owner_member(&state, &composed).await?;
+                composed.clone()
+            }
+        },
+        Err(_) => {
+            proxy::owner_member(&state, &composed).await?;
+            composed.clone()
+        }
+    };
+    match state
+        .stream
+        .resolve_cover_art(&target, &auth.0, size)
+        .await?
+    {
+        StreamDecision::RedirectSigned { url } => Ok(Redirect::temporary(&url).into_response()),
+        StreamDecision::Relay => {
+            let upstream = state.stream.relay_cover_art(&target, size).await?;
+            Ok(into_axum_response(upstream))
+        }
     }
-    let upstream = member
-        .client()
-        .fetch_binary("getCoverArt", &extra, None)
-        .await?;
-    Ok(into_axum_response(upstream))
+}
+
+/// `getLyrics?id=<id composé>` : extension OpenSubsonic `lyrics` — servie
+/// **seulement si un membre sain du cluster l'annonce** (issue #16 / D4,
+/// invariant §4 : sinon réponse « non supporté » propre, 501/code 0, et
+/// aucun appel hors capacité n'est tenté vers les membres). Quand elle est
+/// couverte, la requête est acheminée au membre propriétaire de l'id s'il
+/// annonce `lyrics`, sinon au premier membre sain qui l'annonce.
+async fn get_lyrics(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let caps = state.registry.capabilities().await;
+    if !caps.iter().any(|c| c.name == "lyrics") {
+        return Err(Error::NotImplemented(
+            "getLyrics : aucun membre du cluster n'annonce l'extension OpenSubsonic 'lyrics'",
+        ));
+    }
+    let id = requested_id(&params)?;
+    let members = state.registry.available_members().await;
+    let target = members
+        .iter()
+        .find(|m| m.id == id.member && m.supports("lyrics"))
+        .or_else(|| members.iter().find(|m| m.supports("lyrics")))
+        .cloned()
+        .ok_or(Error::NoHealthyMember)?;
+    let mut forward = proxy::forward_params(&params);
+    forward.retain(|(k, _)| k != "id");
+    forward.push(("id".to_string(), id.local.0));
+    let mut payload = target.client().call_raw("getLyrics.view", &forward).await?;
+    proxy::rewrite_ids(&mut payload, &target.id);
+    Ok(Json(subsonic::ok(payload)))
 }
 
 /// Endpoint de fédération (issue #8, B4) : un membre déclare qu'un scan a

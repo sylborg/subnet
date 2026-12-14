@@ -816,6 +816,33 @@ async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) 
         .expect("réponse stub construite")
 }
 
+/// `getLyrics` (extension OpenSubsonic `lyrics`, issue #16 / D4) : servie
+/// uniquement en mode OpenSubsonic ; en mode Subsonic pur, erreur code 0
+/// comme tout endpoint inconnu.
+async fn get_lyrics(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state.record("getLyrics");
+    if !state.open_subsonic.load(Ordering::SeqCst) {
+        return failed(0, "endpoint inconnu du stub Subsonic pur: getLyrics");
+    }
+    if let Some(e) = gate(&state, "getLyrics", &params).await {
+        return e;
+    }
+    let id = params.get("id").cloned().unwrap_or_default();
+    let Some(song) = state.all_songs().into_iter().find(|s| s["id"] == id) else {
+        return failed(70, "morceau introuvable");
+    };
+    envelope_ok(json!({
+        "lyrics": {
+            "artist": song["artist"],
+            "title": song["title"],
+            "value": "paroles de test du stub"
+        }
+    }))
+}
+
 /// `getOpenSubsonicExtensions` : en mode OpenSubsonic, annonce une liste
 /// d'extensions (avec `apiKeyAuthentication`, `lyrics`, `transcoding`) ;
 /// en mode Subsonic pur, se comporte comme `unknown` (erreur code 0).
@@ -893,6 +920,8 @@ pub fn router(state: Arc<StubState>) -> Router {
         .route("/rest/download/{id}", get(stream_by_id))
         .route("/rest/getCoverArt", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
+        .route("/rest/getLyrics", get(get_lyrics))
+        .route("/rest/getLyrics.view", get(get_lyrics))
         .fallback(unknown)
         .with_state(state)
 }
