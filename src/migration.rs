@@ -10,6 +10,7 @@ use sea_orm_migration::prelude::*;
 
 mod m0001_create_index_schema;
 mod m0002_scan_checkpoints;
+mod m0003_reconciliation_keys;
 
 pub struct Migrator;
 
@@ -19,6 +20,7 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m0001_create_index_schema::Migration),
             Box::new(m0002_scan_checkpoints::Migration),
+            Box::new(m0003_reconciliation_keys::Migration),
         ]
     }
 }
@@ -67,6 +69,8 @@ mod tests {
                     album: "Album".into(),
                     year: Some(2026),
                     match_status: MatchStatus::ExactMbid,
+                    entry_key: String::new(),
+                    score: None,
                 },
                 "scan-test",
             )
@@ -76,5 +80,16 @@ mod tests {
         // « Second démarrage » : up est idempotent, la donnée est conservée.
         store.migrate().await.expect("migration au redémarrage");
         assert_eq!(store.count().await.unwrap(), 1);
+    }
+
+    /// m0003 (clés de réconciliation, issue #10) : le down n'est pas supporté
+    /// (l'index est un cache re-dérivable, invariant §5) — erreur explicite,
+    /// jamais de modification silencieuse du schéma.
+    #[tokio::test]
+    async fn m0003_down_non_supporte_renvoie_une_erreur() {
+        let store = IndexStore::connect_memory().await.expect("store mémoire");
+        store.migrate().await.expect("migrations appliquées");
+        let res = Migrator::down(&store.db, Some(2)).await;
+        assert!(res.is_err(), "down m0003 = erreur explicite");
     }
 }

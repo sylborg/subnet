@@ -157,6 +157,8 @@ mod tests {
             album: "Al".into(),
             year: None,
             match_status: crate::index::model::MatchStatus::ExactMbid,
+            entry_key: String::new(),
+            score: None,
         }
     }
 

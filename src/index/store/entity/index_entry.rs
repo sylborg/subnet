@@ -8,6 +8,15 @@
 //! complet uniquement**, dans la même transaction que le marquage `complete`
 //! de `member_scans`. Un scan interrompu ou en échec ne purge donc jamais rien
 //! (l'index est un cache, invariant §5). Interne : jamais exposé dans l'API.
+//!
+//! Réconciliation (issue #10 / C2, ADR 0002 option 2) :
+//! - `entry_key` : clé de regroupement (`mbid:<uuid>` ou `heur:<…>`),
+//!   indexée, **interne** (jamais exposée dans l'API) — permet le
+//!   dédoublonnage inter-membres par `GROUP BY entry_key` à la lecture ;
+//! - `score` : score du match heuristique dans [0, 1], NULL si `exact_mbid` ;
+//! - `title_norm` / `artist_norm` : formes normalisées (minuscules, sans
+//!   accents ni ponctuation), calculées côté Rust à l'écriture, avec un index
+//!   composite `(title_norm, artist_norm, year)` pour le fallback heuristique.
 
 use sea_orm::entity::prelude::*;
 
@@ -24,6 +33,10 @@ pub struct Model {
     pub album: String,
     pub year: Option<i64>,
     pub match_status: String,
+    pub entry_key: String,
+    pub score: Option<f64>,
+    pub title_norm: String,
+    pub artist_norm: String,
     pub scan_id: String,
 }
 
