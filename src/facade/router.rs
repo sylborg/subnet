@@ -12,10 +12,11 @@ use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::extract::{FromRequestParts, OriginalUri, Path, Query, Request, State};
+use axum::handler::Handler;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodRouter};
 use axum::Router;
 use serde_json::{json, Value};
 
@@ -36,41 +37,41 @@ pub fn router(state: AppState) -> Router {
     // valides. `/notify` (fédération inter-serveurs, issue #8) est hors de ce
     // périmètre mais a sa propre authentification (token du manifeste).
     let api = Router::new()
-        .route("/rest/ping", get(ping))
-        .route("/rest/ping.view", get(ping))
-        .route("/rest/getLicense", get(get_license))
-        .route("/rest/getLicense.view", get(get_license))
+        .route("/rest/ping", rest(ping))
+        .route("/rest/ping.view", rest(ping))
+        .route("/rest/getLicense", rest(get_license))
+        .route("/rest/getLicense.view", rest(get_license))
         .route(
             "/rest/getOpenSubsonicExtensions",
-            get(open_subsonic_extensions),
+            rest(open_subsonic_extensions),
         )
         .route(
             "/rest/getOpenSubsonicExtensions.view",
-            get(open_subsonic_extensions),
+            rest(open_subsonic_extensions),
         )
-        .route("/rest/getArtists", get(get_artists))
-        .route("/rest/getArtists.view", get(get_artists))
-        .route("/rest/getArtist", get(get_artist))
-        .route("/rest/getArtist.view", get(get_artist))
-        .route("/rest/getAlbumList", get(get_album_list))
-        .route("/rest/getAlbumList.view", get(get_album_list))
-        .route("/rest/getAlbumList2", get(get_album_list))
-        .route("/rest/getAlbumList2.view", get(get_album_list))
-        .route("/rest/getAlbum", get(get_album))
-        .route("/rest/getAlbum.view", get(get_album))
-        .route("/rest/search3", get(search3))
-        .route("/rest/search3.view", get(search3))
-        .route("/rest/stream", get(stream))
-        .route("/rest/stream/{id}", get(stream_by_id))
+        .route("/rest/getArtists", rest(get_artists))
+        .route("/rest/getArtists.view", rest(get_artists))
+        .route("/rest/getArtist", rest(get_artist))
+        .route("/rest/getArtist.view", rest(get_artist))
+        .route("/rest/getAlbumList", rest(get_album_list))
+        .route("/rest/getAlbumList.view", rest(get_album_list))
+        .route("/rest/getAlbumList2", rest(get_album_list))
+        .route("/rest/getAlbumList2.view", rest(get_album_list))
+        .route("/rest/getAlbum", rest(get_album))
+        .route("/rest/getAlbum.view", rest(get_album))
+        .route("/rest/search3", rest(search3))
+        .route("/rest/search3.view", rest(search3))
+        .route("/rest/stream", rest(stream))
+        .route("/rest/stream/{id}", rest(stream_by_id))
         // v1 : download = stream
-        .route("/rest/download/{id}", get(stream_by_id))
-        .route("/rest/getCoverArt", get(cover_art))
-        .route("/rest/getCoverArt.view", get(cover_art))
-        .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
-        .route("/rest/getLyrics", get(get_lyrics))
-        .route("/rest/getLyrics.view", get(get_lyrics))
-        .route("/rest/getLyricsBySongId", get(get_lyrics_by_song_id))
-        .route("/rest/getLyricsBySongId.view", get(get_lyrics_by_song_id))
+        .route("/rest/download/{id}", rest(stream_by_id))
+        .route("/rest/getCoverArt", rest(cover_art))
+        .route("/rest/getCoverArt.view", rest(cover_art))
+        .route("/rest/getCoverArt/{id}", rest(cover_art_by_id))
+        .route("/rest/getLyrics", rest(get_lyrics))
+        .route("/rest/getLyrics.view", rest(get_lyrics))
+        .route("/rest/getLyricsBySongId", rest(get_lyrics_by_song_id))
+        .route("/rest/getLyricsBySongId.view", rest(get_lyrics_by_song_id))
         // Toute route `/rest/*` inconnue répond en JSON Subsonic propre
         // (erreur code 0) et non en 404 HTML illisible pour les clients.
         // NB axum 0.8 : route_layer ne couvre PAS le fallback -> le
@@ -80,11 +81,63 @@ pub fn router(state: AppState) -> Router {
             axum::routing::any(rest_unknown)
                 .layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // formPost : appliqué après (donc autour de) require_auth, pour que
+        // les credentials passés dans le corps soient vus par l'auth.
+        .layer(middleware::from_fn(form_post_to_query));
     Router::new()
         .merge(api)
         .route("/notify", post(notify))
         .with_state(state)
+}
+
+/// Route `/rest/*` : GET, ou POST pour l'extension OpenSubsonic `formPost`
+/// (ré-annoncée par la facade dès qu'un membre sain l'annonce).
+fn rest<H, T>(handler: H) -> MethodRouter<AppState>
+where
+    H: Handler<T, AppState>,
+    T: 'static,
+{
+    get(handler.clone()).post(handler)
+}
+
+/// Taille max du corps d'un POST `formPost` : les paramètres Subsonic des
+/// endpoints exposés tiennent largement dans 64 Kio.
+const FORM_POST_MAX_BYTES: usize = 64 * 1024;
+
+/// Extension `formPost` : les paramètres d'un POST
+/// `application/x-www-form-urlencoded` sont ajoutés à la query string, de
+/// sorte que l'auth et les handlers ne lisent qu'une seule source (la query).
+async fn form_post_to_query(req: Request, next: Next) -> Response {
+    let is_form = req.method() == axum::http::Method::POST
+        && req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|ct| ct.split(';').next())
+            .is_some_and(|mime| {
+                mime.trim()
+                    .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            });
+    if !is_form {
+        return next.run(req).await;
+    }
+    let (mut parts, body) = req.into_parts();
+    let Ok(form) = axum::body::to_bytes(body, FORM_POST_MAX_BYTES).await else {
+        return Error::BadRequest("corps formPost illisible ou trop volumineux".into())
+            .into_response();
+    };
+    let form = String::from_utf8_lossy(&form);
+    let query: Vec<&str> = [parts.uri.query().unwrap_or(""), form.trim()]
+        .into_iter()
+        .filter(|q| !q.is_empty())
+        .collect();
+    let uri = format!("{}?{}", parts.uri.path(), query.join("&"));
+    match uri.parse() {
+        Ok(uri) => parts.uri = uri,
+        Err(_) => return Error::BadRequest("paramètres formPost invalides".into()).into_response(),
+    }
+    next.run(Request::from_parts(parts, Body::empty())).await
 }
 
 /// Middleware d'authentification de la facade : résout l'utilisateur Hub via
