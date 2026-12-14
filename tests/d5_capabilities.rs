@@ -84,7 +84,7 @@ async fn matrice_extensions_union_des_membres_sains_et_songlyrics_servie() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 307);
+    assert_eq!(resp.status(), 302);
 
     // Aucun appel hors noyau vers le membre pur (il n'annonce rien).
     for ep in stub_pur.called_endpoints() {

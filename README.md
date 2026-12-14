@@ -81,9 +81,11 @@ Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
    `listen_addr` (ex. `0.0.0.0:4533`).
 4. Connecter un client Subsonic existant (Symfonium, Feishin, Ultrasonic,
    DSub…) **sans modification** à l'adresse du Hub : `search3`, `getArtists`,
-   `getAlbumList*`, `getAlbum`, `getCoverArt`, `stream` sont acheminés vers le
-   membre, avec des IDs composés `<membre>.<idLocal>` en retour.
-   <!-- source: src/facade/router.rs:28-55, src/facade/proxy.rs -->
+   `getAlbumList*`, `getAlbum`, `getCoverArt`, `stream`/`download` (formes
+   `.view` comprises), `getRandomSongs` sont servis, avec des IDs composés
+   `<membre>.<idLocal>` en retour ; `getMusicFolders`, `getPlaylists`,
+   `getGenres`, `scrobble` répondent localement (compat clients).
+   <!-- source: src/facade/router.rs, src/facade/proxy.rs -->
 
 ### Compatibilité des serveurs membres
 

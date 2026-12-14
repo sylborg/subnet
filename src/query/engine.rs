@@ -319,4 +319,146 @@ impl QueryEngine {
         };
         Ok(group_by_entry_key(occurrences).into_iter().next())
     }
+
+    /// `getRandomSongs` (noyau Subsonic 1.13+ — onglet « Titres » d'Ultrasonic) :
+    /// `size` morceaux tirés au hasard dans l'index global, dédoublonnés par
+    /// groupe de réconciliation (occurrence représentative via
+    /// [`Self::display_source`]), filtres `fromYear`/`toYear` inclusifs sur
+    /// l'année. `genre` et `musicFolderId` ne sont pas indexés en v1 : non
+    /// filtrés (dégradation propre documentée).
+    ///
+    /// Le tirage aléatoire utilise un PRNG interne seedé : `seed` est injecté
+    /// par l'appelant (tests déterministes ; prod seedé depuis `OsRng`).
+    pub async fn random_songs(
+        &self,
+        size: usize,
+        from_year: Option<i64>,
+        to_year: Option<i64>,
+        seed: u64,
+    ) -> Result<Vec<IndexEntry>> {
+        let raw = self
+            .store
+            .find_by_kind(EntryKind::Track, BROWSE_OVERFETCH)
+            .await?;
+        let mut out: Vec<IndexEntry> = Vec::new();
+        for g in group_by_entry_key(raw) {
+            let Some(rep) = self.display_source(g.occurrences).await else {
+                continue;
+            };
+            if !year_in_range(rep.year, from_year, to_year) {
+                continue;
+            }
+            out.push(rep);
+        }
+        shuffle(&mut out, seed);
+        out.truncate(size);
+        Ok(out)
+    }
+}
+
+/// PRNG interne minimal (xorshift64*) : pas de dépendance `rand` — le seed est
+/// injecté (déterministe en test, `OsRng` en production).
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+}
+
+/// Filtre `fromYear`/`toYear` inclusif de `getRandomSongs` : une entrée sans
+/// année connue est gardée (on ne filtre que ce qu'on connaît).
+fn year_in_range(year: Option<i64>, from_year: Option<i64>, to_year: Option<i64>) -> bool {
+    match year {
+        Some(y) => !from_year.is_some_and(|f| y < f) && !to_year.is_some_and(|t| y > t),
+        None => true,
+    }
+}
+
+/// Mélange de Fisher-Yates avec le PRNG seedé.
+fn shuffle<T>(slice: &mut [T], seed: u64) {
+    // 0 est un point fixe de xorshift : seed de secours constant non nul.
+    const FALLBACK_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut rng = XorShift(if seed == 0 { FALLBACK_SEED } else { seed });
+    for i in (1..slice.len()).rev() {
+        let j = (rng.next() % (i as u64 + 1)) as usize;
+        slice.swap(i, j);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::LocalId;
+    use crate::index::model::MatchStatus;
+
+    fn track(local: &str, title: &str, year: Option<i64>) -> IndexEntry {
+        IndexEntry {
+            kind: EntryKind::Track,
+            mbid: None,
+            member: MemberId("m1".into()),
+            local_id: LocalId(local.into()),
+            parent_local_id: Some(LocalId("al-1".into())),
+            title: title.into(),
+            artist: "Artiste A".into(),
+            album: "Album Un".into(),
+            year,
+            match_status: MatchStatus::Heuristic,
+            entry_key: format!("heur:{}", title.to_lowercase()),
+            score: None,
+        }
+    }
+
+    #[test]
+    fn shuffle_est_deterministe_pour_un_seed_donne() {
+        let mut a: Vec<u32> = (0..50).collect();
+        let mut b = a.clone();
+        shuffle(&mut a, 42);
+        shuffle(&mut b, 42);
+        assert_eq!(a, b, "même seed → même permutation");
+        let mut c = (0..50).collect::<Vec<u32>>();
+        shuffle(&mut c, 43);
+        assert_ne!(a, c, "seed différent → permutation différente");
+        let mut sorted = a.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            (0..50).collect::<Vec<u32>>(),
+            "permutation sans perte"
+        );
+    }
+
+    #[test]
+    fn shuffle_seed_zero_ne_bloque_pas() {
+        let mut a: Vec<u32> = (0..10).collect();
+        shuffle(&mut a, 0);
+        let mut sorted = a.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..10).collect::<Vec<u32>>());
+    }
+
+    /// Filtre `fromYear`/`toYear` inclusif ; une entrée sans année est gardée.
+    #[test]
+    fn year_in_range_borne_inclusives() {
+        assert!(!year_in_range(Some(1999), Some(2000), Some(2020)));
+        assert!(year_in_range(Some(2000), Some(2000), Some(2020)));
+        assert!(year_in_range(Some(2020), Some(2000), Some(2020)));
+        assert!(!year_in_range(Some(2021), Some(2000), Some(2020)));
+        assert!(
+            year_in_range(None, Some(2000), Some(2020)),
+            "année inconnue gardée"
+        );
+        assert!(year_in_range(Some(1999), None, None));
+    }
+
+    #[test]
+    fn track_helper_sane() {
+        let t = track("so-1", "Love Song", Some(2020));
+        assert_eq!(t.composed_id().to_string(), "m1.so-1");
+    }
 }

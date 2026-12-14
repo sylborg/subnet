@@ -365,22 +365,29 @@ paths:
     get:
       tags: [Facade Hub, Socle OpenSubsonic]
       operationId: streamByQuery
-      summary: Flux audio d'un morceau — forme canonique spec `?id=…`.
+      summary: Flux audio d'un morceau — forme canonique spec `?id=…` (`.view` aussi routée côté facade).
       description: |-
         - **Facade Hub** : `id` est un **ID composé** `membre.idLocal` ; selon
-          le `transport` du membre propriétaire : `302` (membre `direct`) ou
-          `200`/`206` (flux relayé via le Hub, membre `relay` ; `Range`
-          transmis, statut et en-têtes du membre recopiés). Utilisateur Hub =
+          le `transport` du membre propriétaire : **302 Found** (membre
+          `direct`) ou `200`/`206` (flux relayé via le Hub, membre `relay` ;
+          `Range` transmis, statut et en-têtes du membre recopiés **hors
+          en-têtes hop-by-hop** — `transfer-encoding` jamais recopié).
+          Les paramètres de lecture/transcodage du client (`maxBitRate`,
+          `format`, `timeOffset`, `size`, `estimateContentLength`,
+          `converted`) sont forwardés tels quels au membre (302 ou relais).
+          Formes routées : `/rest/stream`, `/rest/stream.view`,
+          `/rest/stream/{id}`, `/rest/stream.view/{id}` (les clients comme
+          Ultrasonic appellent `stream.view?id=…`). Utilisateur Hub =
           utilisateur authentifié, jamais le `u` brut.
           **Divergence #58** : la `Location` de la 302 embarque les
           credentials du compte de service — voir « À vérifier par un
           humain » §1.
-          source: src/facade/router.rs:62,341-352,364-383,524-535 ;
-          src/stream/router.rs:59-73
+          source: src/facade/router.rs:65-68,420-487,692-710 ;
+          src/stream/router.rs:64-83,110-124 ; src/client/mod.rs:432-443,473-478
         - **Socle** : appel binaire au membre, `id` = id local Subsonic,
           `Range` transmis. source: src/client/mod.rs:423-428
-      # source: src/facade/router.rs:62,341-352,364-383 ; src/client/mod.rs:423-428
-      x-source: "src/facade/router.rs:62,341-352,364-383 ; src/client/mod.rs:423-428"
+      # source: src/facade/router.rs:65-68,420-487 ; src/client/mod.rs:423-478
+      x-source: "src/facade/router.rs:65-68,420-487,692-710 ; src/client/mod.rs:423-478 ; src/stream/router.rs:64-124"
       parameters:
         - name: id
           in: query
@@ -448,13 +455,13 @@ paths:
     get:
       tags: [Facade Hub]
       operationId: facadeDownload
-      summary: Téléchargement — alias de `stream` en v1 (forme path uniquement).
+      summary: Téléchargement — alias de `stream` en v1.
       description: |-
-        Même handler que `/rest/stream/{id}`. `/rest/download?id=…` et
-        `/rest/download.view` ne sont pas routés (→ `501`).
-        source: src/facade/router.rs:64-65
-      # source: src/facade/router.rs:64-65
-      x-source: "src/facade/router.rs:64-65"
+        Même handler que `stream`. Formes routées : `/rest/download/{id}`,
+        `/rest/download.view?id=…`, `/rest/download.view/{id}`.
+        source: src/facade/router.rs:70-72
+      # source: src/facade/router.rs:70-72
+      x-source: "src/facade/router.rs:70-72"
       parameters:
         - name: id
           in: path
@@ -612,6 +619,121 @@ paths:
         "501":
           $ref: "#/components/responses/SubsonicError"
         "503":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getRandomSongs.view:
+    get:
+      tags: [Facade Hub, Socle OpenSubsonic]
+      operationId: facadeGetRandomSongs
+      summary: Morceaux au hasard — onglet « Titres » d'Ultrasonic (forme sans `.view` acceptée).
+      description: |-
+        Servi depuis l'index global : `size` morceaux (défaut 10) tirés au
+        hasard, dédoublonnés par groupe de réconciliation (occurrence
+        représentative), filtres `fromYear`/`toYear` inclusifs. `genre` et
+        `musicFolderId` ne sont pas indexés en v1 (non filtrés). IDs composés
+        `membre.idLocal`. Tirage avec PRNG interne seedé depuis `OsRng`.
+        source: src/facade/router.rs:74-75,712-740 ; src/query/engine.rs:332-374
+      x-source: "src/facade/router.rs:74-75,712-740 ; src/query/engine.rs:332-374"
+      parameters:
+        - name: size
+          in: query
+          required: false
+          schema: { type: integer, default: 10 }
+        - name: fromYear
+          in: query
+          required: false
+          schema: { type: integer }
+        - name: toYear
+          in: query
+          required: false
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Enveloppe `ok` avec `randomSongs.song[]` (IDs composés).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getMusicFolders.view:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetMusicFolders
+      summary: Dossiers racine — servi localement par le Hub (forme sans `.view` acceptée).
+      description: |-
+        Un unique dossier racine virtuel `id=0`, nommé d'après le cluster du
+        manifeste. source: src/facade/router.rs:78-79,742-750
+      x-source: "src/facade/router.rs:78-79,742-750"
+      responses:
+        "200":
+          description: Enveloppe `ok` avec `musicFolders.musicFolder[]` (un dossier, `id=0`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getPlaylists.view:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetPlaylists
+      summary: Playlists — liste vide propre en v1 (pas de fédération de playlists, forme sans `.view` acceptée).
+      description: |-
+        Répond `ok` avec une liste vide plutôt qu'une erreur `501` (un
+        serveur sans playlists répond une liste vide). source:
+        src/facade/router.rs:80-81
+      x-source: "src/facade/router.rs:80-81"
+      responses:
+        "200":
+          description: Enveloppe `ok` avec `playlists.playlist = []`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getGenres.view:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetGenres
+      summary: Genres — liste vide propre en v1 (le genre n'est pas indexé, forme sans `.view` acceptée).
+      description: |-
+        Répond `ok` avec une liste vide plutôt qu'une erreur `501`.
+        source: src/facade/router.rs:82-83
+      x-source: "src/facade/router.rs:82-83"
+      responses:
+        "200":
+          description: Enveloppe `ok` avec `genres.genre = []`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/scrobble.view:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeScrobble
+      summary: Scrobble — acquitté localement en v1 (pas de statistiques fédérées, forme sans `.view` acceptée).
+      description: |-
+        Appelé par les clients à la lecture : répond `ok` sans effet de bord
+        (tracé en debug). `id` requis. source: src/facade/router.rs:85-86
+      x-source: "src/facade/router.rs:85-86"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Enveloppe `ok` vide.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "401":
           $ref: "#/components/responses/SubsonicError"
   /notify:
     post:

@@ -19,13 +19,19 @@ impl Relay {
 
     /// Récupère le flux audio sur le membre via son compte de service,
     /// en passant par le client OpenSubsonic typé (auth apiKey).
+    /// `extra` : paramètres de lecture/transcodage (`maxBitRate`, `format`…)
+    /// forwardés tels quels au membre.
     pub async fn fetch(
         &self,
         member: &Member,
         content: &LocalId,
         range: Option<&str>,
+        extra: &[(&str, String)],
     ) -> Result<reqwest::Response> {
-        Ok(member.client().stream(&content.0, range).await?)
+        Ok(member
+            .client()
+            .stream_with(&content.0, extra, range)
+            .await?)
     }
 
     /// Récupère une pochette (`getCoverArt`) sur le membre en relais
