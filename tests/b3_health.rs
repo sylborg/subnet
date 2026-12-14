@@ -116,7 +116,8 @@ async fn statuts_trois_etats_consultables_en_memoire_et_en_base() {
 /// Un membre tombe (`ping` KO) : dès le refresh suivant, les requêtes de la
 /// facade l'esquivent — aucun appel ne lui est adressé, l'autre membre
 /// répond 200 sans erreur côté client ; une requête ciblée sur le membre down
-/// reçoit un 503 propre. Tous down → 503 propre.
+/// reçoit une réponse propre depuis l'index. Tous down → search3 répond
+/// encore `ok` depuis le cache (groupes all-down sautés).
 #[tokio::test]
 async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
     let (open_url, open_stub) = spawn_stub(true).await;
@@ -206,16 +207,26 @@ async fn bascule_down_immediate_et_requetes_esquivent_sans_erreur() {
         "membre down esquivé : aucun appel ne lui est adressé"
     );
 
-    // Tous les membres down → 503 propre « aucun membre disponible ».
+    // Tous les membres down : search3 est servi depuis l'index (issue #15 /
+    // D3) → 200 `ok`, les groupes all-down sont sautés, aucun appel réseau.
     pur_stub.fail_ping.store(true, Ordering::SeqCst);
     state.registry.refresh_health(&state.store).await;
+    let calls_open = open_stub.called_endpoints().len();
+    let calls_pur = pur_stub.called_endpoints().len();
     let (status, body) = get_json_status(
         &http,
         &format!("{hub}/rest/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
     )
     .await;
-    assert_eq!(status, 503);
-    assert_eq!(body["subsonic-response"]["status"], "failed");
+    assert_eq!(status, 200, "search3 répond depuis l'index même tous down");
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        body["subsonic-response"]["searchResult3"]["song"],
+        serde_json::json!([]),
+        "groupes all-down sautés (filtre dur)"
+    );
+    assert_eq!(open_stub.called_endpoints().len(), calls_open);
+    assert_eq!(pur_stub.called_endpoints().len(), calls_pur);
 
     // Retour à la normale : 'open' redevient up, les requêtes repartent.
     open_stub.fail_ping.store(false, Ordering::SeqCst);

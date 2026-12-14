@@ -34,8 +34,11 @@ const BROWSE_OVERFETCH: i64 = 10_000;
 
 #[derive(Debug, Serialize)]
 pub struct SearchResults {
-    pub artists: Vec<String>,
-    pub albums: Vec<String>,
+    /// Artistes matchant (occurrences représentatives, kind=artist).
+    pub artists: Vec<IndexEntry>,
+    /// Albums matchant (occurrences représentatives, kind=album).
+    pub albums: Vec<IndexEntry>,
+    /// Morceaux matchant (occurrences représentatives, kind=track).
     pub songs: Vec<IndexEntry>,
 }
 
@@ -87,41 +90,51 @@ impl QueryEngine {
         Ok(self.pick_source(occurrences).await)
     }
 
-    /// `search3` agrégé : interroge l'index global, **dédoublonne par groupe
-    /// de réconciliation** (issue #10 / C2) : MBID d'abord (`entry_key`
-    /// `mbid:<uuid>`), fallback heuristique sinon (`heur:<…>`). Chaque groupe
-    /// contribue une seule occurrence, la représentative ([`Self::pick_source`]
-    /// — membres `down` exclus, filtre dur). Les autres occurrences du groupe
-    /// restent requêtables via [`Self::occurrences_of`].
+    /// `search3` agrégé (issue #15 / D3) : interroge l'index global,
+    /// **dédoublonne par groupe de réconciliation** (issue #10 / C2) : MBID
+    /// d'abord (`entry_key` `mbid:<uuid>`), fallback heuristique sinon
+    /// (`heur:<…>`). Chaque groupe contribue une seule occurrence, la
+    /// représentative ([`Self::pick_source`] — membres `down` exclus, filtre
+    /// dur : un groupe présent uniquement sur des membres `down` est sauté,
+    /// son contenu n'est plus servable). Les résultats sont répartis par
+    /// `kind` (artist/album/track) et limités par `artistCount`/`albumCount`/
+    /// `songCount`. Les autres occurrences restent requêtables via
+    /// [`Self::occurrences_of`].
     pub async fn search3(
         &self,
         query: &str,
-        _artist_count: i64,
-        _album_count: i64,
+        artist_count: i64,
+        album_count: i64,
         song_count: i64,
     ) -> Result<SearchResults> {
         // Sur-lecture : les doublons d'un même groupe peuvent occuper les
         // premières places du résultat LIKE.
-        let overfetch = (song_count.max(1) * SEARCH_OVERFETCH).max(50);
+        let max_count = artist_count.max(album_count).max(song_count).max(1);
+        let overfetch = (max_count * SEARCH_OVERFETCH).max(50);
         let raw = self.store.search(query, overfetch).await?;
-        let groups = group_by_entry_key(raw);
+        let mut artists: Vec<IndexEntry> = Vec::new();
+        let mut albums: Vec<IndexEntry> = Vec::new();
         let mut songs: Vec<IndexEntry> = Vec::new();
-        for g in groups {
-            if let Some(rep) = self.pick_source(g.occurrences).await {
-                songs.push(rep);
-                if songs.len() as i64 >= song_count {
-                    break;
-                }
+        for g in group_by_entry_key(raw) {
+            // Filtre dur : membres down exclus (un groupe all-down est sauté).
+            let Some(rep) = self.pick_source(g.occurrences).await else {
+                continue;
+            };
+            match rep.kind {
+                EntryKind::Artist if (artists.len() as i64) < artist_count => artists.push(rep),
+                EntryKind::Album if (albums.len() as i64) < album_count => albums.push(rep),
+                EntryKind::Track if (songs.len() as i64) < song_count => songs.push(rep),
+                _ => {}
             }
-            // Groupe dont tous les membres sont down : sauté (dégradation
-            // propre, invariant §4).
         }
-        let mut artists: Vec<String> = songs.iter().map(|s| s.artist.clone()).collect();
-        artists.sort();
-        artists.dedup();
-        let mut albums: Vec<String> = songs.iter().map(|s| s.album.clone()).collect();
-        albums.sort();
-        albums.dedup();
+        artists.sort_by_key(|a| a.title.to_lowercase());
+        albums.sort_by(|a, b| {
+            a.artist
+                .to_lowercase()
+                .cmp(&b.artist.to_lowercase())
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        // songs : tri (artist, album, title) imposé par la requête store.
         Ok(SearchResults {
             artists,
             albums,

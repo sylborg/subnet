@@ -300,22 +300,39 @@ async fn get_album(
     }
 }
 
-/// `search3` : fan-out vers les membres sains, résultats fusionnés et
-/// dédoublonnés par ID composé (réconciliation par MBID quand présent,
-/// sinon IDs composés distincts — pas de MBID requis).
+/// `search3` : servi depuis l'index global (issue #15 / D3, ADR 0003 option
+/// 1). Artistes, albums et morceaux sont cherchés dans l'index, dédoublonnés
+/// par groupe de réconciliation (MBID puis heuristique), avec provenance
+/// visible (IDs composés) et les limites `artistCount`/`albumCount`/`songCount`
+/// (défaut 20, spec). Aucun membre n'est contacté : la latence est celle de
+/// l'index.
 async fn search3(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let members = proxy::available_members(&state).await?;
-    let forward = proxy::forward_params(&params);
-    let mut acc = json!({ "searchResult3": { "artist": [], "album": [], "song": [] } });
-    for member in members {
-        let mut payload = member.client().call_raw("search3.view", &forward).await?;
-        proxy::rewrite_ids(&mut payload, &member.id);
-        proxy::merge_search3(&mut acc, payload);
-    }
-    Ok(Json(subsonic::ok(acc)))
+    let query = params.get("query").cloned().unwrap_or_default();
+    let count = |key: &str| {
+        params
+            .get(key)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(20)
+    };
+    let res = state
+        .query
+        .search3(
+            &query,
+            count("artistCount"),
+            count("albumCount"),
+            count("songCount"),
+        )
+        .await?;
+    Ok(Json(subsonic::ok(json!({
+        "searchResult3": {
+            "artist": res.artists.iter().map(|e| from_index::artist_json(e, None)).collect::<Vec<_>>(),
+            "album": res.albums.iter().map(from_index::album_json).collect::<Vec<_>>(),
+            "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
+        }
+    }))))
 }
 
 async fn stream(

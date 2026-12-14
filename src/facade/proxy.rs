@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::app::AppState;
 use crate::domain::{ComposedId, MemberId};
@@ -96,33 +96,6 @@ pub async fn available_members(state: &AppState) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-/// Fusionne un élément de liste en dédoublonnant par `id`.
-fn merge_array_by_id(dst: &mut Vec<Value>, src: &[Value]) {
-    for item in src {
-        if !dst.iter().any(|x| x.get("id") == item.get("id")) {
-            dst.push(item.clone());
-        }
-    }
-}
-
-/// Merge d'un `searchResult3` (artist/album/song) dans l'accumulateur.
-pub fn merge_search3(acc: &mut Value, member_payload: Value) {
-    let Some(src) = member_payload.get("searchResult3") else {
-        return;
-    };
-    let Some(dst) = acc.get_mut("searchResult3") else {
-        *acc = json!({ "searchResult3": src });
-        return;
-    };
-    for key in ["artist", "album", "song"] {
-        if let (Some(d), Some(s)) = (dst.get_mut(key), src.get(key).and_then(Value::as_array)) {
-            if let Some(darr) = d.as_array_mut() {
-                merge_array_by_id(darr, s);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,16 +155,5 @@ mod tests {
         assert!(fwd.contains(&("query".to_string(), "love".to_string())));
         assert!(fwd.contains(&("type".to_string(), "alphabeticalByName".to_string())));
         assert!(fwd.contains(&("size".to_string(), "10".to_string())));
-    }
-
-    #[test]
-    fn merge_search3_dedup_by_id() {
-        let mut acc = json!({ "searchResult3": { "artist": [], "album": [], "song": [] } });
-        let p1 = json!({ "searchResult3": { "song": [{ "id": "m.so-1" }, { "id": "m.so-2" }] } });
-        let p2 = json!({ "searchResult3": { "song": [{ "id": "m.so-2" }, { "id": "m.so-3" }] } });
-        merge_search3(&mut acc, p1);
-        merge_search3(&mut acc, p2);
-        let songs = acc["searchResult3"]["song"].as_array().unwrap();
-        assert_eq!(songs.len(), 3);
     }
 }

@@ -204,7 +204,10 @@ async fn ping_ko_degrades_member_gracefully() {
     );
     assert!(members[0].capabilities.is_empty());
 
-    // Requête via la facade : enveloppe `failed` propre, pas de crash.
+    // Requête via la facade : search3 est servi depuis l'index (issue #15 /
+    // D3) — le membre down est exclu (filtre dur), la réponse reste `ok`
+    // avec une liste vide, et aucun appel ne lui est adressé.
+    let calls_avant = stub.called_endpoints().len();
     let hub = spawn_hub(state.clone()).await;
     let http = http_no_redirect();
     let auth = auth_q("alice", ALICE_PASS);
@@ -215,9 +218,19 @@ async fn ping_ko_degrades_member_gracefully() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["subsonic-response"]["status"], "failed");
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        body["subsonic-response"]["searchResult3"]["song"],
+        json!([]),
+        "groupe présent uniquement sur le membre down : sauté"
+    );
+    assert_eq!(
+        stub.called_endpoints().len(),
+        calls_avant,
+        "membre down esquivé : aucun appel ne lui est adressé"
+    );
 
     // Le scan saute le membre dégradé : l'index n'est pas vidé.
     state.scan_now().await.unwrap();
@@ -669,6 +682,7 @@ async fn facade_rejects_unauthenticated_requests() {
 #[tokio::test]
 async fn facade_accepts_valid_token_and_api_key() {
     let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    state.scan_now().await.unwrap(); // search3 servi depuis l'index (issue #15)
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
 
