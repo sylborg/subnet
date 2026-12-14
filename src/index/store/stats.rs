@@ -9,7 +9,7 @@ use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
 use crate::domain::MemberId;
 use crate::error::Result;
 
-use super::super::model::MatchStatus;
+use super::super::model::{EntryKind, MatchStatus};
 use super::super::stats::{DuplicateGroup, IndexStats, MemberIndexStats};
 use super::entity::index_entry;
 use super::IndexStore;
@@ -48,6 +48,26 @@ impl IndexStore {
         Ok(v.unwrap_or(0))
     }
 
+    /// `COUNT(DISTINCT col)` en excluant un `kind` (issue #14 / D2) : les
+    /// albums sont comptés hors entrées `artist` (dont la colonne `album` est
+    /// vide), les artistes sont les entités `kind=artist`.
+    async fn count_distinct_excluding_kind(
+        &self,
+        col: index_entry::Column,
+        member: Option<&MemberId>,
+        excluded: EntryKind,
+    ) -> Result<i64> {
+        let mut q = index_entry::Entity::find()
+            .select_only()
+            .column_as(Expr::col(col).count_distinct(), "n")
+            .filter(index_entry::Column::Kind.ne(excluded.as_str()));
+        if let Some(m) = member {
+            q = q.filter(index_entry::Column::Member.eq(m.to_string()));
+        }
+        let v = q.into_tuple::<i64>().one(&self.db).await?;
+        Ok(v.unwrap_or(0))
+    }
+
     /// `COUNT(*)` des entrées d'un membre avec un MBID (`mbid IS NOT NULL`).
     async fn count_with_mbid(&self, member: Option<&MemberId>) -> Result<i64> {
         let mut q = index_entry::Entity::find().filter(index_entry::Column::Mbid.is_not_null());
@@ -76,7 +96,11 @@ impl IndexStore {
     pub async fn member_stats(&self, member: &MemberId) -> Result<MemberIndexStats> {
         let entries = self.count_member(member).await?;
         let albums = self
-            .count_distinct(index_entry::Column::Album, Some(member))
+            .count_distinct_excluding_kind(
+                index_entry::Column::Album,
+                Some(member),
+                EntryKind::Artist,
+            )
             .await?;
         let artists = self
             .count_distinct(index_entry::Column::Artist, Some(member))
@@ -183,7 +207,7 @@ impl IndexStore {
     pub async fn index_stats(&self) -> Result<IndexStats> {
         let total_entries = self.count().await?;
         let total_albums = self
-            .count_distinct(index_entry::Column::Album, None)
+            .count_distinct_excluding_kind(index_entry::Column::Album, None, EntryKind::Artist)
             .await?;
         let total_artists = self
             .count_distinct(index_entry::Column::Artist, None)

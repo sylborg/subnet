@@ -149,9 +149,11 @@ mod tests {
 
     fn entry(member: &str, local: &str) -> IndexEntry {
         IndexEntry {
+            kind: crate::index::model::EntryKind::Track,
             mbid: Some(MusicBrainzId("mbid-x".into())),
             member: MemberId(member.into()),
             local_id: LocalId(local.into()),
+            parent_local_id: None,
             title: "T".into(),
             artist: "A".into(),
             album: "Al".into(),

@@ -39,6 +39,23 @@ impl StreamRouter {
         }
     }
 
+    /// 302 signée vers le membre : l'URL embarque l'auth du **compte de
+    /// service** du membre en query (token legacy u/s/t pour un Subsonic pur,
+    /// apiKey pour un membre OpenSubsonic) — jamais les credentials de
+    /// l'utilisateur final — plus le jeton HMAC du Hub (TTL court, scope
+    /// contenu+utilisateur), ignoré par une feuille.
+    fn redirect_signed(&self, id: &ComposedId, user: &HubUser, mut url: String) -> StreamDecision {
+        let token = StreamToken {
+            member: id.member.clone(),
+            content_id: id.local.clone(),
+            user: user.clone(),
+            exp: OffsetDateTime::now_utc() + time::Duration::seconds(self.ttl.as_secs() as i64),
+        };
+        let signed = token.sign(&self.secret);
+        url.push_str(&format!("&subnetToken={signed}"));
+        StreamDecision::RedirectSigned { url }
+    }
+
     /// Choisit le mode de transport selon le membre et la requête.
     pub async fn resolve(&self, id: &ComposedId, user: &HubUser) -> Result<StreamDecision> {
         let member = self
@@ -48,23 +65,30 @@ impl StreamRouter {
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
         match member.transport {
             Transport::Direct => {
-                // 302 signée : l'URL embarque l'auth du **compte de service**
-                // du membre en query (token legacy u/s/t pour un Subsonic pur,
-                // apiKey pour un membre OpenSubsonic) — jamais les credentials
-                // de l'utilisateur final — plus le jeton HMAC du Hub (TTL
-                // court, scope contenu+utilisateur), ignoré par une feuille.
-                let token = StreamToken {
-                    member: id.member.clone(),
-                    content_id: id.local.clone(),
-                    user: user.clone(),
-                    exp: OffsetDateTime::now_utc()
-                        + time::Duration::seconds(self.ttl.as_secs() as i64),
-                };
-                let signed = token.sign(&self.secret);
-                let client = member.client();
-                let mut url = client.stream_url(&id.local.0)?;
-                url.push_str(&format!("&subnetToken={signed}"));
-                Ok(StreamDecision::RedirectSigned { url })
+                let url = member.client().stream_url(&id.local.0)?;
+                Ok(self.redirect_signed(id, user, url))
+            }
+            Transport::Relay => Ok(StreamDecision::Relay),
+        }
+    }
+
+    /// Pochette (`getCoverArt`, issue #16 / D4) : même routage que le flux
+    /// (302 signée si direct, relais sinon), vers le membre retenu.
+    pub async fn resolve_cover_art(
+        &self,
+        id: &ComposedId,
+        user: &HubUser,
+        size: Option<u32>,
+    ) -> Result<StreamDecision> {
+        let member = self
+            .registry
+            .get(&id.member)
+            .await
+            .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
+        match member.transport {
+            Transport::Direct => {
+                let url = member.client().cover_art_url(&id.local.0, size)?;
+                Ok(self.redirect_signed(id, user, url))
             }
             Transport::Relay => Ok(StreamDecision::Relay),
         }
@@ -78,5 +102,19 @@ impl StreamRouter {
             .await
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
         self.relay.fetch(&member, &id.local, range).await
+    }
+
+    /// Relais d'une pochette (`getCoverArt`, issue #16 / D4).
+    pub async fn relay_cover_art(
+        &self,
+        id: &ComposedId,
+        size: Option<u32>,
+    ) -> Result<reqwest::Response> {
+        let member = self
+            .registry
+            .get(&id.member)
+            .await
+            .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
+        self.relay.fetch_cover_art(&member, &id.local, size).await
     }
 }

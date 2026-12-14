@@ -17,7 +17,7 @@ impl Relay {
         Self
     }
 
-    /// Récupère le flux sur le membre via son compte de service,
+    /// Récupère le flux audio sur le membre via son compte de service,
     /// en passant par le client OpenSubsonic typé (auth apiKey).
     pub async fn fetch(
         &self,
@@ -26,5 +26,23 @@ impl Relay {
         range: Option<&str>,
     ) -> Result<reqwest::Response> {
         Ok(member.client().stream(&content.0, range).await?)
+    }
+
+    /// Récupère une pochette (`getCoverArt`) sur le membre en relais
+    /// (issue #16 / D4).
+    pub async fn fetch_cover_art(
+        &self,
+        member: &Member,
+        content: &LocalId,
+        size: Option<u32>,
+    ) -> Result<reqwest::Response> {
+        let mut extra: Vec<(&str, String)> = vec![("id", content.0.clone())];
+        if let Some(size) = size {
+            extra.push(("size", size.to_string()));
+        }
+        Ok(member
+            .client()
+            .fetch_binary("getCoverArt", &extra, None)
+            .await?)
     }
 }

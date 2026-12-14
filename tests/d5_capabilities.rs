@@ -1,0 +1,178 @@
+//! Tests dédiés de l'issue #17 ([D5] Dégradation des capacités) : la facade
+//! n'expose une extension que si les membres **sains** la couvrent ; sinon
+//! réponse « non supporté » propre (501/code 0), sans jamais appeler un
+//! membre hors de ses capacités annoncées (invariant §4).
+//!
+//! Matrice capacités ↔ endpoints testée sur un cluster **hétérogène** :
+//! `open` (stub OpenSubsonic : annonce lyrics, transcoding,
+//! apiKeyAuthentication, formPost) et `pur` (stub Subsonic pur, rôle du
+//! serveur hétérogène type Gonic sans annonce — noyau 1.13+ seul).
+//!
+//! - les deux up : `getOpenSubsonicExtensions` = union (lyrics présent),
+//!   `getLyrics` servie (proxy vers `open`), endpoints noyau OK ;
+//! - `open` down : plus aucune extension annoncée, `getLyrics` → 501/code 0
+//!   propre et **aucun appel** getLyrics vers `pur`, endpoints noyau
+//!   toujours servis (dégradation propre) ;
+//! - cluster 100% Subsonic pur : extensions vides, `getLyrics` 501,
+//!   noyau toujours servi.
+
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use subnet::registry::member::Transport;
+
+use common::{
+    get_json, get_json_status, http_no_redirect, hub_scanned, manifest_member, pure_credential,
+    rest, spawn_stub,
+};
+
+const ENV_OPEN: &str = "SUBNET_D5_TEST_OPEN_API_KEY";
+const ENV_PUR: &str = "SUBNET_D5_TEST_PUR_PASSWORD";
+
+fn extensions(body: &serde_json::Value) -> Vec<String> {
+    body["subsonic-response"]["openSubsonicExtensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Matrice, les deux membres up : la facade annonce l'union des extensions
+/// des membres sains (lyrics, transcoding, apiKeyAuthentication, formPost) ;
+/// `getLyrics` est servie (proxy vers `open`) ; les endpoints noyau
+/// (search3, getArtists, getCoverArt) répondent ok.
+#[tokio::test]
+async fn matrice_extensions_union_des_membres_sains_et_lyrics_servie() {
+    let (hub, _state, stub_open, stub_pur) =
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Direct, "d5").await;
+    let http = http_no_redirect();
+
+    // getOpenSubsonicExtensions = union des membres sains.
+    let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
+    let exts = extensions(&body);
+    for attendu in ["lyrics", "transcoding", "apiKeyAuthentication", "formPost"] {
+        assert!(
+            exts.contains(&attendu.to_string()),
+            "{attendu} annoncé: {exts:?}"
+        );
+    }
+
+    // getLyrics couverte → servie (proxy vers open).
+    let body = get_json(&http, &rest(&hub, "getLyrics", "id=open.so-1")).await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert!(stub_open
+        .called_endpoints()
+        .contains(&"getLyrics".to_string()));
+
+    // Endpoints noyau : ok même hétérogènes.
+    let body = get_json(&http, &rest(&hub, "search3", "query=love")).await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    let body = get_json(&http, &rest(&hub, "getArtists", "")).await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    // getCoverArt (noyau) : 302 signée vers un membre direct.
+    let resp = http
+        .get(rest(&hub, "getCoverArt", "id=open.al-1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 307);
+
+    // Aucun appel hors noyau vers le membre pur (il n'annonce rien).
+    for ep in stub_pur.called_endpoints() {
+        assert!(
+            [
+                "ping",
+                "getOpenSubsonicExtensions",
+                "getArtists",
+                "getAlbumList2",
+                "getAlbum"
+            ]
+            .contains(&ep.as_str()),
+            "appel hors noyau vers le membre pur: {ep}"
+        );
+    }
+}
+
+/// Matrice, `open` down : la facade n'annonce **plus** lyrics (le membre pur
+/// n'annonce aucune extension) ; `getLyrics` → 501/code 0 propre et aucun
+/// appel getLyrics vers `pur` ; les endpoints noyau continuent de répondre
+/// (dégradation propre, invariant §4).
+#[tokio::test]
+async fn matrice_open_down_plus_d_extensions_et_lyrics_501_propre() {
+    let (hub, state, stub_open, stub_pur) =
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Direct, "d5").await;
+    let http = http_no_redirect();
+
+    // `open` tombe.
+    stub_open.fail_ping.store(true, Ordering::SeqCst);
+    state.registry.refresh_health(&state.store).await;
+    let calls_pur_avant = stub_pur.called_endpoints().len();
+
+    // Plus aucune extension annoncée (pur seul, Subsonic pur).
+    let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
+    assert_eq!(
+        body["subsonic-response"]["openSubsonicExtensions"],
+        serde_json::json!([]),
+        "open down → plus d'extensions annoncées"
+    );
+
+    // getLyrics non couverte → 501/code 0 propre.
+    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=open.so-1")).await;
+    assert_eq!(status, 501);
+    assert_eq!(body["subsonic-response"]["status"], "failed");
+    assert_eq!(body["subsonic-response"]["error"]["code"], 0);
+    assert!(
+        !stub_pur.called_endpoints().iter().any(|e| e == "getLyrics"),
+        "aucun appel getLyrics vers le membre pur (hors capacité)"
+    );
+    assert_eq!(stub_pur.called_endpoints().len(), calls_pur_avant);
+
+    // Noyau toujours servi depuis l'index / le membre restant.
+    let body = get_json(&http, &rest(&hub, "search3", "query=love")).await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    let songs = body["subsonic-response"]["searchResult3"]["song"]
+        .as_array()
+        .unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0]["id"], "pur.so-1", "représentant basculé sur pur");
+}
+
+/// Cluster 100% Subsonic pur (rôle Gonic sans annonce) : extensions vides,
+/// getLyrics 501 propre, noyau servi.
+#[tokio::test]
+async fn matrice_cluster_pur_uniquement_noyau_seul() {
+    let (url_pur, stub_pur) = spawn_stub(false).await;
+    let members = vec![manifest_member("pur", &url_pur, pure_credential(ENV_PUR))];
+    let (hub, _state) = hub_scanned(members, "d5-pur").await;
+    let http = http_no_redirect();
+
+    let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
+    assert_eq!(
+        body["subsonic-response"]["openSubsonicExtensions"],
+        serde_json::json!([])
+    );
+
+    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=pur.so-1")).await;
+    assert_eq!(status, 501);
+    assert_eq!(body["subsonic-response"]["error"]["code"], 0);
+    assert!(!stub_pur
+        .called_endpoints()
+        .contains(&"getLyrics".to_string()));
+
+    // Noyau OK.
+    let body = get_json(
+        &http,
+        &rest(&hub, "getAlbumList2", "type=alphabeticalByName"),
+    )
+    .await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        body["subsonic-response"]["albumList2"]["album"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

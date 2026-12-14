@@ -19,10 +19,35 @@ use sea_orm::{
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 
-use super::super::model::{IndexEntry, MatchStatus};
+use super::super::model::{EntryKind, IndexEntry, MatchStatus};
 use super::super::reconcile;
 use super::entity::index_entry;
 use super::IndexStore;
+
+/// Sérialisation du type d'entité en base (ADR 0002 : `artist | album | track`).
+fn kind_str(k: EntryKind) -> &'static str {
+    k.as_str()
+}
+
+/// Lecture stricte du type d'entité (même règle que `match_status`,
+/// issue #55 / C8) : une valeur inconnue en base est une donnée corrompue,
+/// l'erreur est tracée et propagée, jamais assimilée silencieusement.
+fn kind_from_str(s: &str, member: &str, local_id: &str) -> Result<EntryKind> {
+    match s {
+        "artist" => Ok(EntryKind::Artist),
+        "album" => Ok(EntryKind::Album),
+        "track" => Ok(EntryKind::Track),
+        other => {
+            tracing::error!(
+                member, local_id, kind = %other,
+                "kind inconnu en base (donnée corrompue)"
+            );
+            Err(Error::Store(sea_orm::DbErr::Custom(format!(
+                "kind inconnu en base : {other}"
+            ))))
+        }
+    }
+}
 
 /// Purge par génération dans une transaction appelante (issue #9) : voir
 /// [`IndexStore::purge_stale_entries`].
@@ -68,6 +93,8 @@ fn to_active_model(e: &IndexEntry, scan_id: &str) -> index_entry::ActiveModel {
     index_entry::ActiveModel {
         member: Set(e.member.to_string()),
         local_id: Set(e.local_id.to_string()),
+        kind: Set(kind_str(e.kind).to_string()),
+        parent_local_id: Set(e.parent_local_id.as_ref().map(|p| p.to_string())),
         mbid: Set(e.mbid.as_ref().map(|m| m.to_string())),
         title: Set(e.title.clone()),
         artist: Set(e.artist.clone()),
@@ -103,10 +130,13 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
             ))));
         }
     };
+    let kind = kind_from_str(&m.kind, &m.member, &m.local_id)?;
     Ok(IndexEntry {
+        kind,
         mbid: m.mbid.map(MusicBrainzId),
         member: MemberId(m.member),
         local_id: LocalId(m.local_id),
+        parent_local_id: m.parent_local_id.map(LocalId),
         title: m.title,
         artist: m.artist,
         album: m.album,
@@ -120,7 +150,9 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
 /// `scan_id` est aussi mise à jour : une entrée revue par le scan courant
 /// appartient à la génération courante (elle survivra à la purge par génération).
-const UPSERT_COLUMNS: [index_entry::Column; 11] = [
+const UPSERT_COLUMNS: [index_entry::Column; 13] = [
+    index_entry::Column::Kind,
+    index_entry::Column::ParentLocalId,
     index_entry::Column::Mbid,
     index_entry::Column::Title,
     index_entry::Column::Artist,
@@ -217,11 +249,18 @@ impl IndexStore {
     pub async fn upsert_batch(&self, entries: &[IndexEntry], scan_id: &str) -> Result<()> {
         // Invariant (docs/ai/invariants.md §1) : la provenance stockée en base
         // respecte le schéma d'encodage — un segment invalide (vide, avec '.'
-        // ou un espace) est rejeté, jamais écrit.
+        // ou un espace) est rejeté, jamais écrit. Idem pour le parent local.
         for e in entries {
             e.composed_id().validate().map_err(|err| {
                 Error::Config(format!("id composé non stockable en base : {err}"))
             })?;
+            if let Some(parent) = &e.parent_local_id {
+                if !parent.is_valid_segment() {
+                    return Err(Error::Config(format!(
+                        "parent_local_id non stockable en base : '{parent}'"
+                    )));
+                }
+            }
         }
         let mut reconciled = entries.to_vec();
         self.reconcile_batch(&mut reconciled).await?;
@@ -388,6 +427,49 @@ impl IndexStore {
             .count(&self.db)
             .await?;
         Ok(n as i64)
+    }
+
+    /// Nombre d'entrées d'un membre par type d'entité (issue #14 / D2).
+    pub async fn count_kind(&self, member: &MemberId, kind: EntryKind) -> Result<i64> {
+        let n = index_entry::Entity::find()
+            .filter(index_entry::Column::Member.eq(member.to_string()))
+            .filter(index_entry::Column::Kind.eq(kind_str(kind)))
+            .count(&self.db)
+            .await?;
+        Ok(n as i64)
+    }
+
+    /// Toutes les entrées d'un type donné (issue #14 / D2), triées par
+    /// `(member, local_id)` — le regroupement par `entry_key` et le choix de
+    /// l'occurrence représentative se font à la lecture (QueryEngine).
+    pub async fn find_by_kind(&self, kind: EntryKind, limit: i64) -> Result<Vec<IndexEntry>> {
+        let rows = index_entry::Entity::find()
+            .filter(index_entry::Column::Kind.eq(kind_str(kind)))
+            .order_by_asc(index_entry::Column::Member)
+            .order_by_asc(index_entry::Column::LocalId)
+            .limit(limit as u64)
+            .all(&self.db)
+            .await?;
+        rows.into_iter().map(entry_from_model).collect()
+    }
+
+    /// Entrées d'un type donné dont le parent local sur `member` est
+    /// `parent_local_id` (albums d'un artiste, morceaux d'un album —
+    /// issue #14 / D2, navigation depuis l'index seul).
+    pub async fn find_children(
+        &self,
+        member: &MemberId,
+        parent_local_id: &LocalId,
+        kind: EntryKind,
+    ) -> Result<Vec<IndexEntry>> {
+        let rows = index_entry::Entity::find()
+            .filter(index_entry::Column::Member.eq(member.to_string()))
+            .filter(index_entry::Column::ParentLocalId.eq(parent_local_id.to_string()))
+            .filter(index_entry::Column::Kind.eq(kind_str(kind)))
+            .order_by_asc(index_entry::Column::LocalId)
+            .all(&self.db)
+            .await?;
+        rows.into_iter().map(entry_from_model).collect()
     }
 
     /// Recherche plein texte simple sur titre/artiste/album.

@@ -27,6 +27,10 @@ pub struct Model {
     pub member: String,
     #[sea_orm(primary_key, auto_increment = false)]
     pub local_id: String,
+    /// `artist | album | track` (ADR 0002 option 2, issue #14 / D2).
+    pub kind: String,
+    /// Parent sur le même membre : artiste d'un album, album d'un morceau.
+    pub parent_local_id: Option<String>,
     pub mbid: Option<String>,
     pub title: String,
     pub artist: String,

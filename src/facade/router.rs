@@ -25,6 +25,7 @@ use crate::error::{Error, Result};
 use crate::identity::HubUser;
 use crate::stream::router::StreamDecision;
 
+use super::from_index;
 use super::proxy;
 use super::subsonic;
 
@@ -36,6 +37,8 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/rest/ping", get(ping))
         .route("/rest/ping.view", get(ping))
+        .route("/rest/getLicense", get(get_license))
+        .route("/rest/getLicense.view", get(get_license))
         .route(
             "/rest/getOpenSubsonicExtensions",
             get(open_subsonic_extensions),
@@ -61,7 +64,10 @@ pub fn router(state: AppState) -> Router {
         // v1 : download = stream
         .route("/rest/download/{id}", get(stream_by_id))
         .route("/rest/getCoverArt", get(cover_art))
+        .route("/rest/getCoverArt.view", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
+        .route("/rest/getLyrics", get(get_lyrics))
+        .route("/rest/getLyrics.view", get(get_lyrics))
         // Toute route `/rest/*` inconnue répond en JSON Subsonic propre
         // (erreur code 0) et non en 404 HTML illisible pour les clients.
         // NB axum 0.8 : route_layer ne couvre PAS le fallback -> le
@@ -166,6 +172,17 @@ async fn ping(State(_state): State<AppState>) -> Json<Value> {
     })))
 }
 
+/// `getLicense` : pseudo-endpoint système servi **localement** par le Hub
+/// (issue #13 / D1) — le Hub n'a pas de licence à vérifier : toujours valide.
+/// Un client Subsonic standard (Symfonium, Feishin…) appelle `ping` puis
+/// `getLicense` à la connexion : les deux répondent `ok` sans contacter
+/// aucun membre.
+async fn get_license() -> Json<Value> {
+    Json(subsonic::ok(json!({
+        "license": { "valid": true }
+    })))
+}
+
 /// Route `/rest/*` inconnue : réponse Subsonic JSON propre
 /// (`status:"failed"`, code 0, HTTP 501) — jamais le 404 HTML d'axum,
 /// que les clients Subsonic ne savent pas parser ("réplique incomprise").
@@ -183,40 +200,42 @@ async fn open_subsonic_extensions(State(state): State<AppState>) -> Json<Value> 
     ))
 }
 
-/// `getArtists` : fan-out vers les membres sains, index fusionnés par nom.
+/// `getArtists` : servi depuis l'index global (issue #14 / D2, ADR 0003
+/// option 1) — artistes du cluster dédoublonnés par groupe de
+/// réconciliation, IDs composés. Aucun membre n'est contacté.
 async fn get_artists(
     State(state): State<AppState>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(_params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let members = proxy::available_members(&state).await?;
-    let forward = proxy::forward_params(&params);
-    let mut acc = json!({});
-    for member in members {
-        let mut payload = member
-            .client()
-            .call_raw("getArtists.view", &forward)
-            .await?;
-        proxy::rewrite_ids(&mut payload, &member.id);
-        proxy::merge_artists(&mut acc, payload);
-    }
-    Ok(Json(subsonic::ok(acc)))
+    let artists = state.query.list_artists().await?;
+    Ok(Json(subsonic::ok(from_index::artists_payload(&artists))))
 }
 
-/// `getArtist?id=<id composé>` : acheminé vers le membre propriétaire.
+/// `getArtist?id=<id composé>` : servi depuis l'index — l'artiste +
+/// **tous ses albums sur tout le cluster** (issue #14 / D2).
+/// 404/code 70 si l'id est inconnu de l'index.
 async fn get_artist(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let member = proxy::owner_member(&state, &requested_id(&params)?).await?;
-    let mut forward = proxy::forward_params(&params);
-    forward.retain(|(k, _)| k != "id");
-    forward.push(("id".to_string(), requested_id(&params)?.local.0));
-    let mut payload = member.client().call_raw("getArtist.view", &forward).await?;
-    proxy::rewrite_ids(&mut payload, &member.id);
-    Ok(Json(subsonic::ok(payload)))
+    let id = requested_id(&params)?;
+    match state.query.artist_albums(&id).await? {
+        Some((artist, albums)) => {
+            let mut a = from_index::artist_json(&artist, Some(albums.len() as i64));
+            a["album"] =
+                serde_json::Value::Array(albums.iter().map(from_index::album_json).collect());
+            Ok(Json(subsonic::ok(json!({ "artist": a }))))
+        }
+        None => Err(Error::DataNotFound(format!(
+            "artiste inconnu de l'index : {id}"
+        ))),
+    }
 }
 
-/// `getAlbumList` / `getAlbumList2` : fan-out vers les membres sains.
+/// `getAlbumList` / `getAlbumList2` : servis depuis l'index global
+/// (issue #14 / D2) — albums du cluster dédoublonnés, IDs composés.
+/// `type=alphabeticalByName` trie par nom ; les autres critères sont
+/// ramenés au tri `(artiste, nom)` en v1. Pagination `size`/`offset`.
 async fn get_album_list(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -233,51 +252,90 @@ async fn get_album_list(
     } else {
         "albumList"
     };
-    let members = proxy::available_members(&state).await?;
-    let forward = proxy::forward_params(&params);
-    let mut acc = json!({});
-    for member in members {
-        let mut payload = member
-            .client()
-            .call_raw(&format!("{endpoint}.view"), &forward)
-            .await?;
-        proxy::rewrite_ids(&mut payload, &member.id);
-        proxy::merge_album_list(&mut acc, key, payload);
+    let mut albums = state.query.list_albums().await?;
+    if params.get("type").map(String::as_str) == Some("alphabeticalByName") {
+        albums.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| {
+                    a.composed_id()
+                        .to_string()
+                        .cmp(&b.composed_id().to_string())
+                })
+        });
     }
-    Ok(Json(subsonic::ok(acc)))
+    // Pagination size/offset (comme getAlbumList2 côté membre).
+    let offset = params
+        .get("offset")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(albums.len());
+    let end = match params.get("size").and_then(|v| v.parse::<usize>().ok()) {
+        Some(size) => (offset + size).min(albums.len()),
+        None => albums.len(),
+    };
+    let page: Vec<Value> = albums[offset..end]
+        .iter()
+        .map(from_index::album_json)
+        .collect();
+    Ok(Json(subsonic::ok(json!({ key: { "album": page } }))))
 }
 
-/// `getAlbum?id=<id composé>` : acheminé vers le membre propriétaire.
+/// `getAlbum?id=<id composé>` : servi depuis l'index — l'album +
+/// **tous ses morceaux sur tout le cluster**, dédoublonnés (issue #14 / D2).
+/// 404/code 70 si l'id est inconnu de l'index.
 async fn get_album(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     let id = requested_id(&params)?;
-    let member = proxy::owner_member(&state, &id).await?;
-    let mut forward = proxy::forward_params(&params);
-    forward.retain(|(k, _)| k != "id");
-    forward.push(("id".to_string(), id.local.0));
-    let mut payload = member.client().call_raw("getAlbum.view", &forward).await?;
-    proxy::rewrite_ids(&mut payload, &member.id);
-    Ok(Json(subsonic::ok(payload)))
+    match state.query.album_songs(&id).await? {
+        Some((album, songs)) => {
+            let mut a = from_index::album_json(&album);
+            a["songCount"] = json!(songs.len());
+            a["song"] = serde_json::Value::Array(songs.iter().map(from_index::song_json).collect());
+            Ok(Json(subsonic::ok(json!({ "album": a }))))
+        }
+        None => Err(Error::DataNotFound(format!(
+            "album inconnu de l'index : {id}"
+        ))),
+    }
 }
 
-/// `search3` : fan-out vers les membres sains, résultats fusionnés et
-/// dédoublonnés par ID composé (réconciliation par MBID quand présent,
-/// sinon IDs composés distincts — pas de MBID requis).
+/// `search3` : servi depuis l'index global (issue #15 / D3, ADR 0003 option
+/// 1). Artistes, albums et morceaux sont cherchés dans l'index, dédoublonnés
+/// par groupe de réconciliation (MBID puis heuristique), avec provenance
+/// visible (IDs composés) et les limites `artistCount`/`albumCount`/`songCount`
+/// (défaut 20, spec). Aucun membre n'est contacté : la latence est celle de
+/// l'index.
 async fn search3(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
-    let members = proxy::available_members(&state).await?;
-    let forward = proxy::forward_params(&params);
-    let mut acc = json!({ "searchResult3": { "artist": [], "album": [], "song": [] } });
-    for member in members {
-        let mut payload = member.client().call_raw("search3.view", &forward).await?;
-        proxy::rewrite_ids(&mut payload, &member.id);
-        proxy::merge_search3(&mut acc, payload);
-    }
-    Ok(Json(subsonic::ok(acc)))
+    let query = params.get("query").cloned().unwrap_or_default();
+    let count = |key: &str| {
+        params
+            .get(key)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(20)
+    };
+    let res = state
+        .query
+        .search3(
+            &query,
+            count("artistCount"),
+            count("albumCount"),
+            count("songCount"),
+        )
+        .await?;
+    Ok(Json(subsonic::ok(json!({
+        "searchResult3": {
+            "artist": res.artists.iter().map(|e| from_index::artist_json(e, None)).collect::<Vec<_>>(),
+            "album": res.albums.iter().map(from_index::album_json).collect::<Vec<_>>(),
+            "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
+        }
+    }))))
 }
 
 async fn stream(
@@ -324,45 +382,101 @@ async fn stream_id(
     }
 }
 
-/// `getCoverArt?id=<id composé>` : proxy binaire vers le membre propriétaire
-/// (les pochettes sont de petits flux ; pas de 302 nécessaire).
+/// `getCoverArt?id=<id composé>` : routé via le **routeur de flux** vers le
+/// membre retenu (issue #16 / D4) — 302 signée si le membre retenu est
+/// `direct`, relais via le Hub sinon. Le membre retenu est l'occurrence
+/// représentative du groupe de réconciliation (index) ; si l'id est inconnu
+/// de l'index (pas encore scanné), repli sur le membre propriétaire.
 async fn cover_art(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     let id = params
         .get("id")
         .cloned()
         .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
-    cover_art_id(state, &id, &params).await
+    cover_art_id(state, auth, &id, &params).await
 }
 
 async fn cover_art_by_id(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
-    cover_art_id(state, &id, &params).await
+    cover_art_id(state, auth, &id, &params).await
 }
 
 async fn cover_art_id(
     state: AppState,
+    auth: AuthUser,
     id: &str,
     params: &HashMap<String, String>,
 ) -> Result<Response> {
     let composed = id
         .parse::<ComposedId>()
         .map_err(|e| Error::BadRequest(format!("id invalide '{id}': {e}")))?;
-    let member = proxy::owner_member(&state, &composed).await?;
-    let mut extra: Vec<(&str, String)> = vec![("id", composed.local.0.clone())];
-    if let Some(size) = params.get("size") {
-        extra.push(("size", size.clone()));
+    let size = params.get("size").and_then(|v| v.parse::<u32>().ok());
+    // Membre retenu : occurrence représentative du groupe (index) ; repli sur
+    // le membre propriétaire si l'id est hors index ou si tous les membres
+    // du groupe sont down (owner_member → 503 propre dans ce cas).
+    let target = match state.query.occurrences_of(&composed).await {
+        Ok(occ) => match state.query.pick_source(occ).await {
+            Some(rep) => rep.composed_id(),
+            None => {
+                proxy::owner_member(&state, &composed).await?;
+                composed.clone()
+            }
+        },
+        Err(_) => {
+            proxy::owner_member(&state, &composed).await?;
+            composed.clone()
+        }
+    };
+    match state
+        .stream
+        .resolve_cover_art(&target, &auth.0, size)
+        .await?
+    {
+        StreamDecision::RedirectSigned { url } => Ok(Redirect::temporary(&url).into_response()),
+        StreamDecision::Relay => {
+            let upstream = state.stream.relay_cover_art(&target, size).await?;
+            Ok(into_axum_response(upstream))
+        }
     }
-    let upstream = member
-        .client()
-        .fetch_binary("getCoverArt", &extra, None)
-        .await?;
-    Ok(into_axum_response(upstream))
+}
+
+/// `getLyrics?id=<id composé>` : extension OpenSubsonic `lyrics` — servie
+/// **seulement si un membre sain du cluster l'annonce** (issue #16 / D4,
+/// invariant §4 : sinon réponse « non supporté » propre, 501/code 0, et
+/// aucun appel hors capacité n'est tenté vers les membres). Quand elle est
+/// couverte, la requête est acheminée au membre propriétaire de l'id s'il
+/// annonce `lyrics`, sinon au premier membre sain qui l'annonce.
+async fn get_lyrics(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let caps = state.registry.capabilities().await;
+    if !caps.iter().any(|c| c.name == "lyrics") {
+        return Err(Error::NotImplemented(
+            "getLyrics : aucun membre du cluster n'annonce l'extension OpenSubsonic 'lyrics'",
+        ));
+    }
+    let id = requested_id(&params)?;
+    let members = state.registry.available_members().await;
+    let target = members
+        .iter()
+        .find(|m| m.id == id.member && m.supports("lyrics"))
+        .or_else(|| members.iter().find(|m| m.supports("lyrics")))
+        .cloned()
+        .ok_or(Error::NoHealthyMember)?;
+    let mut forward = proxy::forward_params(&params);
+    forward.retain(|(k, _)| k != "id");
+    forward.push(("id".to_string(), id.local.0));
+    let mut payload = target.client().call_raw("getLyrics.view", &forward).await?;
+    proxy::rewrite_ids(&mut payload, &target.id);
+    Ok(Json(subsonic::ok(payload)))
 }
 
 /// Endpoint de fédération (issue #8, B4) : un membre déclare qu'un scan a

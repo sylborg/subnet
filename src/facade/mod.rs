@@ -4,6 +4,7 @@
 //! `stream`, `getCoverArt`…) ; les endpoints non fédérables seront servis
 //! localement ou renvoyés à un membre par défaut.
 
+pub mod from_index;
 pub mod proxy;
 pub mod router;
 pub mod subsonic;

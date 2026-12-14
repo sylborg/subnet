@@ -1,7 +1,11 @@
-//! Proxy de la facade vers les membres : forward des endpoints noyau
-//! Subsonic 1.13+ (`search3`, `getArtists`, `getArtist`, `getAlbumList*`,
-//! `getAlbum`, `getCoverArt`) avec réécriture des identifiants en IDs composés
-//! `membre.idLocal` (ADR 0001) et merge des réponses.
+//! Proxy de la facade vers les membres : forward des endpoints encore servis
+//! par acheminement vers un membre (`search3` temporairement — basculé sur
+//! l'index en #15, `getLyrics` en #16, secours de `getCoverArt`) avec
+//! réécriture des identifiants en IDs composés `membre.idLocal` (ADR 0001).
+//!
+//! Le browse fédéré (`getArtists`, `getArtist`, `getAlbumList*`, `getAlbum`)
+//! est servi **depuis l'index global** (issue #14 / D2, voir
+//! [`super::from_index`]) : plus de fusion JSON multi-membres ici.
 //!
 //! - Seuls les membres **sains** (`ping` OK) reçoivent des requêtes ; si aucun
 //!   n'est sain, la requête échoue proprement (`Error::NoHealthyMember`).
@@ -15,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::app::AppState;
 use crate::domain::{ComposedId, MemberId};
@@ -92,93 +96,6 @@ pub async fn available_members(state: &AppState) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-/// Fusionne un élément de liste en dédoublonnant par `id`.
-fn merge_array_by_id(dst: &mut Vec<Value>, src: &[Value]) {
-    for item in src {
-        if !dst.iter().any(|x| x.get("id") == item.get("id")) {
-            dst.push(item.clone());
-        }
-    }
-}
-
-/// Merge d'un `searchResult3` (artist/album/song) dans l'accumulateur.
-pub fn merge_search3(acc: &mut Value, member_payload: Value) {
-    let Some(src) = member_payload.get("searchResult3") else {
-        return;
-    };
-    let Some(dst) = acc.get_mut("searchResult3") else {
-        *acc = json!({ "searchResult3": src });
-        return;
-    };
-    for key in ["artist", "album", "song"] {
-        if let (Some(d), Some(s)) = (dst.get_mut(key), src.get(key).and_then(Value::as_array)) {
-            if let Some(darr) = d.as_array_mut() {
-                merge_array_by_id(darr, s);
-            }
-        }
-    }
-}
-
-/// Merge d'un `artists` (`getArtists`) : index fusionnés par `name`,
-/// artistes dédoublonnés par `id`.
-pub fn merge_artists(acc: &mut Value, member_payload: Value) {
-    let Some(src) = member_payload.get("artists") else {
-        return;
-    };
-    if acc.get("artists").is_none() {
-        *acc = json!({ "artists": src });
-        return;
-    }
-    let (Some(dst), Some(src_index)) = (
-        acc.pointer_mut("/artists/index"),
-        src.get("artists")
-            .and_then(|a| a.get("index"))
-            .and_then(Value::as_array),
-    ) else {
-        return;
-    };
-    let Some(dst_index) = dst.as_array_mut() else {
-        return;
-    };
-    for src_group in src_index {
-        let Some(name) = src_group.get("name").cloned() else {
-            continue;
-        };
-        let Some(dst_group) = dst_index.iter_mut().find(|g| g.get("name") == Some(&name)) else {
-            dst_index.push(src_group.clone());
-            continue;
-        };
-        if let (Some(d), Some(s)) = (
-            dst_group.get_mut("artist").and_then(Value::as_array_mut),
-            src_group.get("artist").and_then(Value::as_array),
-        ) {
-            merge_array_by_id(d, s);
-        }
-    }
-}
-
-/// Merge d'une liste d'albums (`albumList` / `albumList2`) dans la clé `key`.
-pub fn merge_album_list(acc: &mut Value, key: &str, member_payload: Value) {
-    let Some(src) = member_payload
-        .get(key)
-        .and_then(|l| l.get("album"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    if acc.get(key).is_none() {
-        acc[key] = json!({ "album": [] });
-    }
-    let Some(dst) = acc
-        .get_mut(key)
-        .and_then(|l| l.get_mut("album"))
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    merge_array_by_id(dst, src);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,16 +155,5 @@ mod tests {
         assert!(fwd.contains(&("query".to_string(), "love".to_string())));
         assert!(fwd.contains(&("type".to_string(), "alphabeticalByName".to_string())));
         assert!(fwd.contains(&("size".to_string(), "10".to_string())));
-    }
-
-    #[test]
-    fn merge_search3_dedup_by_id() {
-        let mut acc = json!({ "searchResult3": { "artist": [], "album": [], "song": [] } });
-        let p1 = json!({ "searchResult3": { "song": [{ "id": "m.so-1" }, { "id": "m.so-2" }] } });
-        let p2 = json!({ "searchResult3": { "song": [{ "id": "m.so-2" }, { "id": "m.so-3" }] } });
-        merge_search3(&mut acc, p1);
-        merge_search3(&mut acc, p2);
-        let songs = acc["searchResult3"]["song"].as_array().unwrap();
-        assert_eq!(songs.len(), 3);
     }
 }

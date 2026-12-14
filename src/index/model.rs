@@ -25,8 +25,33 @@ impl MatchStatus {
     }
 }
 
+/// Type d'entité indexée (ADR 0002 option 2 : `kind` contraint) : un index
+/// d'occurrences, pas seulement des morceaux — la facade sert le browse
+/// (`getArtists`/`getAlbumList*`/`getArtist`/`getAlbum`) depuis l'index seul
+/// (issue #14 / D2, architecture §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    Artist,
+    Album,
+    Track,
+}
+
+impl EntryKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EntryKind::Artist => "artist",
+            EntryKind::Album => "album",
+            EntryKind::Track => "track",
+        }
+    }
+}
+
 /// Une occurrence d'un contenu sur un membre du cluster.
 ///
+/// - `kind` : `artist` / `album` / `track` (ADR 0002) ;
+/// - `parent_local_id` : parent sur le **même membre** — artiste d'un album,
+///   album d'un morceau (ADR 0002) ; `None` pour un artiste ;
 /// - `entry_key` : clé de regroupement interne (issue #10 / C2, ADR 0002) :
 ///   `mbid:<uuid>` si MBID, sinon `heur:<titre>|<artiste>|<année>` normalisés.
 ///   Calculée à l'écriture par [`super::reconcile`], lue pour le
@@ -34,11 +59,18 @@ impl MatchStatus {
 ///   (`#[serde(skip)]`).
 /// - `score` : score du match heuristique dans [0, 1] (None si `exact_mbid`)
 ///   — tracé comme mode dégradé (invariant §5).
+///
+/// Pour un `album`, `title` = nom de l'album ; pour un `artist`, `title` =
+/// `artist` = nom de l'artiste.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexEntry {
+    pub kind: EntryKind,
     pub mbid: Option<MusicBrainzId>,
     pub member: MemberId,
     pub local_id: LocalId,
+    /// ID local du parent sur le même membre (album d'un morceau, artiste
+    /// d'un album) ; `None` pour un artiste.
+    pub parent_local_id: Option<LocalId>,
     pub title: String,
     pub artist: String,
     pub album: String,

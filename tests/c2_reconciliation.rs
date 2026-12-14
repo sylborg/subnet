@@ -134,9 +134,11 @@ async fn mbid_absent_match_heuristique_normalise_et_deduplique() {
 async fn match_heuristique_faible_marque_weak_match_avec_score() {
     let (state, _a, _b) = hub_2_instances().await;
     let mk = |member: &str, local: &str, title: &str, artist: &str, year: Option<i64>| IndexEntry {
+        kind: subnet::index::EntryKind::Track,
         mbid: None,
         member: MemberId(member.into()),
         local_id: LocalId(local.into()),
+        parent_local_id: None,
         title: title.into(),
         artist: artist.into(),
         album: "Al".into(),
@@ -225,7 +227,7 @@ async fn aucune_fusion_destructive_provenance_requetable() {
     state.scan_now().await.expect("scan initial");
 
     // Aucune fusion : 5 + 5 = 10 lignes, pas 5 groupes aplatis.
-    assert_eq!(state.store.count().await.unwrap(), 10);
+    assert_eq!(state.store.count().await.unwrap(), 18); // 2 membres x (5 morceaux + 2 albums + 2 artistes)
 
     // Provenance requêtable : toutes les occurrences du contenu de m1.so-1.
     let occ = state.query.occurrences_of(&id("m1", "so-1")).await.unwrap();

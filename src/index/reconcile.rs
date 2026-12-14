@@ -301,6 +301,7 @@ pub fn group_by_entry_key(entries: Vec<IndexEntry>) -> Vec<ContentGroup> {
 mod tests {
     use super::*;
     use crate::domain::{LocalId, MemberId};
+    use crate::index::model::EntryKind;
 
     fn entry(
         member: &str,
@@ -311,9 +312,11 @@ mod tests {
         mbid: Option<&str>,
     ) -> IndexEntry {
         IndexEntry {
+            kind: EntryKind::Track,
             mbid: mbid.map(|m| MusicBrainzId(m.into())),
             member: MemberId(member.into()),
             local_id: LocalId(local.into()),
+            parent_local_id: None,
             title: title.into(),
             artist: artist.into(),
             album: "Al".into(),

@@ -56,59 +56,63 @@ async fn stats_index_apres_scan_2_membres() {
 
     let stats = state.store.index_stats().await.unwrap();
 
-    // Global : 10 entrées (5+5), 2 albums, 2 artistes distincts, 2 MBID.
-    assert_eq!(stats.total_entries, 10);
+    // Global : 18 entrées (9+9 = morceaux+albums+artistes, issue #14 / D2),
+    // 2 albums, 2 artistes distincts, 6 entrées avec MBID (so-1, al-1, ar-1
+    // des deux côtés).
+    assert_eq!(stats.total_entries, 18);
     assert_eq!(stats.total_albums, 2);
     assert_eq!(stats.total_artists, 2);
-    assert_eq!(stats.with_mbid, 2);
+    assert_eq!(stats.with_mbid, 6);
     assert!(
-        (stats.mbid_coverage_pct - 20.0).abs() < 1e-9,
-        "couverture MBID 20%"
+        (stats.mbid_coverage_pct - 33.3).abs() < 0.05,
+        "couverture MBID 33.3%"
     );
 
-    // Groupes de réconciliation : 5 contenus distincts (so-1 en MBID, so-2
-    // à so-5 en heuristique) — les deux stubs ayant le même catalogue, les
-    // 5 sont présents sur les deux membres = 5 doublons inter-membres.
-    assert_eq!(stats.groups, 5);
+    // Groupes de réconciliation : 9 contenus distincts (5 morceaux + 2 albums
+    // + 2 artistes) — les deux stubs ayant le même catalogue, les 9 sont
+    // présents sur les deux membres = 9 doublons inter-membres.
+    assert_eq!(stats.groups, 9);
     assert_eq!(
-        stats.duplicate_groups, 5,
-        "les 5 contenus sont sur m1 et m2"
+        stats.duplicate_groups, 9,
+        "les 9 contenus sont sur m1 et m2"
     );
     assert_eq!(stats.weak_matches, 0);
 
     // Détail des doublons, triés, avec label lisible (jamais la clé interne).
     let labels: Vec<&str> = stats.duplicates.iter().map(|d| d.label.as_str()).collect();
     assert!(labels.contains(&"mbid-song-1"), "{labels:?}");
+    assert!(labels.contains(&"mbid-album-1"), "{labels:?}");
+    assert!(labels.contains(&"mbid-artiste-a"), "{labels:?}");
     assert!(
         labels.contains(&"Song Sans Mbid | Artiste A | 2020"),
         "{labels:?}"
     );
-    assert_eq!(stats.duplicates.len(), 5);
+    assert_eq!(stats.duplicates.len(), 9);
     assert!(stats
         .duplicates
         .iter()
         .all(|d| d.members == 2 && d.occurrences == 2));
 
-    // Par membre : 5 entrées, 2 albums, 2 artistes, 20% de MBID.
+    // Par membre : 9 entrées, 2 albums, 2 artistes, 3 MBID (33.3%).
     assert_eq!(stats.members.len(), 2);
     for m in &stats.members {
-        assert_eq!(m.entries, 5);
+        assert_eq!(m.entries, 9);
         assert_eq!(m.albums, 2);
         assert_eq!(m.artists, 2);
-        assert_eq!(m.with_mbid, 1);
-        assert!((m.mbid_coverage_pct - 20.0).abs() < 1e-9);
-        assert_eq!(m.exact_mbid, 1);
-        assert_eq!(m.heuristic, 4);
+        assert_eq!(m.with_mbid, 3);
+        assert!((m.mbid_coverage_pct - 33.3).abs() < 0.05);
+        assert_eq!(m.exact_mbid, 3);
+        assert_eq!(m.heuristic, 6);
         assert_eq!(m.weak_match, 0);
     }
 
     // Le rendu texte contient tout ce qui doit être visible d'un coup d'œil.
     let s = format_index_stats(&stats);
     assert!(
-        s.contains("couverture MBID : 20.0% (2 entrées avec musicBrainzId)"),
+        s.contains("couverture MBID : 33.3% (6 entrées avec musicBrainzId)"),
         "{s}"
     );
-    assert!(s.contains("dont 5 doublon(s) inter-membres"), "{s}");
+    assert!(s.contains("dont 9 doublon(s) inter-membres"), "{s}");
     assert!(s.contains("m1") && s.contains("m2"), "{s}");
     assert!(!s.contains("heur:"), "clé interne jamais affichée: {s}");
 }
@@ -202,15 +206,15 @@ password = "alice-pass"
     let (code, stdout, stderr) = run_cli(&cfg, &["stats"]).await;
     assert_eq!(code, Some(0), "stats CLI: {stderr}");
     assert!(
-        stdout.contains("index global : 10 entrées, 2 albums, 2 artistes"),
+        stdout.contains("index global : 18 entrées, 2 albums, 2 artistes"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("couverture MBID : 20.0% (2 entrées avec musicBrainzId)"),
+        stdout.contains("couverture MBID : 33.3% (6 entrées avec musicBrainzId)"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("dont 5 doublon(s) inter-membres"),
+        stdout.contains("dont 9 doublon(s) inter-membres"),
         "{stdout}"
     );
     assert!(
