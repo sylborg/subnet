@@ -555,13 +555,40 @@ async fn get_artists(
     if let Some(e) = gate(&state, "getArtists", &params).await {
         return e;
     }
+    let mut index = vec![
+        json!({ "name": "A", "artist": [artist("ar-1", "Artiste A", Some("mbid-artiste-a"), 1)] }),
+        json!({ "name": "B", "artist": [artist("ar-2", "Artiste B", None, 1)] }),
+    ];
+    // Artistes des albums ajoutés dynamiquement (`add_album`) : comme un
+    // vrai serveur, getArtists reflète le contenu des albums servis.
+    let mut vus: HashSet<String> = ["ar-1".to_string(), "ar-2".to_string()]
+        .into_iter()
+        .collect();
+    for (a, _s) in state.extra_albums.lock().expect("mutex extra").iter() {
+        if let (Some(aid), Some(aname)) = (a["artistId"].as_str(), a["artist"].as_str()) {
+            if vus.insert(aid.to_string()) {
+                let lettre = aname
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".to_string());
+                match index.iter_mut().find(|g| g["name"] == lettre) {
+                    Some(g) => g["artist"]
+                        .as_array_mut()
+                        .expect("groupe artist")
+                        .push(artist(aid, aname, None, 1)),
+                    None => index.push(json!({
+                        "name": lettre,
+                        "artist": [artist(aid, aname, None, 1)]
+                    })),
+                }
+            }
+        }
+    }
     envelope_ok(json!({
         "artists": {
             "ignoredArticles": "The",
-            "index": [
-                { "name": "A", "artist": [artist("ar-1", "Artiste A", Some("mbid-artiste-a"), 1)] },
-                { "name": "B", "artist": [artist("ar-2", "Artiste B", None, 1)] }
-            ]
+            "index": index
         }
     }))
 }
