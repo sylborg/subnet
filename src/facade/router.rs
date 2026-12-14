@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
         // v1 : download = stream
         .route("/rest/download/{id}", get(stream_by_id))
         .route("/rest/getCoverArt", get(cover_art))
+        .route("/rest/getCoverArt.view", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
         .route("/rest/getLyrics", get(get_lyrics))
         .route("/rest/getLyrics.view", get(get_lyrics))

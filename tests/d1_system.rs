@@ -15,28 +15,23 @@
 mod common;
 
 use common::{
-    auth_q, build_state, config_with_members, get_json, get_json_status, http_no_redirect,
-    manifest_member, pure_credential, spawn_hub, spawn_stub, ALICE_PASS,
+    get_json, get_json_status, http_no_redirect, hub_fresh, manifest_member, pure_credential, rest,
 };
 
 const ENV_NAS_PASSWORD: &str = "SUBNET_D1_TEST_NAS_PASSWORD";
 
 /// Hub à un membre (stub Subsonic pur) + facade lancée.
 async fn hub_running() -> (String, subnet::app::AppState) {
-    let (stub_url, _stub) = spawn_stub(false).await;
-    let cfg = config_with_members(
+    let (stub_url, _stub) = common::spawn_stub(false).await;
+    hub_fresh(
         vec![manifest_member(
             "nas",
             &stub_url,
             pure_credential(ENV_NAS_PASSWORD),
         )],
         "d1",
-        30,
-    );
-    let state = build_state(cfg).await;
-    state.registry.refresh_health(&state.store).await;
-    let hub = spawn_hub(state.clone()).await;
-    (hub, state)
+    )
+    .await
 }
 
 /// Séquence de connexion d'un client Subsonic standard (Symfonium/Feishin) :
@@ -47,43 +42,25 @@ async fn client_standard_se_connecte_sans_erreur() {
     let (hub, state) = hub_running().await;
     state.scan_now().await.expect("scan initial");
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
-    let base = format!("{hub}/rest");
 
     // ping : ok + openSubsonic (servi localement par le Hub).
-    let body = get_json(
-        &http,
-        &format!("{base}/ping.view?v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "ping", "")).await;
     let sr = &body["subsonic-response"];
     assert_eq!(sr["status"], "ok");
     assert_eq!(sr["openSubsonic"], true);
     assert!(sr["serverVersion"].as_str().is_some_and(|v| !v.is_empty()));
 
     // getLicense : licence valide, servi localement (aucun membre contacté).
-    let body = get_json(
-        &http,
-        &format!("{base}/getLicense.view?v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getLicense", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert_eq!(body["subsonic-response"]["license"]["valid"], true);
 
     // getOpenSubsonicExtensions : ok (liste vide, membre Subsonic pur).
-    let body = get_json(
-        &http,
-        &format!("{base}/getOpenSubsonicExtensions.view?v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
 
     // Requête authentifiée quelconque : ok.
-    let body = get_json(
-        &http,
-        &format!("{base}/search3.view?query=love&v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "search3", "query=love")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
 }
 
@@ -94,38 +71,33 @@ async fn client_standard_se_connecte_sans_erreur() {
 async fn codes_erreur_conformes_a_la_spec() {
     let (hub, _state) = hub_running().await;
     let http = http_no_redirect();
-    let base = format!("{hub}/rest");
 
     // Sans aucun credential : 401, code Subsonic 40.
-    let (status, body) = get_json_status(&http, &format!("{base}/ping.view?f=json")).await;
+    let (status, body) = get_json_status(&http, &format!("{hub}/rest/ping.view?f=json")).await;
     assert_eq!(status, 401);
     assert_eq!(body["subsonic-response"]["status"], "failed");
     assert_eq!(body["subsonic-response"]["error"]["code"], 40);
 
     // Mauvais mot de passe (token t calculé avec le mauvais secret) : 401/40.
-    let bad = auth_q("alice", "mauvais-mot-de-passe");
-    let (status, body) = get_json_status(&http, &format!("{base}/ping.view?f=json&{bad}")).await;
+    let bad = common::auth_q("alice", "mauvais-mot-de-passe");
+    let (status, body) =
+        get_json_status(&http, &format!("{hub}/rest/ping.view?f=json&{bad}")).await;
     assert_eq!(status, 401);
     assert_eq!(body["subsonic-response"]["error"]["code"], 40);
 
     // `u` seul (sans s/t ni p ni apiKey) ne suffit jamais : 401/40.
-    let (status, body) = get_json_status(&http, &format!("{base}/ping.view?f=json&u=alice")).await;
+    let (status, body) =
+        get_json_status(&http, &format!("{hub}/rest/ping.view?f=json&u=alice")).await;
     assert_eq!(status, 401);
     assert_eq!(body["subsonic-response"]["error"]["code"], 40);
 
     // Paramètre `id` requis manquant (getAlbum) : 400, code 10.
-    let auth = auth_q("alice", ALICE_PASS);
-    let (status, body) =
-        get_json_status(&http, &format!("{base}/getAlbum.view?f=json&{auth}")).await;
+    let (status, body) = get_json_status(&http, &rest(&hub, "getAlbum", "")).await;
     assert_eq!(status, 400);
     assert_eq!(body["subsonic-response"]["error"]["code"], 10);
 
     // `id` non composé (sans provenance) : 400, code 10 — jamais d'ID « nu ».
-    let (status, body) = get_json_status(
-        &http,
-        &format!("{base}/getAlbum.view?f=json&id=al-1&{auth}"),
-    )
-    .await;
+    let (status, body) = get_json_status(&http, &rest(&hub, "getAlbum", "id=al-1")).await;
     assert_eq!(status, 400);
     assert_eq!(body["subsonic-response"]["error"]["code"], 10);
 }

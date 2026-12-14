@@ -15,40 +15,10 @@ mod common;
 
 use serde_json::Value;
 
-use subnet::app::AppState;
-use subnet::subsonic_stub;
-
-use common::{
-    auth_q, build_state, config_with_members, get_json, get_json_status, http_no_redirect,
-    manifest_member, pure_credential, spawn_hub, spawn_stub, ALICE_PASS,
-};
-
-use std::sync::Arc;
+use common::{get_json, get_json_status, http_no_redirect, hub_fresh, rest};
 
 const ENV_A: &str = "SUBNET_D2_TEST_A_PASSWORD";
 const ENV_B: &str = "SUBNET_D2_TEST_B_PASSWORD";
-
-/// Hub à 2 membres (m1, m2) avec le **même catalogue en dur** (5 morceaux,
-/// 2 albums, 2 artistes ; `so-1`, `al-1`, `ar-1` avec MBID des deux côtés),
-/// index rempli par un scan, facade lancée.
-async fn hub_2_membres_scannes() -> (
-    String,
-    AppState,
-    Arc<subsonic_stub::StubState>,
-    Arc<subsonic_stub::StubState>,
-) {
-    let (url_a, stub_a) = spawn_stub(false).await;
-    let (url_b, stub_b) = spawn_stub(false).await;
-    let members = vec![
-        manifest_member("m1", &url_a, pure_credential(ENV_A)),
-        manifest_member("m2", &url_b, pure_credential(ENV_B)),
-    ];
-    let state = build_state(config_with_members(members, "d2", 30)).await;
-    state.registry.refresh_health(&state.store).await;
-    state.scan_now().await.expect("scan initial");
-    let hub = spawn_hub(state.clone()).await;
-    (hub, state, stub_a, stub_b)
-}
 
 /// Extrait récursivement tous les champs `id`/`parent`/`albumId`/`artistId`/
 /// `coverArt` d'une réponse et assert qu'ils sont tous composés (avec '.').
@@ -84,15 +54,10 @@ fn assert_tous_les_ids_sont_composes(v: &Value, chemin: &str) {
 /// artistes → 2 entrées, pas 4), IDs composés, index alphabétique.
 #[tokio::test]
 async fn get_artists_deduplique_inter_membres_avec_ids_composes() {
-    let (hub, _state, _a, _b) = hub_2_membres_scannes().await;
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
-    let body = get_json(
-        &http,
-        &format!("{hub}/rest/getArtists.view?v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getArtists", "")).await;
     let sr = &body["subsonic-response"];
     assert_eq!(sr["status"], "ok");
     let index = sr["artists"]["index"].as_array().unwrap();
@@ -123,15 +88,10 @@ async fn get_artists_deduplique_inter_membres_avec_ids_composes() {
 /// albums sur tout le cluster** (al-1 présent sur m1 et m2 → 1 album).
 #[tokio::test]
 async fn get_artist_renvoie_les_albums_de_tout_le_cluster() {
-    let (hub, _state, _a, _b) = hub_2_membres_scannes().await;
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
-    let body = get_json(
-        &http,
-        &format!("{hub}/rest/getArtist.view?id=m1.ar-1&v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getArtist", "id=m1.ar-1")).await;
     let artist = &body["subsonic-response"]["artist"];
     assert_eq!(artist["id"], "m1.ar-1");
     assert_eq!(artist["name"], "Artiste A");
@@ -152,14 +112,15 @@ async fn get_artist_renvoie_les_albums_de_tout_le_cluster() {
 /// tri alphabétique avec `type=alphabeticalByName`, pagination size/offset.
 #[tokio::test]
 async fn get_album_list2_deduplique_et_pagine() {
-    let (hub, _state, _a, _b) = hub_2_membres_scannes().await;
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
     let body = get_json(
         &http,
-        &format!(
-            "{hub}/rest/getAlbumList2.view?type=alphabeticalByName&size=10&offset=0&v=1.16.1&c=test&f=json&{auth}"
+        &rest(
+            &hub,
+            "getAlbumList2",
+            "type=alphabeticalByName&size=10&offset=0",
         ),
     )
     .await;
@@ -174,11 +135,13 @@ async fn get_album_list2_deduplique_et_pagine() {
     assert_eq!(albums[1]["id"], "m1.al-1");
     assert_tous_les_ids_sont_composes(&body, "$");
 
-    // Pagination : size=1 → 1 album.
+    // Pagination : size=1&offset=1 → le deuxième album.
     let body = get_json(
         &http,
-        &format!(
-            "{hub}/rest/getAlbumList2.view?type=alphabeticalByName&size=1&offset=1&v=1.16.1&c=test&f=json&{auth}"
+        &rest(
+            &hub,
+            "getAlbumList2",
+            "type=alphabeticalByName&size=1&offset=1",
         ),
     )
     .await;
@@ -194,15 +157,10 @@ async fn get_album_list2_deduplique_et_pagine() {
 /// en heuristique, tous présents sur m1 et m2).
 #[tokio::test]
 async fn get_album_renvoie_les_morceaux_de_tout_le_cluster_dedupliques() {
-    let (hub, _state, _a, _b) = hub_2_membres_scannes().await;
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
-    let body = get_json(
-        &http,
-        &format!("{hub}/rest/getAlbum.view?id=m1.al-1&v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getAlbum", "id=m1.al-1")).await;
     let album = &body["subsonic-response"]["album"];
     assert_eq!(album["id"], "m1.al-1");
     assert_eq!(album["name"], "Album Un");
@@ -224,16 +182,11 @@ async fn get_album_renvoie_les_morceaux_de_tout_le_cluster_dedupliques() {
 /// Subsonic 70 (data not found), pas une erreur interne.
 #[tokio::test]
 async fn get_artist_et_album_id_inconnu_renvoient_404_code_70() {
-    let (hub, _state, _a, _b) = hub_2_membres_scannes().await;
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
     for endpoint in ["getArtist", "getAlbum"] {
-        let (status, body) = get_json_status(
-            &http,
-            &format!("{hub}/rest/{endpoint}.view?id=m1.inconnu-9&v=1.16.1&c=test&f=json&{auth}"),
-        )
-        .await;
+        let (status, body) = get_json_status(&http, &rest(&hub, endpoint, "id=m1.inconnu-9")).await;
         assert_eq!(status, 404, "{endpoint} id inconnu → 404");
         assert_eq!(body["subsonic-response"]["status"], "failed");
         assert_eq!(body["subsonic-response"]["error"]["code"], 70, "{endpoint}");
@@ -244,23 +197,11 @@ async fn get_artist_et_album_id_inconnu_renvoient_404_code_70() {
 /// vides — dégradation propre, pas d'erreur (invariant §4).
 #[tokio::test]
 async fn index_vide_repond_ok_avec_listes_vides() {
-    let (url_a, _sa) = spawn_stub(false).await;
-    let (url_b, _sb) = spawn_stub(false).await;
-    let members = vec![
-        manifest_member("m1", &url_a, pure_credential(ENV_A)),
-        manifest_member("m2", &url_b, pure_credential(ENV_B)),
-    ];
-    let state = build_state(config_with_members(members, "d2-vide", 30)).await;
-    state.registry.refresh_health(&state.store).await;
-    let hub = spawn_hub(state).await;
+    let (members, _stubs) = common::two_pure_stub_members(ENV_A, ENV_B).await;
+    let (hub, _state) = hub_fresh(members, "d2-vide").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
-    let body = get_json(
-        &http,
-        &format!("{hub}/rest/getArtists.view?v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getArtists", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert_eq!(
         body["subsonic-response"]["artists"]["index"],
@@ -269,9 +210,7 @@ async fn index_vide_repond_ok_avec_listes_vides() {
 
     let body = get_json(
         &http,
-        &format!(
-            "{hub}/rest/getAlbumList2.view?type=alphabeticalByName&v=1.16.1&c=test&f=json&{auth}"
-        ),
+        &rest(&hub, "getAlbumList2", "type=alphabeticalByName"),
     )
     .await;
     assert_eq!(body["subsonic-response"]["status"], "ok");

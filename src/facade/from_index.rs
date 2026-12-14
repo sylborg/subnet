@@ -11,6 +11,17 @@ use serde_json::{json, Value};
 use crate::domain::{ComposedId, LocalId, MemberId};
 use crate::index::model::IndexEntry;
 
+/// Champs communs optionnels de la spec (year, musicBrainzId) — le MBID
+/// n'est jamais un identifiant de contenu : il est transmis tel quel.
+fn with_meta(v: &mut Value, e: &IndexEntry) {
+    if let Some(year) = e.year {
+        v["year"] = json!(year);
+    }
+    if let Some(mbid) = &e.mbid {
+        v["musicBrainzId"] = json!(mbid.to_string());
+    }
+}
+
 /// ID composé `membre.idLocal` d'une occurrence.
 fn composed(member: &MemberId, local: &LocalId) -> String {
     ComposedId::new(member.clone(), local.clone()).to_string()
@@ -28,9 +39,7 @@ pub fn artist_json(e: &IndexEntry, album_count: Option<i64>) -> Value {
     if let Some(n) = album_count {
         v["albumCount"] = json!(n);
     }
-    if let Some(mbid) = &e.mbid {
-        v["musicBrainzId"] = json!(mbid.to_string());
-    }
+    with_meta(&mut v, e);
     v
 }
 
@@ -46,12 +55,7 @@ pub fn album_json(e: &IndexEntry) -> Value {
     if let Some(parent) = &e.parent_local_id {
         v["artistId"] = json!(composed(&e.member, parent));
     }
-    if let Some(year) = e.year {
-        v["year"] = json!(year);
-    }
-    if let Some(mbid) = &e.mbid {
-        v["musicBrainzId"] = json!(mbid.to_string());
-    }
+    with_meta(&mut v, e);
     v
 }
 
@@ -71,12 +75,7 @@ pub fn song_json(e: &IndexEntry) -> Value {
         v["albumId"] = json!(parent);
         v["coverArt"] = json!(parent);
     }
-    if let Some(year) = e.year {
-        v["year"] = json!(year);
-    }
-    if let Some(mbid) = &e.mbid {
-        v["musicBrainzId"] = json!(mbid.to_string());
-    }
+    with_meta(&mut v, e);
     v
 }
 

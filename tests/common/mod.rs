@@ -211,3 +211,119 @@ pub async fn get_json_status(http: &reqwest::Client, url: &str) -> (u16, Value) 
     let body = resp.json().await.unwrap();
     (status, body)
 }
+
+// --- Helpers de construction de Hub de test (évite la duplication entre
+// --- suites : chaque suite `mod common;` embarque ces helpers) ---
+
+/// Query d'auth facade de l'utilisateur `alice` de test.
+pub fn alice_auth() -> String {
+    auth_q("alice", ALICE_PASS)
+}
+
+/// URL de test d'un endpoint `.view` de la facade, authentifié alice :
+/// `{hub}/rest/{endpoint}.view?{query}&v=1.16.1&c=test&f=json&{auth}`.
+pub fn rest(hub: &str, endpoint: &str, query: &str) -> String {
+    rest_as(hub, endpoint, query, &alice_auth())
+}
+
+/// Idem avec un auth explicite (autre utilisateur que alice).
+pub fn rest_as(hub: &str, endpoint: &str, query: &str, auth: &str) -> String {
+    format!("{hub}/rest/{endpoint}.view?{query}&v=1.16.1&c=test&f=json&{auth}")
+}
+
+/// Hub lancé sur port aléatoire + santé rafraîchie (PAS de scan) :
+/// retourne (url_hub, state).
+pub async fn hub_fresh(members: Vec<ManifestMember>, tag: &str) -> (String, AppState) {
+    let state = build_state(config_with_members(members, tag, 30)).await;
+    state.registry.refresh_health(&state.store).await;
+    let hub = spawn_hub(state.clone()).await;
+    (hub, state)
+}
+
+/// Hub lancé + santé rafraîchie + **index rempli** (scan complet) :
+/// retourne (url_hub, state).
+pub async fn hub_scanned(members: Vec<ManifestMember>, tag: &str) -> (String, AppState) {
+    let (hub, state) = hub_fresh(members, tag).await;
+    state.scan_now().await.expect("scan initial");
+    (hub, state)
+}
+
+/// Deux stubs Subsonic purs (m1, m2) + leurs déclarations de manifeste
+/// (credential password résolu via `env_a`/`env_b`).
+pub async fn two_pure_stub_members(
+    env_a: &str,
+    env_b: &str,
+) -> (
+    Vec<ManifestMember>,
+    Vec<std::sync::Arc<subsonic_stub::StubState>>,
+) {
+    let (url_a, stub_a) = spawn_stub(false).await;
+    let (url_b, stub_b) = spawn_stub(false).await;
+    let members = vec![
+        manifest_member("m1", &url_a, pure_credential(env_a)),
+        manifest_member("m2", &url_b, pure_credential(env_b)),
+    ];
+    (members, vec![stub_a, stub_b])
+}
+
+/// Hub à **2 stubs Subsonic purs** (m1, m2, même catalogue en dur), index
+/// rempli (scan), facade lancée : retourne (url_hub, state, stubs).
+pub async fn hub_2_pure_stubs_scanned(
+    env_a: &str,
+    env_b: &str,
+    tag: &str,
+) -> (
+    String,
+    AppState,
+    Vec<std::sync::Arc<subsonic_stub::StubState>>,
+) {
+    let (members, stubs) = two_pure_stub_members(env_a, env_b).await;
+    let (hub, state) = hub_scanned(members, tag).await;
+    (hub, state, stubs)
+}
+
+/// Hub hétérogène {open (OpenSubsonic, direct), pur (Subsonic pur,
+/// transport donné)}, index rempli (scan), facade lancée :
+/// retourne (url_hub, state, stub_open, stub_pur).
+#[allow(clippy::type_complexity)]
+pub async fn hub_open_pur_scanned(
+    env_open: &str,
+    env_pur: &str,
+    transport_pur: subnet::registry::member::Transport,
+    tag: &str,
+) -> (
+    String,
+    AppState,
+    std::sync::Arc<subsonic_stub::StubState>,
+    std::sync::Arc<subsonic_stub::StubState>,
+) {
+    let (members, stub_open, stub_pur) =
+        open_pur_stub_members(env_open, env_pur, transport_pur).await;
+    let (hub, state) = hub_scanned(members, tag).await;
+    (hub, state, stub_open, stub_pur)
+}
+
+/// Un stub OpenSubsonic (membre `open`, apiKey) + un stub Subsonic pur
+/// (membre `pur`, password, transport donné) + leurs déclarations.
+pub async fn open_pur_stub_members(
+    env_open: &str,
+    env_pur: &str,
+    transport_pur: subnet::registry::member::Transport,
+) -> (
+    Vec<ManifestMember>,
+    std::sync::Arc<subsonic_stub::StubState>,
+    std::sync::Arc<subsonic_stub::StubState>,
+) {
+    let (url_open, stub_open) = spawn_stub(true).await;
+    let (url_pur, stub_pur) = spawn_stub(false).await;
+    let members = vec![
+        manifest_member_transport(
+            "open",
+            &url_open,
+            subnet::registry::member::Transport::Direct,
+            open_credential(env_open),
+        ),
+        manifest_member_transport("pur", &url_pur, transport_pur, pure_credential(env_pur)),
+    ];
+    (members, stub_open, stub_pur)
+}

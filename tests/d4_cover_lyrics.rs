@@ -11,60 +11,27 @@
 mod common;
 
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
-use subnet::app::AppState;
 use subnet::registry::member::Transport;
-use subnet::subsonic_stub;
 
 use common::{
-    auth_q, build_state, config_with_members, get_json, get_json_status, http_no_redirect,
-    manifest_member_transport, open_credential, pure_credential, spawn_hub, spawn_stub, ALICE_PASS,
+    get_json, get_json_status, http_no_redirect, hub_fresh, hub_scanned, manifest_member,
+    manifest_member_transport, pure_credential, rest,
 };
 
 const ENV_OPEN: &str = "SUBNET_D4_TEST_OPEN_API_KEY";
 const ENV_PUR: &str = "SUBNET_D4_TEST_PUR_PASSWORD";
 
-/// Hub à 2 membres : `open` (stub OpenSubsonic, direct) + `pur` (stub
-/// Subsonic pur, relay), index rempli, facade lancée.
-async fn hub_2_membres(
-    transport_pur: Transport,
-) -> (
-    String,
-    AppState,
-    Arc<subsonic_stub::StubState>,
-    Arc<subsonic_stub::StubState>,
-) {
-    let (url_open, stub_open) = spawn_stub(true).await;
-    let (url_pur, stub_pur) = spawn_stub(false).await;
-    let members = vec![
-        manifest_member_transport(
-            "open",
-            &url_open,
-            Transport::Direct,
-            open_credential(ENV_OPEN),
-        ),
-        manifest_member_transport("pur", &url_pur, transport_pur, pure_credential(ENV_PUR)),
-    ];
-    let state = build_state(config_with_members(members, "d4", 30)).await;
-    state.registry.refresh_health(&state.store).await;
-    state.scan_now().await.expect("scan initial");
-    let hub = spawn_hub(state.clone()).await;
-    (hub, state, stub_open, stub_pur)
-}
-
 /// `getCoverArt` sur un membre `direct` : 302 signée vers le membre retenu
 /// (occurrence représentative), le client suit et obtient le PNG.
 #[tokio::test]
 async fn get_cover_art_membre_direct_renvoie_302_signee_puis_le_png() {
-    let (hub, _state, stub_open, _stub_pur) = hub_2_membres(Transport::Relay).await;
+    let (hub, _state, _stub_open, _stub_pur) =
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d4").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
     let resp = http
-        .get(format!(
-            "{hub}/rest/getCoverArt?id=open.al-1&size=300&v=1.16.1&c=test&f=json&{auth}"
-        ))
+        .get(rest(&hub, "getCoverArt", "id=open.al-1&size=300"))
         .send()
         .await
         .unwrap();
@@ -76,11 +43,7 @@ async fn get_cover_art_membre_direct_renvoie_302_signee_puis_le_png() {
         .to_str()
         .unwrap()
         .to_string();
-    let _ = &stub_open;
-    assert!(
-        location.contains("/rest/getCoverArt"),
-        "Location vers getCoverArt du membre: {location}"
-    );
+    assert!(location.contains("/rest/getCoverArt"), "{location}");
     assert!(
         location.contains("id=al-1"),
         "id local transmis: {location}"
@@ -104,24 +67,18 @@ async fn get_cover_art_membre_direct_renvoie_302_signee_puis_le_png() {
 /// relaye la pochette (200 binaire, pas de 302).
 #[tokio::test]
 async fn get_cover_art_membre_relay_est_relaye_par_le_hub() {
-    let (url_pur, _stub_pur) = spawn_stub(false).await;
+    let (url_pur, _stub_pur) = common::spawn_stub(false).await;
     let members = vec![manifest_member_transport(
         "pur",
         &url_pur,
         Transport::Relay,
         pure_credential(ENV_PUR),
     )];
-    let state = build_state(config_with_members(members, "d4-relay", 30)).await;
-    state.registry.refresh_health(&state.store).await;
-    state.scan_now().await.unwrap();
-    let hub = spawn_hub(state).await;
+    let (hub, _state) = hub_scanned(members, "d4-relay").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
     let resp = http
-        .get(format!(
-            "{hub}/rest/getCoverArt?id=pur.al-2&v=1.16.1&c=test&f=json&{auth}"
-        ))
+        .get(rest(&hub, "getCoverArt", "id=pur.al-2"))
         .send()
         .await
         .unwrap();
@@ -140,9 +97,9 @@ async fn get_cover_art_membre_relay_est_relaye_par_le_hub() {
 /// membre), aucun appel au membre down.
 #[tokio::test]
 async fn get_cover_art_bascule_sur_lautre_membre_si_le_proprietaire_est_down() {
-    let (hub, state, stub_open, _stub_pur) = hub_2_membres(Transport::Relay).await;
+    let (hub, state, stub_open, _stub_pur) =
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d4").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
     // `open` tombe : la pochette al-1 (présente sur open et pur) bascule sur pur.
     stub_open.fail_ping.store(true, Ordering::SeqCst);
@@ -150,9 +107,7 @@ async fn get_cover_art_bascule_sur_lautre_membre_si_le_proprietaire_est_down() {
     let calls_open = stub_open.called_endpoints().len();
 
     let resp = http
-        .get(format!(
-            "{hub}/rest/getCoverArt?id=open.al-1&v=1.16.1&c=test&f=json&{auth}"
-        ))
+        .get(rest(&hub, "getCoverArt", "id=open.al-1"))
         .send()
         .await
         .unwrap();
@@ -169,23 +124,18 @@ async fn get_cover_art_bascule_sur_lautre_membre_si_le_proprietaire_est_down() {
 /// Id hors index (pas de scan) : repli sur le membre propriétaire → 302.
 #[tokio::test]
 async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
-    let (url_open, _s1) = spawn_stub(true).await;
-    let members = vec![common::manifest_member(
+    let (url_open, _s1) = common::spawn_stub(true).await;
+    let members = vec![manifest_member(
         "open",
         &url_open,
-        open_credential(ENV_OPEN),
+        common::open_credential(ENV_OPEN),
     )];
-    let state = build_state(config_with_members(members, "d4-hors-index", 30)).await;
-    state.registry.refresh_health(&state.store).await;
     // PAS de scan : l'index est vide.
-    let hub = spawn_hub(state).await;
+    let (hub, _state) = hub_fresh(members, "d4-hors-index").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
     let resp = http
-        .get(format!(
-            "{hub}/rest/getCoverArt?id=open.al-1&v=1.16.1&c=test&f=json&{auth}"
-        ))
+        .get(rest(&hub, "getCoverArt", "id=open.al-1"))
         .send()
         .await
         .unwrap();
@@ -208,15 +158,11 @@ async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
 /// membre qui l'annonce, réponse ok avec les paroles.
 #[tokio::test]
 async fn get_lyrics_servie_quand_un_membre_l_annonce() {
-    let (hub, _state, _stub_open, _stub_pur) = hub_2_membres(Transport::Relay).await;
+    let (hub, _state, _stub_open, _stub_pur) =
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d4").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
-    let body = get_json(
-        &http,
-        &format!("{hub}/rest/getLyrics.view?id=open.so-1&v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getLyrics", "id=open.so-1")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert_eq!(
         body["subsonic-response"]["lyrics"]["value"],
@@ -226,11 +172,7 @@ async fn get_lyrics_servie_quand_un_membre_l_annonce() {
 
     // Même un id porté par le membre pur est servi via le membre open
     // (premier membre sain qui annonce lyrics).
-    let body = get_json(
-        &http,
-        &format!("{hub}/rest/getLyrics.view?id=pur.so-4&v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let body = get_json(&http, &rest(&hub, "getLyrics", "id=pur.so-4")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
 }
 
@@ -238,23 +180,12 @@ async fn get_lyrics_servie_quand_un_membre_l_annonce() {
 /// et **aucun appel** getLyrics vers le membre.
 #[tokio::test]
 async fn get_lyrics_non_couverte_renvoie_501_propre_sans_appel_membre() {
-    let (url_pur, stub_pur) = spawn_stub(false).await;
-    let members = vec![common::manifest_member(
-        "pur",
-        &url_pur,
-        pure_credential(ENV_PUR),
-    )];
-    let state = build_state(config_with_members(members, "d4-pur", 30)).await;
-    state.registry.refresh_health(&state.store).await;
-    let hub = spawn_hub(state).await;
+    let (url_pur, stub_pur) = common::spawn_stub(false).await;
+    let members = vec![manifest_member("pur", &url_pur, pure_credential(ENV_PUR))];
+    let (hub, _state) = hub_fresh(members, "d4-pur").await;
     let http = http_no_redirect();
-    let auth = auth_q("alice", ALICE_PASS);
 
-    let (status, body) = get_json_status(
-        &http,
-        &format!("{hub}/rest/getLyrics.view?id=pur.so-1&v=1.16.1&c=test&f=json&{auth}"),
-    )
-    .await;
+    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=pur.so-1")).await;
     assert_eq!(status, 501, "non supporté → 501");
     assert_eq!(body["subsonic-response"]["status"], "failed");
     assert_eq!(body["subsonic-response"]["error"]["code"], 0);

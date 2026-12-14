@@ -147,6 +147,15 @@ impl QueryEngine {
         self.store.find_by_composed(id).await
     }
 
+    /// Occurrences du groupe de réconciliation de `id` (via son `entry_key`),
+    /// ou `None` si l'id est inconnu de l'index.
+    async fn occurrences_of_key(&self, id: &ComposedId) -> Result<Option<Vec<IndexEntry>>> {
+        let Some(key) = self.store.entry_key_of(id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(self.store.find_by_entry_key(&key).await?))
+    }
+
     /// Occurrence à **exposer** pour un groupe (browse, issue #14 / D2) :
     /// l'occurrence représentative (membres disponibles d'abord, politique de
     /// source, ordre du manifeste) ; si **tous** les membres du groupe sont
@@ -197,51 +206,6 @@ impl QueryEngine {
         Ok(artists)
     }
 
-    /// `getArtist?id=<id composé>` (issue #14 / D2) : l'artiste (occurrence
-    /// représentative) + ses albums sur **tout le cluster**, dédoublonnés.
-    /// `None` si l'id est inconnu de l'index ou ne désigne pas un artiste.
-    pub async fn artist_albums(
-        &self,
-        id: &ComposedId,
-    ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
-        let Some(key) = self.store.entry_key_of(id).await? else {
-            return Ok(None);
-        };
-        let occurrences = self.store.find_by_entry_key(&key).await?;
-        if occurrences
-            .first()
-            .is_none_or(|e| e.kind != EntryKind::Artist)
-        {
-            return Ok(None);
-        }
-        let Some(artist) = self.display_source(occurrences.clone()).await else {
-            return Ok(None);
-        };
-        // Albums de chaque occurrence de l'artiste (parent local), puis
-        // dédoublonnage inter-membres par entry_key.
-        let mut albums = Vec::new();
-        for occ in &occurrences {
-            albums.extend(
-                self.store
-                    .find_children(&occ.member, &occ.local_id, EntryKind::Album)
-                    .await?,
-            );
-        }
-        let mut reps = Vec::new();
-        for g in group_by_entry_key(albums) {
-            if let Some(rep) = self.display_source(g.occurrences).await {
-                reps.push(rep);
-            }
-        }
-        reps.sort_by(|a, b| {
-            a.artist
-                .to_lowercase()
-                .cmp(&b.artist.to_lowercase())
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
-        Ok(Some((artist, reps)))
-    }
-
     /// `getAlbumList` / `getAlbumList2` (issue #14 / D2) : albums du cluster,
     /// dédoublonnés par groupe de réconciliation, triés par
     /// `(artiste, nom)` (les autres critères de tri sont ramenés à celui-ci
@@ -257,6 +221,67 @@ impl QueryEngine {
         Ok(albums)
     }
 
+    /// Détail d'une entité (`parent_kind`) + ses enfants (`child_kind`) sur
+    /// **tout le cluster**, dédoublonnés par groupe de réconciliation :
+    /// l'occurrence représentative de l'entité, et pour chaque occurrence de
+    /// l'entité ses enfants (parent local) regroupés puis représentatifs.
+    /// `None` si l'id est inconnu de l'index ou ne désigne pas `parent_kind`.
+    async fn detail_with_children(
+        &self,
+        id: &ComposedId,
+        parent_kind: EntryKind,
+        child_kind: EntryKind,
+    ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
+        let Some(occurrences) = self.occurrences_of_key(id).await? else {
+            return Ok(None);
+        };
+        if occurrences.first().is_none_or(|e| e.kind != parent_kind) {
+            return Ok(None);
+        }
+        let Some(parent) = self.display_source(occurrences.clone()).await else {
+            return Ok(None);
+        };
+        // Enfants de chaque occurrence de l'entité (parent local), puis
+        // dédoublonnage inter-membres par entry_key.
+        let mut children = Vec::new();
+        for occ in &occurrences {
+            children.extend(
+                self.store
+                    .find_children(&occ.member, &occ.local_id, child_kind)
+                    .await?,
+            );
+        }
+        let mut reps = Vec::new();
+        for g in group_by_entry_key(children) {
+            if let Some(rep) = self.display_source(g.occurrences).await {
+                reps.push(rep);
+            }
+        }
+        Ok(Some((parent, reps)))
+    }
+
+    /// `getArtist?id=<id composé>` (issue #14 / D2) : l'artiste (occurrence
+    /// représentative) + ses albums sur **tout le cluster**, dédoublonnés.
+    /// `None` si l'id est inconnu de l'index ou ne désigne pas un artiste.
+    pub async fn artist_albums(
+        &self,
+        id: &ComposedId,
+    ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
+        let Some((artist, mut albums)) = self
+            .detail_with_children(id, EntryKind::Artist, EntryKind::Album)
+            .await?
+        else {
+            return Ok(None);
+        };
+        albums.sort_by(|a, b| {
+            a.artist
+                .to_lowercase()
+                .cmp(&b.artist.to_lowercase())
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        Ok(Some((artist, albums)))
+    }
+
     /// `getAlbum?id=<id composé>` (issue #14 / D2) : l'album (occurrence
     /// représentative) + ses morceaux sur **tout le cluster**,
     /// dédoublonnés, triés par id local (ordre du membre).
@@ -265,35 +290,14 @@ impl QueryEngine {
         &self,
         id: &ComposedId,
     ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
-        let Some(key) = self.store.entry_key_of(id).await? else {
+        let Some((album, mut songs)) = self
+            .detail_with_children(id, EntryKind::Album, EntryKind::Track)
+            .await?
+        else {
             return Ok(None);
         };
-        let occurrences = self.store.find_by_entry_key(&key).await?;
-        if occurrences
-            .first()
-            .is_none_or(|e| e.kind != EntryKind::Album)
-        {
-            return Ok(None);
-        }
-        let Some(album) = self.display_source(occurrences.clone()).await else {
-            return Ok(None);
-        };
-        let mut songs = Vec::new();
-        for occ in &occurrences {
-            songs.extend(
-                self.store
-                    .find_children(&occ.member, &occ.local_id, EntryKind::Track)
-                    .await?,
-            );
-        }
-        let mut reps = Vec::new();
-        for g in group_by_entry_key(songs) {
-            if let Some(rep) = self.display_source(g.occurrences).await {
-                reps.push(rep);
-            }
-        }
-        reps.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
-        Ok(Some((album, reps)))
+        songs.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
+        Ok(Some((album, songs)))
     }
 
     /// **Provenance requêtable** (critère C2 « aucune fusion destructive ») :
@@ -301,22 +305,18 @@ impl QueryEngine {
     /// résolu via son `entry_key` (MBID ou clé heuristique), chaque occurrence
     /// avec sa provenance `(member, local_id)` intacte.
     pub async fn occurrences_of(&self, id: &ComposedId) -> Result<Vec<IndexEntry>> {
-        let key = self
-            .store
-            .entry_key_of(id)
+        self.occurrences_of_key(id)
             .await?
-            .ok_or_else(|| Error::BadRequest(format!("id inconnu de l'index : {id}")))?;
-        self.store.find_by_entry_key(&key).await
+            .ok_or_else(|| Error::BadRequest(format!("id inconnu de l'index : {id}")))
     }
 
     /// Groupe de réconciliation complet d'une occurrence : statut, score et
     /// toutes les occurrences (provenances). `None` si l'occurrence est
     /// inconnue de l'index.
     pub async fn content_group(&self, id: &ComposedId) -> Result<Option<ContentGroup>> {
-        let Some(key) = self.store.entry_key_of(id).await? else {
+        let Some(occurrences) = self.occurrences_of_key(id).await? else {
             return Ok(None);
         };
-        let occurrences = self.store.find_by_entry_key(&key).await?;
         Ok(group_by_entry_key(occurrences).into_iter().next())
     }
 }
