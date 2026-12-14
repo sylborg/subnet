@@ -77,7 +77,7 @@ async fn hub_with_pure_member() -> (std::sync::Arc<subsonic_stub::StubState>, Ap
 // --- Critère 1 : profil de capacités persisté ---
 
 /// Membre OpenSubsonic : `ping` + `getOpenSubsonicExtensions` → profil persisté
-/// avec extensions (lyrics, transcoding, apiKeyAuthentication), version serveur.
+/// avec extensions (songLyrics, transcoding, apiKeyAuthentication), version serveur.
 #[tokio::test]
 async fn profil_opensubsonic_persiste_avec_extensions_annoncees() {
     let (_stub, state) = hub_with_open_member().await;
@@ -86,7 +86,7 @@ async fn profil_opensubsonic_persiste_avec_extensions_annoncees() {
     // En mémoire.
     let m = state.registry.get(&id).await.expect("membre 'open'");
     assert_eq!(m.status, MemberStatus::Up, "ping OK + annonces → up");
-    assert!(m.supports("lyrics"));
+    assert!(m.supports("songLyrics"));
     assert!(m.supports("transcoding"));
     assert!(m.supports("formPost"), "formPost annoncé par le stub");
     assert_eq!(m.server_version.as_deref(), Some("6.0.2-stub"));
@@ -103,17 +103,21 @@ async fn profil_opensubsonic_persiste_avec_extensions_annoncees() {
     assert_eq!(p.server_version.as_deref(), Some("6.0.2-stub"));
     assert_eq!(p.url, m.url);
     assert!(p.updated_at > 0, "horodatage de découverte renseigné");
-    assert!(p.supports("lyrics"));
+    assert!(p.supports("songLyrics"));
     assert!(p.supports("transcoding"));
     assert!(p.supports("apiKeyAuthentication"));
-    let lyrics = p.capabilities.iter().find(|e| e.name == "lyrics").unwrap();
-    assert_eq!(lyrics.versions, vec![1, 2]);
+    let song_lyrics = p
+        .capabilities
+        .iter()
+        .find(|e| e.name == "songLyrics")
+        .unwrap();
+    assert_eq!(song_lyrics.versions, vec![1, 2]);
 
     // Agrégation cluster = union des membres sains.
     let caps = state.registry.capabilities().await;
     assert!(caps
         .iter()
-        .any(|c| c.name == "lyrics" && c.versions == vec![1, 2]));
+        .any(|c| c.name == "songLyrics" && c.versions == vec![1, 2]));
     assert!(caps.iter().any(|c| c.name == "transcoding"));
 
     // Le profil persisté est celui de tous les membres.
@@ -140,7 +144,7 @@ async fn facade_annonce_les_extensions_du_membre_opensubsonic() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|e| e["name"] == "lyrics"));
+        .any(|e| e["name"] == "songLyrics"));
     assert!(exts
         .as_array()
         .unwrap()
@@ -273,7 +277,7 @@ async fn facade_agrege_union_des_membres_sains_uniquement() {
         .iter()
         .find(|p| p.member == MemberId("pur".into()))
         .unwrap();
-    assert!(open.announced && open.supports("lyrics"));
+    assert!(open.announced && open.supports("songLyrics"));
     assert!(!pur.announced && pur.capabilities.is_empty());
 
     let hub = spawn_hub(state.clone()).await;
@@ -288,7 +292,7 @@ async fn facade_agrege_union_des_membres_sains_uniquement() {
         .as_array()
         .unwrap();
     assert!(
-        exts.iter().any(|e| e["name"] == "lyrics"),
+        exts.iter().any(|e| e["name"] == "songLyrics"),
         "union: {exts:?}"
     );
 

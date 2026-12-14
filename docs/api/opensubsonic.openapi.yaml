@@ -548,24 +548,57 @@ paths:
     get:
       tags: [Facade Hub, Socle OpenSubsonic]
       operationId: facadeGetLyrics
-      summary: Paroles — servies seulement si un membre annonce l'extension `lyrics` (forme sans `.view` acceptée).
+      summary: Paroles par artiste/titre — endpoint Subsonic historique (noyau 1.13+, aucune extension requise ; forme sans `.view` acceptée).
       description: |-
-        Si aucun membre disponible n'annonce une extension nommée `lyrics` :
-        `501`, code `0`, aucun membre contacté. Sinon la requête est acheminée
-        (`getLyrics.view`) au membre propriétaire de l'`id` s'il annonce
-        `lyrics`, sinon au premier membre sain qui l'annonce ; paramètres du
-        client forwardés (hors `u`/`s`/`t`/`apiKey`/`v`/`c`/`f`/`subnetToken`),
-        `id` remplacé par l'id local, IDs de la réponse recomposés.
-        **Divergences** : nom d'extension et paramètres hors spec, `p`
-        retransmis, IDs nus possibles — issues #70, #71, #51.
-        source: src/facade/router.rs:69-70,450-480 ; src/facade/proxy.rs:30-59
-      # source: src/facade/router.rs:69-70,450-480
-      x-source: "src/facade/router.rs:69-70,450-480 ; src/facade/proxy.rs:30-59"
+        Acheminé (`getLyrics.view`) au premier membre sain qui répond `ok` ;
+        un membre en erreur (500/timeout) est sauté, repli sur le suivant
+        (issue #49 / D6, invariant §4). `artist`/`title` forwardés tels quels
+        (hors paramètres réservés `u`/`s`/`t`/`p`/`apiKey`/`v`/`c`/`f`/`subnetToken`
+        — issues #70 / D9), IDs de la réponse recomposés (invariant §1, issue
+        #51 / D8). source: src/facade/router.rs (get_lyrics, fanout_first_ok)
+      x-source: "src/facade/router.rs (get_lyrics, fanout_first_ok) ; src/facade/proxy.rs"
+      parameters:
+        - name: artist
+          in: query
+          required: true
+          description: Artiste recherché.
+          schema: { type: string }
+        - name: title
+          in: query
+          required: true
+          description: Titre recherché.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Enveloppe `ok`, payload du membre (IDs recomposés).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "503":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getLyricsBySongId.view:
+    get:
+      tags: [Facade Hub, Extension songLyrics]
+      operationId: facadeGetLyricsBySongId
+      summary: Paroles par id — extension OpenSubsonic `songLyrics`, servie seulement si un membre sain l'annonce (forme sans `.view` acceptée).
+      description: |-
+        Si aucun membre sain n'annonce l'extension `songLyrics` : `501`,
+        code `0`, aucun membre contacté (invariant §4). Sinon la requête est
+        acheminée (`getLyricsBySongId.view`) au membre propriétaire de l'`id`
+        s'il annonce `songLyrics`, sinon au premier membre sain qui
+        l'annonce ; un membre en erreur est sauté (issue #49 / D6). `id`
+        (composé `membre.idLocal`) remplacé par l'id local, IDs de la réponse
+        recomposés (invariant §1, issue #51 / D8). source: src/facade/router.rs
+        (get_lyrics_by_song_id)
+      x-source: "src/facade/router.rs (get_lyrics_by_song_id)"
       parameters:
         - name: id
           in: query
           required: true
-          description: ID composé `membre.idLocal` (exigé par le code, hors spec).
+          description: ID composé `membre.idLocal`.
           schema: { type: string }
       responses:
         "200":

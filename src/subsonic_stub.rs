@@ -857,22 +857,23 @@ async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) 
         .expect("réponse stub construite")
 }
 
-/// `getLyrics` (extension OpenSubsonic `lyrics`, issue #16 / D4) : servie
-/// uniquement en mode OpenSubsonic ; en mode Subsonic pur, erreur code 0
-/// comme tout endpoint inconnu.
+/// `getLyrics` (endpoint Subsonic **historique**, noyau 1.13+ : paramètres
+/// `artist`/`title`, aucune extension requise — spec OpenSubsonic, issue
+/// #71 / D10) : servi par tout stub, pur compris.
 async fn get_lyrics(
     State(state): State<Arc<StubState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    state.record("getLyrics");
-    if !state.open_subsonic.load(Ordering::SeqCst) {
-        return failed(0, "endpoint inconnu du stub Subsonic pur: getLyrics");
-    }
     if let Some(e) = gate(&state, "getLyrics", &params).await {
         return e;
     }
-    let id = params.get("id").cloned().unwrap_or_default();
-    let Some(song) = state.all_songs().into_iter().find(|s| s["id"] == id) else {
+    let artist = params.get("artist").cloned().unwrap_or_default();
+    let title = params.get("title").cloned().unwrap_or_default();
+    let Some(song) = state
+        .all_songs()
+        .into_iter()
+        .find(|s| s["artist"] == artist && s["title"] == title)
+    else {
         return failed(70, "morceau introuvable");
     };
     envelope_ok(json!({
@@ -880,6 +881,40 @@ async fn get_lyrics(
             "artist": song["artist"],
             "title": song["title"],
             "value": "paroles de test du stub"
+        }
+    }))
+}
+
+/// `getLyricsBySongId` (extension OpenSubsonic `songLyrics`, issue #71 /
+/// D10) : servie uniquement en mode OpenSubsonic ; en mode Subsonic pur,
+/// erreur code 0 comme tout endpoint inconnu.
+async fn get_lyrics_by_song_id(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state.record("getLyricsBySongId");
+    if !state.open_subsonic.load(Ordering::SeqCst) {
+        return failed(
+            0,
+            "endpoint inconnu du stub Subsonic pur: getLyricsBySongId",
+        );
+    }
+    if let Some(e) = gate(&state, "getLyricsBySongId", &params).await {
+        return e;
+    }
+    let id = params.get("id").cloned().unwrap_or_default();
+    let Some(song) = state.all_songs().into_iter().find(|s| s["id"] == id) else {
+        return failed(70, "morceau introuvable");
+    };
+    envelope_ok(json!({
+        "lyricsList": {
+            "structuredLyrics": [{
+                "displayArtist": song["artist"],
+                "displayTitle": song["title"],
+                "lang": "fra",
+                "synced": false,
+                "line": [{ "value": "paroles de test du stub" }]
+            }]
         }
     }))
 }
@@ -905,7 +940,7 @@ async fn get_open_subsonic_extensions(
         "openSubsonicExtensions": [
             { "name": "apiKeyAuthentication", "versions": [1] },
             { "name": "formPost", "versions": [1] },
-            { "name": "lyrics", "versions": [1, 2] },
+            { "name": "songLyrics", "versions": [1, 2] },
             { "name": "transcoding", "versions": [1] }
         ]
     }))
@@ -963,6 +998,8 @@ pub fn router(state: Arc<StubState>) -> Router {
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
         .route("/rest/getLyrics", get(get_lyrics))
         .route("/rest/getLyrics.view", get(get_lyrics))
+        .route("/rest/getLyricsBySongId", get(get_lyrics_by_song_id))
+        .route("/rest/getLyricsBySongId.view", get(get_lyrics_by_song_id))
         .fallback(unknown)
         .with_state(state)
 }

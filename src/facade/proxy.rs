@@ -1,6 +1,6 @@
 //! Proxy de la facade vers les membres : forward des endpoints encore servis
 //! par acheminement vers un membre (`search3` temporairement — basculé sur
-//! l'index en #15, `getLyrics` en #16, secours de `getCoverArt`) avec
+//! l'index en #15, `getLyrics`/`getLyricsBySongId` en #16, #71, secours de `getCoverArt`) avec
 //! réécriture des identifiants en IDs composés `membre.idLocal` (ADR 0001).
 //!
 //! Le browse fédéré (`getArtists`, `getArtist`, `getAlbumList*`, `getAlbum`)

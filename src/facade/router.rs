@@ -69,6 +69,8 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
         .route("/rest/getLyrics", get(get_lyrics))
         .route("/rest/getLyrics.view", get(get_lyrics))
+        .route("/rest/getLyricsBySongId", get(get_lyrics_by_song_id))
+        .route("/rest/getLyricsBySongId.view", get(get_lyrics_by_song_id))
         // Toute route `/rest/*` inconnue répond en JSON Subsonic propre
         // (erreur code 0) et non en 404 HTML illisible pour les clients.
         // NB axum 0.8 : route_layer ne couvre PAS le fallback -> le
@@ -448,33 +450,48 @@ async fn cover_art_id(
     }
 }
 
-/// `getLyrics?id=<id composé>` : extension OpenSubsonic `lyrics` — servie
-/// **seulement si un membre sain du cluster l'annonce** (issue #16 / D4,
-/// invariant §4 : sinon réponse « non supporté » propre, 501/code 0, et
-/// aucun appel hors capacité n'est tenté vers les membres). Quand elle est
-/// couverte, la requête est acheminée au membre propriétaire de l'id s'il
-/// annonce `lyrics`, sinon au premier membre sain qui l'annonce ; un membre
-/// qui répond en erreur (500/timeout) est sauté au profit du suivant
-/// (tolérance aux pannes partielles, issue #49 / D6, invariant §4).
+/// `getLyrics?artist=&title=` : endpoint **Subsonic historique** (noyau
+/// 1.13+, aucune extension OpenSubsonic requise — spec OpenSubsonic, issue
+/// #71 / D10). Acheminé au premier membre sain qui répond `ok` ; un membre
+/// en erreur (500/timeout) est sauté (tolérance aux pannes, issue #49 / D6,
+/// invariant §4). `artist`/`title` sont forwardés tels quels.
 async fn get_lyrics(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
+    let members = state.registry.available_members().await;
+    if members.is_empty() {
+        return Err(Error::NoHealthyMember);
+    }
+    let forward = proxy::forward_params(&params);
+    let (_target, payload) = fanout_first_ok(&members, "getLyrics.view", &forward).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// `getLyricsBySongId?id=<id composé>` : extension OpenSubsonic
+/// **`songLyrics`** (issue #71 / D10) — servie **seulement si un membre sain
+/// du cluster l'annonce** (invariant §4 : sinon réponse « non supporté »
+/// propre, 501/code 0, et aucun appel hors capacité n'est tenté). L'id
+/// composé est routé vers le membre propriétaire s'il annonce
+/// `songLyrics`, sinon au premier membre sain qui l'annonce ; un membre en
+/// erreur est sauté (issue #49 / D6).
+async fn get_lyrics_by_song_id(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
     let caps = state.registry.capabilities().await;
-    if !caps.iter().any(|c| c.name == "lyrics") {
+    if !caps.iter().any(|c| c.name == "songLyrics") {
         return Err(Error::NotImplemented(
-            "getLyrics : aucun membre du cluster n'annonce l'extension OpenSubsonic 'lyrics'",
+            "getLyricsBySongId : aucun membre du cluster n'annonce l'extension OpenSubsonic 'songLyrics'",
         ));
     }
     let id = requested_id(&params)?;
     let members = state.registry.available_members().await;
     // Candidats ordonnés : le membre propriétaire de l'id d'abord, puis les
-    // autres membres sains couvrant `lyrics`. Un membre qui répond en
-    // erreur (500/timeout) est sauté : il ne fait pas tomber la requête
-    // (issue #49 / D6, invariant §4).
+    // autres membres sains couvrant `songLyrics`.
     let mut candidates: Vec<Member> = members
         .iter()
-        .filter(|m| m.supports("lyrics"))
+        .filter(|m| m.supports("songLyrics"))
         .cloned()
         .collect();
     candidates.sort_by_key(|m| m.id != id.member);
@@ -484,15 +501,29 @@ async fn get_lyrics(
     let mut forward = proxy::forward_params(&params);
     forward.retain(|(k, _)| k != "id");
     forward.push(("id".to_string(), id.local.0));
+    let (_target, payload) =
+        fanout_first_ok(&candidates, "getLyricsBySongId.view", &forward).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// Appelle `path` sur chaque candidat jusqu'à ce que l'un réponde `ok` ;
+/// la réponse retenue a ses IDs recomposés avec l'id de ce membre. Un
+/// membre en erreur (500/timeout) est sauté : il ne fait pas tomber la
+/// requête (issue #49 / D6, invariant §4).
+async fn fanout_first_ok(
+    candidates: &[Member],
+    path: &str,
+    forward: &[(String, String)],
+) -> Result<(Member, Value)> {
     let mut last_err = None;
-    for target in &candidates {
-        match target.client().call_raw("getLyrics.view", &forward).await {
+    for target in candidates {
+        match target.client().call_raw(path, forward).await {
             Ok(mut payload) => {
                 proxy::rewrite_ids(&mut payload, &target.id);
-                return Ok(Json(subsonic::ok(payload)));
+                return Ok((target.clone(), payload));
             }
             Err(e) => {
-                tracing::warn!(member = %target.id, error = %e, "getLyrics : membre en échec, repli sur le suivant");
+                tracing::warn!(member = %target.id, error = %e, "appel membre en échec, repli sur le suivant");
                 last_err = Some(e);
             }
         }

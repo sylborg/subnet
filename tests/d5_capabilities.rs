@@ -4,16 +4,16 @@
 //! membre hors de ses capacités annoncées (invariant §4).
 //!
 //! Matrice capacités ↔ endpoints testée sur un cluster **hétérogène** :
-//! `open` (stub OpenSubsonic : annonce lyrics, transcoding,
+//! `open` (stub OpenSubsonic : annonce songLyrics, transcoding,
 //! apiKeyAuthentication, formPost) et `pur` (stub Subsonic pur, rôle du
 //! serveur hétérogène type Gonic sans annonce — noyau 1.13+ seul).
 //!
-//! - les deux up : `getOpenSubsonicExtensions` = union (lyrics présent),
-//!   `getLyrics` servie (proxy vers `open`), endpoints noyau OK ;
-//! - `open` down : plus aucune extension annoncée, `getLyrics` → 501/code 0
-//!   propre et **aucun appel** getLyrics vers `pur`, endpoints noyau
+//! - les deux up : `getOpenSubsonicExtensions` = union (songLyrics présent),
+//!   `getLyricsBySongId` servie (proxy vers `open`), endpoints noyau OK ;
+//! - `open` down : plus aucune extension annoncée, `getLyricsBySongId` → 501/code 0
+//!   propre et **aucun appel** getLyricsBySongId vers `pur`, endpoints noyau
 //!   toujours servis (dégradation propre) ;
-//! - cluster 100% Subsonic pur : extensions vides, `getLyrics` 501,
+//! - cluster 100% Subsonic pur : extensions vides, `getLyricsBySongId` 501,
 //!   noyau toujours servi.
 
 mod common;
@@ -42,11 +42,11 @@ fn extensions(body: &serde_json::Value) -> Vec<String> {
 }
 
 /// Matrice, les deux membres up : la facade annonce l'union des extensions
-/// des membres sains (lyrics, transcoding, apiKeyAuthentication, formPost) ;
-/// `getLyrics` est servie (proxy vers `open`) ; les endpoints noyau
+/// des membres sains (songLyrics, transcoding, apiKeyAuthentication, formPost) ;
+/// `getLyricsBySongId` est servie (proxy vers `open`) ; les endpoints noyau
 /// (search3, getArtists, getCoverArt) répondent ok.
 #[tokio::test]
-async fn matrice_extensions_union_des_membres_sains_et_lyrics_servie() {
+async fn matrice_extensions_union_des_membres_sains_et_songlyrics_servie() {
     let (hub, _state, stub_open, stub_pur) =
         common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Direct, "d5").await;
     let http = http_no_redirect();
@@ -54,19 +54,24 @@ async fn matrice_extensions_union_des_membres_sains_et_lyrics_servie() {
     // getOpenSubsonicExtensions = union des membres sains.
     let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
     let exts = extensions(&body);
-    for attendu in ["lyrics", "transcoding", "apiKeyAuthentication", "formPost"] {
+    for attendu in [
+        "songLyrics",
+        "transcoding",
+        "apiKeyAuthentication",
+        "formPost",
+    ] {
         assert!(
             exts.contains(&attendu.to_string()),
             "{attendu} annoncé: {exts:?}"
         );
     }
 
-    // getLyrics couverte → servie (proxy vers open).
-    let body = get_json(&http, &rest(&hub, "getLyrics", "id=open.so-1")).await;
+    // getLyricsBySongId couverte → servie (proxy vers open).
+    let body = get_json(&http, &rest(&hub, "getLyricsBySongId", "id=open.so-1")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert!(stub_open
         .called_endpoints()
-        .contains(&"getLyrics".to_string()));
+        .contains(&"getLyricsBySongId".to_string()));
 
     // Endpoints noyau : ok même hétérogènes.
     let body = get_json(&http, &rest(&hub, "search3", "query=love")).await;
@@ -97,12 +102,12 @@ async fn matrice_extensions_union_des_membres_sains_et_lyrics_servie() {
     }
 }
 
-/// Matrice, `open` down : la facade n'annonce **plus** lyrics (le membre pur
-/// n'annonce aucune extension) ; `getLyrics` → 501/code 0 propre et aucun
-/// appel getLyrics vers `pur` ; les endpoints noyau continuent de répondre
+/// Matrice, `open` down : la facade n'annonce **plus** songLyrics (le membre pur
+/// n'annonce aucune extension) ; `getLyricsBySongId` → 501/code 0 propre et aucun
+/// appel getLyricsBySongId vers `pur` ; les endpoints noyau continuent de répondre
 /// (dégradation propre, invariant §4).
 #[tokio::test]
-async fn matrice_open_down_plus_d_extensions_et_lyrics_501_propre() {
+async fn matrice_open_down_plus_d_extensions_et_songlyrics_501_propre() {
     let (hub, state, stub_open, stub_pur) =
         common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Direct, "d5").await;
     let http = http_no_redirect();
@@ -120,14 +125,18 @@ async fn matrice_open_down_plus_d_extensions_et_lyrics_501_propre() {
         "open down → plus d'extensions annoncées"
     );
 
-    // getLyrics non couverte → 501/code 0 propre.
-    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=open.so-1")).await;
+    // getLyricsBySongId non couverte → 501/code 0 propre.
+    let (status, body) =
+        get_json_status(&http, &rest(&hub, "getLyricsBySongId", "id=open.so-1")).await;
     assert_eq!(status, 501);
     assert_eq!(body["subsonic-response"]["status"], "failed");
     assert_eq!(body["subsonic-response"]["error"]["code"], 0);
     assert!(
-        !stub_pur.called_endpoints().iter().any(|e| e == "getLyrics"),
-        "aucun appel getLyrics vers le membre pur (hors capacité)"
+        !stub_pur
+            .called_endpoints()
+            .iter()
+            .any(|e| e == "getLyricsBySongId"),
+        "aucun appel getLyricsBySongId vers le membre pur (hors capacité)"
     );
     assert_eq!(stub_pur.called_endpoints().len(), calls_pur_avant);
 
@@ -142,11 +151,11 @@ async fn matrice_open_down_plus_d_extensions_et_lyrics_501_propre() {
 }
 
 /// Matrice, repli : `o1` (propriétaire de l'id) est down mais `o2` couvre
-/// `lyrics` → l'extension **reste annoncée** (union des membres sains) et
-/// `getLyrics` est servie par `o2` ; aucun appel n'est adressé à `o1` ;
+/// `songLyrics` → l'extension **reste annoncée** (union des membres sains) et
+/// `getLyricsBySongId` est servie par `o2` ; aucun appel n'est adressé à `o1` ;
 /// le noyau continue de répondre (dégradation propre, invariant §4).
 #[tokio::test]
-async fn matrice_repli_membre_couvrant_down_lyrics_servie_par_l_autre() {
+async fn matrice_repli_membre_couvrant_down_songlyrics_servie_par_l_autre() {
     let (url_o1, stub_o1) = spawn_stub(true).await;
     let (url_o2, stub_o2) = spawn_stub(true).await;
     let members = vec![
@@ -164,14 +173,14 @@ async fn matrice_repli_membre_couvrant_down_lyrics_servie_par_l_autre() {
     // L'extension reste annoncée : `o2` la couvre.
     let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
     let exts = extensions(&body);
-    assert!(exts.contains(&"lyrics".to_string()), "{exts:?}");
+    assert!(exts.contains(&"songLyrics".to_string()), "{exts:?}");
 
-    // getLyrics id=o1.so-1 → repli sur o2, 200 ok.
-    let body = get_json(&http, &rest(&hub, "getLyrics", "id=o1.so-1")).await;
+    // getLyricsBySongId id=o1.so-1 → repli sur o2, 200 ok.
+    let body = get_json(&http, &rest(&hub, "getLyricsBySongId", "id=o1.so-1")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert!(stub_o2
         .called_endpoints()
-        .contains(&"getLyrics".to_string()));
+        .contains(&"getLyricsBySongId".to_string()));
     assert_eq!(
         stub_o1.called_endpoints().len(),
         calls_o1_avant,
@@ -184,7 +193,7 @@ async fn matrice_repli_membre_couvrant_down_lyrics_servie_par_l_autre() {
 }
 
 /// Cluster 100% Subsonic pur (rôle Gonic sans annonce) : extensions vides,
-/// getLyrics 501 propre, noyau servi.
+/// getLyricsBySongId 501 propre, noyau servi.
 #[tokio::test]
 async fn matrice_cluster_pur_uniquement_noyau_seul() {
     let (url_pur, stub_pur) = spawn_stub(false).await;
@@ -198,12 +207,13 @@ async fn matrice_cluster_pur_uniquement_noyau_seul() {
         serde_json::json!([])
     );
 
-    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=pur.so-1")).await;
+    let (status, body) =
+        get_json_status(&http, &rest(&hub, "getLyricsBySongId", "id=pur.so-1")).await;
     assert_eq!(status, 501);
     assert_eq!(body["subsonic-response"]["error"]["code"], 0);
     assert!(!stub_pur
         .called_endpoints()
-        .contains(&"getLyrics".to_string()));
+        .contains(&"getLyricsBySongId".to_string()));
 
     // Noyau OK.
     let body = get_json(

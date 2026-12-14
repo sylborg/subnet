@@ -6,14 +6,14 @@
 //! membres à la requête : un membre en panne ne fait donc plus tomber la
 //! requête (invariant §4) et il n'y a plus de boucle d'appels séquentiels à
 //! paralléliser (latence des agrégats = latence de l'index). Le seul
-//! acheminement vers un membre restant est `getLyrics` : il tente les
-//! membres couvrant `lyrics` un par un (propriétaire d'abord) et saute ceux
+//! acheminement vers un membre restant est `getLyricsBySongId` : il tente les
+//! membres couvrant `songLyrics` un par un (propriétaire d'abord) et saute ceux
 //! qui répondent en erreur.
 //!
 //! Critères couverts :
 //! - membre down pendant search3/getArtists/getAlbumList* → réponse `ok`,
 //!   aucun appel ne lui est adressé ;
-//! - membre en 500 pendant getLyrics → repli sur un autre membre couvrant,
+//! - membre en 500 pendant getLyricsBySongId → repli sur un autre membre couvrant,
 //!   réponse `ok` ;
 //! - tous les membres couvrant en panne → erreur propre (JSON Subsonic
 //!   `failed`), jamais de panique ni de 500 HTML.
@@ -109,8 +109,8 @@ async fn agregats_ok_depuis_l_index_quand_un_membre_est_down() {
     );
 }
 
-/// Membre en 500 pendant `getLyrics` : repli sur l'autre membre sain couvrant
-/// `lyrics` → réponse `ok` (le membre en panne est exclu, la requête ne
+/// Membre en 500 pendant `getLyricsBySongId` : repli sur l'autre membre sain couvrant
+/// `songLyrics` → réponse `ok` (le membre en panne est exclu, la requête ne
 /// tombe pas).
 #[tokio::test]
 async fn get_lyrics_repli_sur_l_autre_membre_couvrant_si_500() {
@@ -126,17 +126,17 @@ async fn get_lyrics_repli_sur_l_autre_membre_couvrant_si_500() {
     // Le prochain appel vers o1 (le propriétaire de l'id) recevra un 504.
     stub_o1.fail_first_n.store(1, Ordering::SeqCst);
 
-    let body = get_json(&http, &rest(&hub, "getLyrics", "id=o1.so-1")).await;
+    let body = get_json(&http, &rest(&hub, "getLyricsBySongId", "id=o1.so-1")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok", "repli sur o2");
     assert!(stub_o1
         .called_endpoints()
-        .contains(&"getLyrics".to_string()));
+        .contains(&"getLyricsBySongId".to_string()));
     assert!(stub_o2
         .called_endpoints()
-        .contains(&"getLyrics".to_string()));
+        .contains(&"getLyricsBySongId".to_string()));
 }
 
-/// Tous les membres couvrant `lyrics` en panne → erreur propre (HTTP 502,
+/// Tous les membres couvrant `songLyrics` en panne → erreur propre (HTTP 502,
 /// JSON Subsonic `failed`), pas de panique ni de réponse non-JSON.
 #[tokio::test]
 async fn get_lyrics_tous_membres_couvrant_en_panne_erreur_propre() {
@@ -153,7 +153,8 @@ async fn get_lyrics_tous_membres_couvrant_en_panne_erreur_propre() {
     stub_o1.fail_first_n.store(1, Ordering::SeqCst);
     stub_o2.fail_first_n.store(1, Ordering::SeqCst);
 
-    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=o1.so-1")).await;
+    let (status, body) =
+        get_json_status(&http, &rest(&hub, "getLyricsBySongId", "id=o1.so-1")).await;
     assert_eq!(status, 502);
     assert_eq!(body["subsonic-response"]["status"], "failed");
 }

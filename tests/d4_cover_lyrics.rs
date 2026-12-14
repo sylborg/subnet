@@ -4,9 +4,9 @@
 //!   retenu est l'occurrence représentative du groupe (index), avec bascule
 //!   si le membre propriétaire est down, et repli sur le propriétaire si
 //!   l'id est hors index ;
-//! - `getLyrics` (extension OpenSubsonic) servie **seulement si un membre
-//!   sain l'annonce** — sinon 501/code 0 propre et aucun appel vers les
-//!   membres.
+//! - `getLyricsBySongId` (extension OpenSubsonic `songLyrics`, issue #71 /
+//!   D10) servie **seulement si un membre sain l'annonce** — sinon 501/code
+//!   0 propre et aucun appel vers les membres.
 
 mod common;
 
@@ -154,46 +154,46 @@ async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
     assert!(location.contains("/rest/getCoverArt") && location.contains("id=al-1"));
 }
 
-/// `getLyrics` couverte (membre `open` annonce `lyrics`) : proxy vers le
-/// membre qui l'annonce, réponse ok avec les paroles.
+/// `getLyricsBySongId` couverte (membre `open` annonce `songLyrics`) : proxy
+/// vers le membre qui l'annonce, réponse ok structurée (spec OpenSubsonic).
 #[tokio::test]
-async fn get_lyrics_servie_quand_un_membre_l_annonce() {
+async fn get_lyrics_by_song_id_servie_quand_un_membre_l_annonce() {
     let (hub, _state, _stub_open, _stub_pur) =
         common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d4").await;
     let http = http_no_redirect();
 
-    let body = get_json(&http, &rest(&hub, "getLyrics", "id=open.so-1")).await;
+    let body = get_json(&http, &rest(&hub, "getLyricsBySongId", "id=open.so-1")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
-    assert_eq!(
-        body["subsonic-response"]["lyrics"]["value"],
-        "paroles de test du stub"
-    );
-    assert_eq!(body["subsonic-response"]["lyrics"]["title"], "Love Song");
+    let sl = &body["subsonic-response"]["lyricsList"]["structuredLyrics"][0];
+    assert_eq!(sl["displayTitle"], "Love Song");
+    assert_eq!(sl["displayArtist"], "Artiste A");
+    assert_eq!(sl["line"][0]["value"], "paroles de test du stub");
 
     // Même un id porté par le membre pur est servi via le membre open
-    // (premier membre sain qui annonce lyrics).
-    let body = get_json(&http, &rest(&hub, "getLyrics", "id=pur.so-4")).await;
+    // (premier membre sain qui annonce songLyrics).
+    let body = get_json(&http, &rest(&hub, "getLyricsBySongId", "id=pur.so-4")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
 }
 
-/// `getLyrics` non couverte (cluster 100% Subsonic pur) : 501/code 0 propre,
-/// et **aucun appel** getLyrics vers le membre.
+/// `getLyricsBySongId` non couverte (cluster 100% Subsonic pur) :
+/// 501/code 0 propre, et **aucun appel** vers le membre.
 #[tokio::test]
-async fn get_lyrics_non_couverte_renvoie_501_propre_sans_appel_membre() {
+async fn get_lyrics_by_song_id_non_couverte_renvoie_501_propre_sans_appel_membre() {
     let (url_pur, stub_pur) = common::spawn_stub(false).await;
     let members = vec![manifest_member("pur", &url_pur, pure_credential(ENV_PUR))];
     let (hub, _state) = hub_fresh(members, "d4-pur").await;
     let http = http_no_redirect();
 
-    let (status, body) = get_json_status(&http, &rest(&hub, "getLyrics", "id=pur.so-1")).await;
+    let (status, body) =
+        get_json_status(&http, &rest(&hub, "getLyricsBySongId", "id=pur.so-1")).await;
     assert_eq!(status, 501, "non supporté → 501");
     assert_eq!(body["subsonic-response"]["status"], "failed");
     assert_eq!(body["subsonic-response"]["error"]["code"], 0);
     assert!(
         !stub_pur
             .called_endpoints()
-            .contains(&"getLyrics".to_string()),
-        "aucun appel getLyrics vers le membre: {:?}",
+            .contains(&"getLyricsBySongId".to_string()),
+        "aucun appel getLyricsBySongId vers le membre: {:?}",
         stub_pur.called_endpoints()
     );
 }
