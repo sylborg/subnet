@@ -73,13 +73,20 @@ impl StreamRouter {
             .await
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
         match member.transport {
-            Transport::Direct => {
+            // Membre `direct` et disponible : 302 signée.
+            Transport::Direct if member.is_available() => {
                 let ex: Vec<(&str, String)> =
                     extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
                 let url = member.client().stream_url_with(&id.local.0, &ex)?;
                 Ok(self.redirect_signed(id, user, url))
             }
-            Transport::Relay => Ok(StreamDecision::Relay),
+            // Membre `relay` (NAT), ou `direct` mais indisponible (sonde KO) :
+            // **bascule automatique redirection → relais** (issue #19 / E2),
+            // sans intervention client — pas de 302 vers un membre qui ne
+            // répond plus. Si le membre est réellement mort, le relais
+            // échoue proprement (502) ; si seule la sonde a échoué, le flux
+            // passe quand même via le Hub.
+            _ => Ok(StreamDecision::Relay),
         }
     }
 
@@ -97,11 +104,13 @@ impl StreamRouter {
             .await
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
         match member.transport {
-            Transport::Direct => {
+            // Même règle que le flux (issue #19 / E2) : `direct` disponible
+            // → 302 signée ; sinon bascule en relais.
+            Transport::Direct if member.is_available() => {
                 let url = member.client().cover_art_url(&id.local.0, size)?;
                 Ok(self.redirect_signed(id, user, url))
             }
-            Transport::Relay => Ok(StreamDecision::Relay),
+            _ => Ok(StreamDecision::Relay),
         }
     }
 
