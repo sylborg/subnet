@@ -463,13 +463,20 @@ async fn stream_id(
         .iter()
         .filter_map(|k| params.get(*k).map(|v| (k.to_string(), v.clone())))
         .collect();
+    // Membre retenu : occurrence représentative du groupe (index) — si
+    // l'instance source est down et qu'un doublon existe ailleurs, le flux
+    // bascule sur l'alternative (issue #21 / E4) ; repli sur le membre
+    // propriétaire si l'id est hors index ou tous les membres sont down.
+    // La sémantique de la requête (contenu, utilisateur, paramètres de
+    // lecture) est inchangée quel que soit le membre retenu (invariant §6).
+    let target = pick_target(&state, &composed).await;
     // L'utilisateur Hub est l'utilisateur **authentifié** par le middleware
     // (jamais le `u` brut de la requête).
-    match state.stream.resolve(&composed, &user, &extra).await? {
+    match state.stream.resolve(&target, &user, &extra).await? {
         StreamDecision::RedirectSigned { url } => Ok(redirect_302(&url)),
         StreamDecision::Relay => {
             let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-            let upstream = state.stream.relay(&composed, range, &extra).await?;
+            let upstream = state.stream.relay(&target, range, &extra).await?;
             Ok(into_axum_response(upstream))
         }
     }

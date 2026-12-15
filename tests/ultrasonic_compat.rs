@@ -103,7 +103,7 @@ async fn demarrage_ultrasonic_sans_erreur() {
 /// `scrobble.view` acquitté proprement (appelé par Ultrasonic à la lecture).
 #[tokio::test]
 async fn lecture_stream_view_direct_relais_range_scrobble() {
-    let (hub, _state, _open, _pur) = common::hub_open_pur_scanned(
+    let (hub, state, _open, stub_pur) = common::hub_open_pur_scanned(
         "SUBNET_ULTRA_OPEN2_APIKEY",
         "SUBNET_ULTRA_PUR2_PASSWORD",
         Transport::Relay,
@@ -132,7 +132,44 @@ async fn lecture_stream_view_direct_relais_range_scrobble() {
         song_open.starts_with("open."),
         "représentatif direct : {song_open}"
     );
-    let song_pur = song_open.replacen("open.", "pur.", 1);
+    let song_pur_dup = song_open.replacen("open.", "pur.", 1);
+
+    // Issue #21 (E4) : un morceau doublonné (même groupe sur `open` et `pur`)
+    // demandé via l'id de `pur` est servi par l'occurrence représentative du
+    // groupe (`open`, direct, premier dans le manifeste) → 302 vers `open`,
+    // pas de relais vers `pur`.
+    let url_open = state
+        .registry
+        .members()
+        .await
+        .into_iter()
+        .find(|m| m.id.0 == "open")
+        .expect("membre open")
+        .url;
+    let resp = http
+        .get(format!(
+            "{hub}/rest/stream.view?id={song_pur_dup}&v=1.16.1&c=Ultrasonic&f=json&{}",
+            alice_auth()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        302,
+        "doublon : bascule sur l'occurrence représentative (open, direct)"
+    );
+    let loc_dup = resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        loc_dup.starts_with(&format!("{url_open}/rest/stream")),
+        "302 vers le membre représentatif open : {loc_dup}"
+    );
 
     // --- stream.view sur membre direct → 302 signée, params de transcodage
     // forwardés, aucun credential de l'utilisateur final dans l'URL ---
@@ -188,6 +225,32 @@ async fn lecture_stream_view_direct_relais_range_scrobble() {
         bytes.starts_with(b"SUBSONIC-STUB-AUDIO-"),
         "flux audio reçu"
     );
+
+    // Contenu présent **uniquement** sur le membre `pur` (ajout dynamique côté
+    // stub + rescan) : son flux est servi par `pur` en relais (200) — c'est ce
+    // morceau qu'on stream en relais ci-dessous.
+    stub_pur.add_album("al-ultra", "Album Ultra", "ar-ultra", 2024, 2);
+    state.scan_now().await.expect("rescan après ajout");
+    let body = get_json(
+        &http,
+        &rest(
+            &hub,
+            "search3",
+            "query=ultra&artistCount=0&albumCount=0&songCount=10",
+        ),
+    )
+    .await;
+    let songs = body["subsonic-response"]["searchResult3"]["song"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let song_pur = songs
+        .iter()
+        .find(|s| s["id"].as_str().unwrap().starts_with("pur.so-al-ultra"))
+        .expect("morceau unique sur pur indexé")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // --- stream.view sur membre relay → flux servi par le Hub (200), avec
     // des headers de réponse propres (pas de `transfer-encoding` copié du
