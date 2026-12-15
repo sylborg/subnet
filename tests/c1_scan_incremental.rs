@@ -10,16 +10,15 @@
 //!   manuellement (le binaire `subsonic_stub` sert à ça, cf. issue #29) ;
 //! - rescan incrémental sans changement : aucune perte, pas de delete upfront ;
 //! - ajout/suppression côté membre : purge par génération en fin de scan ;
-//! - scan en échec : aucune purge (cache cohérent), statut `failed` ;
 //! - scan interrompu : reprise sur checkpoint (même `scan_id`, offset repris) ;
 //! - un seul scan à la fois par membre (verrou).
 //!
-//! Les scénarios d'interruption/reprise/concurrence sont en tests unitaires
-//! de `src/index/scan.rs` (abort de tâche) ; ici on reste au niveau Hub.
+//! Les scénarios d'échec (aucune purge), d'interruption/reprise et de
+//! concurrence sont en tests unitaires de `src/index/scan.rs` ; ici on reste
+//! au niveau Hub.
 
 mod common;
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use subnet::app::AppState;
@@ -33,34 +32,42 @@ const ENV_PUR: &str = "SUBNET_C1_TEST_PUR_PASSWORD";
 const ENV_OS: &str = "SUBNET_C1_TEST_OS_API_KEY";
 const ENV_GROS: &str = "SUBNET_C1_TEST_GROS_PASSWORD";
 
-/// Hub à 3 membres : `pur` (Subsonic pur, catalogue en dur 5 morceaux),
-/// `os` (OpenSubsonic, apiKey, catalogue en dur 5 morceaux), `gros`
-/// (Subsonic pur, 1 200 albums générés = 12 000 morceaux > 10k).
-async fn hub_3_instances() -> (
+/// Hub à 2 membres au catalogue en dur (5 morceaux chacun) : `pur`
+/// (Subsonic pur) et `os` (OpenSubsonic, apiKey) ; plus `gros` (Subsonic pur,
+/// 1 200 albums générés = 12 000 morceaux > 10k) si `gros`. Le gros catalogue
+/// n'est monté que pour le critère > 10k : il coûte plusieurs secondes.
+async fn hub(
+    gros: bool,
+) -> (
     AppState,
-    Arc<subsonic_stub::StubState>,
     Arc<subsonic_stub::StubState>,
     Arc<subsonic_stub::StubState>,
 ) {
     let (url_pur, stub_pur) = spawn_stub(false).await;
-    let (url_os, stub_os) = spawn_stub(true).await;
+    let (url_os, _stub_os) = spawn_stub(true).await;
     let (url_gros, stub_gros) = subsonic_stub::spawn_with_catalog(
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         common::STUB_PASSWORD,
         false,
-        1200,
+        if gros { 1200 } else { 0 },
     )
     .await;
 
-    let members = vec![
+    let mut members = vec![
         common::manifest_member("pur", &url_pur, pure_credential(ENV_PUR)),
         common::manifest_member("os", &url_os, open_credential(ENV_OS)),
-        common::manifest_member("gros", &url_gros, pure_credential(ENV_GROS)),
     ];
+    if gros {
+        members.push(common::manifest_member(
+            "gros",
+            &url_gros,
+            pure_credential(ENV_GROS),
+        ));
+    }
     let cfg = config_with_members(members, "c1", 3600);
     let state = build_state(cfg).await;
     state.registry.refresh_health(&state.store).await;
-    (state, stub_pur, stub_os, stub_gros)
+    (state, stub_pur, stub_gros)
 }
 
 /// Critère issue #9 : scan complet initial sur 3 instances, dont une > 10k
@@ -68,7 +75,7 @@ async fn hub_3_instances() -> (
 /// chaque membre a un scan marqué `complete`.
 #[tokio::test]
 async fn scan_initial_complet_3_instances_dont_une_10k() {
-    let (state, _stub_pur, _stub_os, stub_gros) = hub_3_instances().await;
+    let (state, _stub_pur, stub_gros) = hub(true).await;
 
     state.scan_now().await.expect("scan initial");
 
@@ -137,7 +144,7 @@ async fn scan_initial_complet_3_instances_dont_une_10k() {
 /// (pas de delete upfront), démarre une nouvelle génération (scan_id neuf).
 #[tokio::test]
 async fn rescan_sans_changement_est_incremental() {
-    let (state, _a, _b, _c) = hub_3_instances().await;
+    let (state, _pur, _gros) = hub(false).await;
     state.scan_now().await.unwrap();
     let scan_avant = state
         .store
@@ -147,7 +154,7 @@ async fn rescan_sans_changement_est_incremental() {
         .unwrap();
 
     state.scan_now().await.expect("rescan");
-    assert_eq!(state.store.count().await.unwrap(), 13_220, "aucune perte");
+    assert_eq!(state.store.count().await.unwrap(), 18, "aucune perte");
     let scan_apres = state
         .store
         .get_scan(&MemberId("pur".into()))
@@ -165,7 +172,7 @@ async fn rescan_sans_changement_est_incremental() {
 /// après rescan ; un album ajouté y apparaît (scan incrémental, issue #9).
 #[tokio::test]
 async fn ajout_et_suppression_cote_membre_refletes_apres_rescan() {
-    let (state, stub_pur, _b, _c) = hub_3_instances().await;
+    let (state, stub_pur, _gros) = hub(false).await;
     state.scan_now().await.unwrap();
     let pur = MemberId("pur".into());
     assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
@@ -192,37 +199,4 @@ async fn ajout_et_suppression_cote_membre_refletes_apres_rescan() {
 
     let scan = state.store.get_scan(&pur).await.unwrap().unwrap();
     assert_eq!(scan.status, ScanStatus::Complete);
-}
-
-/// Scan en échec définitif sur un membre : statut `failed`, **aucune purge**
-/// (l'index reste un cache cohérent, invariant §5) ; les autres membres sont
-/// quand même scannés. Au rescan suivant, le membre repart et termine.
-#[tokio::test]
-async fn scan_en_echec_ne_purge_pas_et_repart_au_prochain_scan() {
-    let (state, stub_pur, _b, _c) = hub_3_instances().await;
-    state.scan_now().await.unwrap();
-    let pur = MemberId("pur".into());
-    assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
-
-    // Le membre `pur` répond 504 à tout (3 tentatives = échec définitif de la page 0).
-    stub_pur.fail_first_n.store(3, Ordering::SeqCst);
-    state.scan_now().await.unwrap(); // scan_all ne propage pas l'erreur du membre
-
-    let scan = state.store.get_scan(&pur).await.unwrap().unwrap();
-    assert_eq!(
-        scan.status,
-        ScanStatus::Failed,
-        "scan en échec marqué failed"
-    );
-    assert_eq!(
-        state.store.count_member(&pur).await.unwrap(),
-        9,
-        "aucune purge sur scan en échec : entrées conservées"
-    );
-
-    // Le membre revient : rescan réussi.
-    state.scan_now().await.unwrap();
-    let scan = state.store.get_scan(&pur).await.unwrap().unwrap();
-    assert_eq!(scan.status, ScanStatus::Complete);
-    assert_eq!(state.store.count_member(&pur).await.unwrap(), 9);
 }

@@ -55,8 +55,9 @@ use super::store::IndexStore;
 const PAGE_SIZE: u32 = 500;
 /// Nombre max de `getAlbum` concurrents.
 const ALBUM_CONCURRENCY: usize = 8;
-/// Nombre de tentatives sur erreur transitoire (504/5xx/timeout).
-const MAX_ATTEMPTS: usize = 3;
+/// Attentes entre tentatives sur erreur transitoire (504/5xx/timeout) :
+/// 3 tentatives au total.
+const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 
 pub struct Scanner {
     store: IndexStore,
@@ -65,6 +66,8 @@ pub struct Scanner {
     /// `Mutex` std ne tient que pour insérer/retirer la clé (pas d'await
     /// dedans) ; le vrai verrou est le `tokio::sync::Mutex` par membre.
     locks: Mutex<HashMap<MemberId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Attentes entre tentatives ([`RETRY_BACKOFF`]) ; injectable en test.
+    backoff: [Duration; 2],
 }
 
 /// Nouvel identifiant de génération de scan (16 octets aléatoires, hex).
@@ -84,24 +87,29 @@ fn is_transient(e: &ClientError) -> bool {
     }
 }
 
-/// Appelle `f` jusqu'à [`MAX_ATTEMPTS`] fois sur erreur transitoire,
-/// avec un backoff court (2 s, 5 s). Travaille sur `ClientError` (appels
+/// Appelle `f` sur erreur transitoire avec une attente de `backoff[i]` avant
+/// chaque nouvel essai (`backoff.len() + 1` tentatives). Travaille sur `ClientError` (appels
 /// client) ; le `?` au site d'appel convertit en [`Error`].
-async fn with_retry<T, F, Fut>(what: &str, mut f: F) -> std::result::Result<T, ClientError>
+async fn with_retry<T, F, Fut>(
+    what: &str,
+    backoff: [Duration; 2],
+    mut f: F,
+) -> std::result::Result<T, ClientError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = std::result::Result<T, ClientError>>,
 {
-    let mut attempt = 0;
+    let mut waits = backoff.iter();
     loop {
-        attempt += 1;
         match f().await {
             Ok(v) => return Ok(v),
-            Err(e) if attempt < MAX_ATTEMPTS && is_transient(&e) => {
-                let backoff = if attempt == 1 { 2 } else { 5 };
-                tracing::warn!(what, attempt, error = %e, "erreur transitoire, nouvel essai dans {backoff}s");
-                tokio::time::sleep(Duration::from_secs(backoff)).await;
-            }
+            Err(e) if is_transient(&e) => match waits.next() {
+                Some(wait) => {
+                    tracing::warn!(what, error = %e, "erreur transitoire, nouvel essai dans {wait:?}");
+                    tokio::time::sleep(*wait).await;
+                }
+                None => return Err(e),
+            },
             Err(e) => return Err(e),
         }
     }
@@ -112,6 +120,7 @@ impl Scanner {
         Self {
             store,
             locks: Mutex::new(HashMap::new()),
+            backoff: RETRY_BACKOFF,
         }
     }
 
@@ -218,7 +227,7 @@ impl Scanner {
         //    `kind=artist` (issue #14 / D2) — fatale comme une page : la purge
         //    par génération ne doit jamais vider les artistes sur un échec
         //    transitoire.
-        let artists = with_retry("getArtists", || client.get_artists()).await?;
+        let artists = with_retry("getArtists", self.backoff, || client.get_artists()).await?;
         let artist_entries: Vec<IndexEntry> = artists
             .index
             .into_iter()
@@ -253,7 +262,7 @@ impl Scanner {
         loop {
             // Erreur fatale sur une page (après retries) : le scan s'arrête,
             // statut `failed`, aucune purge (voir scan_member).
-            let page = with_retry("getAlbumList2", || {
+            let page = with_retry("getAlbumList2", self.backoff, || {
                 client.get_album_list2(AlbumListType::AlphabeticalByName, PAGE_SIZE, *offset)
             })
             .await?;
@@ -304,9 +313,11 @@ impl Scanner {
             let member_id = member.id.clone();
             let sem = sem.clone();
             let album = album.clone();
+            let backoff = self.backoff;
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await.expect("semaphore");
-                let detail = with_retry("getAlbum", || client.get_album(&album.id)).await?;
+                let detail =
+                    with_retry("getAlbum", backoff, || client.get_album(&album.id)).await?;
                 let mut entries = Vec::with_capacity(detail.song.len() + 1);
                 // L'album lui-même (issue #14 / D2) : parent = artiste local.
                 entries.push(IndexEntry {
@@ -551,7 +562,10 @@ mod tests {
     async fn scan_en_echec_ne_purge_pas_et_rescan_repart_proprement() {
         let (url, stub) = spawn_stub(0).await;
         let store = memory_store().await;
-        let scanner = Scanner::new(store.clone());
+        let scanner = Scanner {
+            backoff: [Duration::ZERO; 2],
+            ..Scanner::new(store.clone())
+        };
         let m = member("nas", &url);
 
         scanner.scan_member(&m).await.unwrap();
@@ -710,33 +724,5 @@ mod tests {
         let scan = store.get_scan(&m.id).await.unwrap().unwrap();
         assert_eq!(scan.status, ScanStatus::Complete);
         assert_eq!(store.count().await.unwrap(), 9);
-    }
-
-    /// Gros catalogue : 1200 albums x 10 morceaux = 12 000 morceaux (> 10k,
-    /// critère issue #9) — scan complet paginé (3 pages de 500), index complet.
-    #[tokio::test]
-    async fn scan_gros_catalogue_12k_morceaux_pagine() {
-        let (url, stub) = spawn_stub(1200).await;
-        let store = memory_store().await;
-        let scanner = Scanner::new(store.clone());
-        let m = member("gros", &url);
-
-        let start = std::time::Instant::now();
-        let n = scanner.scan_member(&m).await.expect("scan OK");
-        let elapsed = start.elapsed();
-        assert_eq!(
-            n, 13_202,
-            "12 000 morceaux + 1 200 albums + 2 artistes (stub en dur)"
-        );
-        assert_eq!(store.count_member(&m.id).await.unwrap(), 13_202);
-        assert_eq!(
-            store.count_kind(&m.id, EntryKind::Track).await.unwrap(),
-            12_000
-        );
-        let scan = store.get_scan(&m.id).await.unwrap().unwrap();
-        assert_eq!(scan.status, ScanStatus::Complete);
-        // 3 pages demandées : offsets 0, 500, 1000.
-        assert_eq!(stub.album_list2_offsets(), vec![0, 500, 1000]);
-        println!("scan de 12 000 morceaux en {elapsed:?}");
     }
 }
