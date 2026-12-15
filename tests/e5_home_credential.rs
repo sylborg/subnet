@@ -122,7 +122,7 @@ async fn home_absent_du_manifeste_rejete_au_chargement() {
 #[tokio::test]
 async fn aucun_credential_utilisateur_ni_delegue_ne_fuit_vers_le_membre() {
     let (url_nas, stub_nas) = common::spawn_stub(true).await;
-    let (url_m2, _s2) = common::spawn_stub(true).await;
+    let (url_m2, stub_m2) = common::spawn_stub(true).await;
     let state = build_state(config_with_urls(&url_nas, &url_m2, Some("nas"))).await;
     state.registry.refresh_health(&state.store).await;
     let hub = spawn_hub(state).await;
@@ -144,13 +144,18 @@ async fn aucun_credential_utilisateur_ni_delegue_ne_fuit_vers_le_membre() {
         "le credential délégué fuit dans la réponse : {text}"
     );
 
-    // La requête reçue par le stub utilise le compte de service, jamais le
-    // credential du client ni le credential délégué.
-    let received = stub_nas.received();
+    // La requête reçue par le membre utilise le compte de service, jamais le
+    // credential du client ni le credential délégué. Les deux membres sont
+    // sains : le premier interrogé n'est pas fixé, on inspecte les deux.
+    let received: Vec<_> = stub_nas
+        .received()
+        .into_iter()
+        .chain(stub_m2.received())
+        .collect();
     let lyrics_call = received
         .iter()
         .find(|(ep, _)| ep == "getLyrics")
-        .expect("getLyrics appelé sur le stub");
+        .expect("getLyrics appelé sur un membre");
     let params = &lyrics_call.1;
     assert_eq!(
         params.get("apiKey").map(String::as_str),
