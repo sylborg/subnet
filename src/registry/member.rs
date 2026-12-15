@@ -12,12 +12,17 @@ use super::manifest::{Credential, ManifestMember};
 use super::status::MemberStatus;
 
 /// Mode de transport du flux audio vers ce membre.
+///
+/// En v1, seul `Relay` est accepté : `Direct` (302 signée vers le membre) est
+/// **refusé au chargement du manifeste** (issue #58 / SEC-N5) tant qu'aucun
+/// membre ne vérifie le jeton HMAC signé côté membre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Transport {
-    /// Membre joignable : redirection 302 signée vers son endpoint.
+    /// Refusé au chargement en v1 (issue #58) : une 302 embarquerait le
+    /// credential du compte de service dans l'URL remise au client.
     Direct,
-    /// Membre non exposé (NAT) : flux relayé via le Hub.
+    /// Flux relayé via le Hub (seul mode accepté en v1).
     Relay,
 }
 

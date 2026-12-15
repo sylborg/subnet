@@ -269,6 +269,18 @@ impl ManifestBody {
                     m.id
                 )));
             }
+            // Issue #58 (SEC-N5, décision de revue 2026-12-13) : le mode
+            // `direct` (302 signée vers le membre) est **refusé au chargement**
+            // tant qu'aucun membre ne sait vérifier le jeton HMAC signé côté
+            // membre — l'URL de la 302 embarquerait sinon le credential du
+            // compte de service (jeton perpétuel, invariants §2/§3). En v1,
+            // tout le flux passe par relais via le Hub : `transport = "relay"`.
+            if m.transport == Transport::Direct {
+                return Err(Error::Config(format!(
+                    "membre '{}' : transport \"direct\" refusé en v1 (issue #58 / SEC-N5) — aucun membre ne vérifie le jeton HMAC côté membre, une 302 exposerait le credential du compte de service ; utiliser \"relay\" (flux relayé via le Hub)",
+                    m.id
+                )));
+            }
             if let Some(contact) = &m.contact {
                 if contact.trim().is_empty() {
                     return Err(Error::Config(format!(

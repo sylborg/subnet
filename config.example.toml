@@ -22,11 +22,15 @@ manifest_path = "manifest.json"
 # Ne jamais commiter la valeur réelle (config.toml est gitignoré).
 manifest_hmac_secret = "hex:0000000000000000000000000000000000000000000000000000000000000000"
 
-# Clé secrète HMAC pour les jetons de redirection 302 (flux audio).
+# Clé secrète HMAC pour les jetons de redirection 302 signée (flux audio).
+# En v1 le mode direct est refusé au chargement (issue #58 / SEC-N5) :
+# ces valeurs sont réservées à la 302 signée du futur (quand un membre
+# saura vérifier le jeton HMAC côté membre) — elles ne sont pas utilisées
+# par le routeur en v1.
 # Génération : openssl rand -hex 32
 stream_token_secret = "hex:0000000000000000000000000000000000000000000000000000000000000000"
 
-# TTL des jetons de redirection signés (secondes).
+# TTL des jetons de redirection signés (secondes) — idem, réservé v1.
 stream_token_ttl_secs = 300
 
 # Intervalle des scans périodiques des membres (secondes).
@@ -43,13 +47,14 @@ scan_interval_secs = 3600
 # Politique de sélection de l'instance source quand un même contenu (MBID)
 # est présent sur plusieurs membres (issue #11 / C3). Critères, appliqués
 # dans l'ordre :
-#   "direct"       — transport direct (302 signée) avant relais (coût réseau)
 #   "up"           — membre `up` avant `degraded` (fiabilité)
 #   "member:<id>"  — épingler un membre précis en priorité
+# (le critère "direct" n'existe plus en v1 : tout membre est en relais,
+# issue #58 / SEC-N5)
 # Un membre `down` (indisponible) n'est jamais choisi, quelle que soit la
 # politique. Dernier recours si égalité : l'ordre du manifeste.
 # La politique est résolue à la lecture : la modifier ne ré-indexe rien.
-# source_policy = ["direct", "up"]
+# source_policy = ["up"]
 
 # Utilisateurs du Hub (clients finaux) : la facade exige une authentification
 # Subsonic standard sur tous les /rest/* (401 + code 40 sinon). Au moins un
@@ -60,6 +65,13 @@ scan_interval_secs = 3600
 name = "alice"
 password = "change-me"
 # api_key = "..."           # alternative à password
+# Bibliothèque de rattachement (issue #76 / E5) : membre du manifeste sur
+# lequel alice a SON compte (écritures + état utilisateur). Optionnel :
+# sans home_member, lecture seule. Le credential délégué est résolu depuis
+# l'environnement, jamais en clair :
+# home_member = "navidrome-maison"
+# home_user = "alice"        # compte d'alice SUR ce membre (défaut: name)
+# home_credential = { type = "api_key", env = "SUBNET_HOME_ALICE_NAS_API_KEY" }
 
 [[users]]
 name = "bob"

@@ -317,17 +317,6 @@ impl OpenSubsonicClient {
         Ok(resp)
     }
 
-    /// Construit une URL signée (query params d'auth embarqués) : pour une
-    /// redirection 302 vers le membre, l'auth passe nécessairement en query
-    /// — token legacy `u`/`s`/`t` (Subsonic pur) ou `apiKey` (paramètre query
-    /// accepté par les membres OpenSubsonic, ex. Navidrome).
-    fn signed_url(&self, path: &str, extra: &[(&str, String)]) -> Result<String> {
-        let mut query = self.base_query();
-        query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
-        let qs = serde_urlencoded_like(&query);
-        Ok(format!("{}/rest/{}?{}", self.base_url, path, qs))
-    }
-
     // --- Endpoints couverts (critères d'acceptation de l'issue A1) ---
 
     /// `ping` : santé + version du serveur.
@@ -462,47 +451,12 @@ impl OpenSubsonicClient {
             .await?
             .extensions)
     }
-
-    /// URL de `stream` signée (auth token en query) — pour redirection 302.
-    pub fn stream_url(&self, id: &str) -> Result<String> {
-        self.stream_url_with(id, &[])
-    }
-
-    /// URL de `stream` signée avec paramètres additionnels (transcodage…)
-    /// embarqués dans la query — pour redirection 302.
-    pub fn stream_url_with(&self, id: &str, extra: &[(&str, String)]) -> Result<String> {
-        let mut params: Vec<(&str, String)> = vec![("id", id.to_string())];
-        params.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
-        self.signed_url("stream", &params)
-    }
-
-    /// URL de `getCoverArt` signée (auth token en query).
-    pub fn cover_art_url(&self, id: &str, size: Option<u32>) -> Result<String> {
-        let mut extra: Vec<(&str, String)> = vec![("id", id.to_string())];
-        if let Some(s) = size {
-            extra.push(("size", s.to_string()));
-        }
-        self.signed_url("getCoverArt", &extra)
-    }
 }
 
-fn serde_urlencoded_like(query: &[(String, String)]) -> String {
-    query
-        .iter()
-        .map(|(k, v)| format!("{}={}", k, url_encode(v)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
+// NB : aucune méthode de construction d'URL signée (`stream_url`,
+// `cover_art_url`…) n'existe ici : en v1 le flux passe exclusivement par
+// relais via le Hub (issue #58 / SEC-N5) — une 302 embarquerait le
+// credential du compte de service dans l'URL remise au client (jeton
+// perpétuel, interdit par les invariants §2/§3). La 302 signée (jeton HMAC
+// court vérifié côté membre, `stream::token::StreamToken`) reviendra quand
+// un membre saura vérifier ce jeton.

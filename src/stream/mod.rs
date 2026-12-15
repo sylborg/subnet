@@ -1,7 +1,9 @@
 //! Brique 6 — Routeur de flux.
 //!
-//! Redirection 302 signée par défaut (membre joignable), relais via le Hub
-//! en repli (membre derrière NAT), avec fallback si le membre est tombé.
+//! **Relais via le Hub en v1** (issue #58 / SEC-N5) : le mode `direct`
+//! (302 signée vers le membre) est refusé au chargement du manifeste tant
+//! qu'aucun membre ne vérifie le jeton HMAC côté membre. Le jeton signé
+//! (`token::StreamToken`, issue #18) est conservé pour la 302 du futur.
 
 pub mod relay;
 pub mod router;

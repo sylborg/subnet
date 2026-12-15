@@ -8,11 +8,11 @@
 //! ```toml
 //! # Ordre de préférence entre instances détenant un doublon.
 //! # Critères reconnus, appliqués dans l'ordre :
-//! #   "direct"       — transport direct (302) avant relais (coût réseau)
 //! #   "up"           — membre `up` avant `degraded` (fiabilité)
 //! #   "member:<id>"  — épingler un membre précis en priorité
+//! #   "direct"       — inopérant en v1 (tout membre est en relais, issue #58)
 //! # Dernier recours si égalité : l'ordre du manifeste, puis l'id local.
-//! source_policy = ["direct", "up"]
+//! source_policy = ["up"]
 //! ```
 //!
 //! **Règles** :

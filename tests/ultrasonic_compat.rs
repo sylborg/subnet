@@ -10,8 +10,8 @@
 //! - lecture : **`stream.view?id=…&maxBitRate=…`** (Ultrasonic suffix `.view`),
 //!   `download.view`, `scrobble.view`, `getCoverArt.view`, avec `Range` en relais.
 //!
-//! Le membre `open` est en transport `direct` (302 signée), le membre `pur`
-//! en `relay` (flux servi par le Hub) : les deux chemins sont exercés.
+//! En v1 tout le flux est **relayé via le Hub** (issue #58 / SEC-N5 : le
+//! mode `direct` / 302 est refusé au chargement du manifeste).
 
 mod common;
 
@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use common::{
     alice_auth, get_json, get_json_status, http_no_redirect, rest, ALICE_PASS, AUTH_SALT,
+    STUB_PASSWORD,
 };
 use subnet::client::auth::md5_hex;
 use subnet::registry::member::Transport;
@@ -98,12 +99,12 @@ async fn demarrage_ultrasonic_sans_erreur() {
 }
 
 /// Lecture d'un morceau via `stream.view?id=…&maxBitRate=…` (forme `.view`
-/// utilisée par Ultrasonic) : 302 signée vers le membre `direct`, flux relayé
-/// pour le membre `relay`, `Range` → 206, `download.view` idem, et
+/// utilisée par Ultrasonic) : flux relayé via le Hub (v1, issue #58),
+/// `Range` → 206, `download.view` idem, et
 /// `scrobble.view` acquitté proprement (appelé par Ultrasonic à la lecture).
 #[tokio::test]
 async fn lecture_stream_view_direct_relais_range_scrobble() {
-    let (hub, state, _open, stub_pur) = common::hub_open_pur_scanned(
+    let (hub, state, stub_open, stub_pur) = common::hub_open_pur_scanned(
         "SUBNET_ULTRA_OPEN2_APIKEY",
         "SUBNET_ULTRA_PUR2_PASSWORD",
         Transport::Relay,
@@ -133,19 +134,17 @@ async fn lecture_stream_view_direct_relais_range_scrobble() {
         "représentatif direct : {song_open}"
     );
     let song_pur_dup = song_open.replacen("open.", "pur.", 1);
+    let local_id = song_open.split('.').nth(1).expect("id composé open.x");
 
-    // Issue #21 (E4) : un morceau doublonné (même groupe sur `open` et `pur`)
-    // demandé via l'id de `pur` est servi par l'occurrence représentative du
-    // groupe (`open`, direct, premier dans le manifeste) → 302 vers `open`,
-    // pas de relais vers `pur`.
-    let url_open = state
-        .registry
-        .members()
-        .await
-        .into_iter()
-        .find(|m| m.id.0 == "open")
-        .expect("membre open")
-        .url;
+    // Issue #21 (E4) : un morceau doublonné (même groupe sur `open` et
+    // `pur`) demandé via l'id de `pur` est servi par l'occurrence
+    // représentative du groupe (`open`, premier dans le manifeste) —
+    // vérifié sur la requête `stream` reçue par le stub `open`.
+    let streams_open_avant = stub_open
+        .received()
+        .iter()
+        .filter(|(ep, _)| ep == "stream")
+        .count();
     let resp = http
         .get(format!(
             "{hub}/rest/stream.view?id={song_pur_dup}&v=1.16.1&c=Ultrasonic&f=json&{}",
@@ -156,23 +155,26 @@ async fn lecture_stream_view_direct_relais_range_scrobble() {
         .unwrap();
     assert_eq!(
         resp.status().as_u16(),
-        302,
-        "doublon : bascule sur l'occurrence représentative (open, direct)"
+        200,
+        "relais (v1, issue #58) : pas de 302"
     );
-    let loc_dup = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    assert!(resp.headers().get("location").is_none());
+    assert_eq!(
+        &resp.bytes().await.unwrap()[..],
+        format!("SUBSONIC-STUB-AUDIO-{local_id}").as_bytes()
+    );
+    let streams_open_apres = stub_open
+        .received()
+        .iter()
+        .filter(|(ep, p)| ep == "stream" && p.get("id").map(String::as_str) == Some(local_id))
+        .count();
     assert!(
-        loc_dup.starts_with(&format!("{url_open}/rest/stream")),
-        "302 vers le membre représentatif open : {loc_dup}"
+        streams_open_apres > streams_open_avant,
+        "doublon : le flux est servi par l'occurrence représentative `open`"
     );
 
-    // --- stream.view sur membre direct → 302 signée, params de transcodage
-    // forwardés, aucun credential de l'utilisateur final dans l'URL ---
+    // --- stream.view : relais via le Hub en v1 (issue #58 / SEC-N5), params
+    // de transcodage forwardés au membre, aucun credential dans aucune URL ---
     let url = format!(
         "{hub}/rest/stream.view?id={song_open}&maxBitRate=128&v=1.16.1&c=Ultrasonic&f=json&{}",
         alice_auth()
@@ -180,50 +182,49 @@ async fn lecture_stream_view_direct_relais_range_scrobble() {
     let resp = http.get(&url).send().await.unwrap();
     assert_eq!(
         resp.status().as_u16(),
-        302,
-        "membre direct → 302 signée : {:?}",
-        resp.text().await
+        200,
+        "relais : 200 attendu (pas de 302)"
     );
-    let location = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        location.contains("maxBitRate=128"),
-        "transcodage forwardé : {location}"
-    );
-    assert!(
-        location.contains("subnetToken="),
-        "jeton signé : {location}"
-    );
-    // Invariant §3 : jamais de retransmission des credentials de l'utilisateur
-    // final (le nom d'utilisateur dans le scope du jeton HMAC est prévu ; ce
-    // qui est interdit, c'est salt/token/mot de passe de l'utilisateur).
-    let alice_t = md5_hex(format!("{ALICE_PASS}{AUTH_SALT}"));
-    assert!(
-        !location.contains(&format!("t={alice_t}")),
-        "pas de token final : {location}"
-    );
-    assert!(
-        !location.contains(&format!("s={AUTH_SALT}")),
-        "pas de salt final : {location}"
-    );
-    assert!(
-        !location.contains("p="),
-        "pas de mot de passe final : {location}"
-    );
-    // Suivre la 302 → flux audio du membre.
-    let follow = reqwest::Client::new();
-    let resp = follow.get(&location).send().await.unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    assert!(resp.headers().get("location").is_none());
     assert_eq!(resp.headers().get("content-type").unwrap(), "audio/mpeg");
     let bytes = resp.bytes().await.unwrap();
     assert!(
         bytes.starts_with(b"SUBSONIC-STUB-AUDIO-"),
         "flux audio reçu"
+    );
+    // `maxBitRate` forwardé tel quel au membre retenu (invariant §6) et
+    // credential du client jamais transmis au membre (invariant §3) :
+    // vérifié sur la requête `stream` reçue par le stub.
+    let received = stub_open.received();
+    let last_stream = received
+        .iter()
+        .rev()
+        .find(|(ep, _)| ep == "stream")
+        .expect("stream reçu par le stub");
+    assert_eq!(
+        last_stream.1.get("maxBitRate").map(String::as_str),
+        Some("128"),
+        "transcodage forwardé : {:?}",
+        last_stream.1
+    );
+    // Le relais s'authentifie avec le compte de service du membre (apiKey
+    // ici, membre OpenSubsonic) ; le credential du client (alice) n'est
+    // jamais transmis au membre (invariant §3).
+    let alice_t = md5_hex(format!("{ALICE_PASS}{AUTH_SALT}"));
+    assert_eq!(
+        last_stream.1.get("apiKey").map(String::as_str),
+        Some(STUB_PASSWORD),
+        "auth du compte de service : {:?}",
+        last_stream.1
+    );
+    assert_ne!(
+        last_stream.1.get("t").map(String::as_str),
+        Some(alice_t.as_str()),
+        "le token du client ne doit pas être transmis au membre"
+    );
+    assert!(
+        !last_stream.1.contains_key("p"),
+        "pas de mot de passe transmis"
     );
 
     // Contenu présent **uniquement** sur le membre `pur` (ajout dynamique côté
@@ -351,7 +352,7 @@ async fn cover_art_view_direct_et_relais() {
         .to_string();
     assert!(album.starts_with("open."), "représentatif direct : {album}");
 
-    // Direct → 302, puis l'image en suivant la redirection.
+    // Relais (v1, issue #58) : le Hub renvoie l'image du membre retenu.
     let resp = http
         .get(format!(
             "{hub}/rest/getCoverArt.view?id={album}&size=64&v=1.16.1&c=Ultrasonic&f=json&{}",
@@ -360,21 +361,8 @@ async fn cover_art_view_direct_et_relais() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 302);
-    let location = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        location.contains("size=64"),
-        "param size forwardé : {location}"
-    );
-    let follow = reqwest::Client::new();
-    let resp = follow.get(&location).send().await.unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.status().as_u16(), 200, "relais : 200 (pas de 302)");
+    assert!(resp.headers().get("location").is_none());
     assert_eq!(resp.headers().get("content-type").unwrap(), "image/png");
     assert_eq!(&resp.bytes().await.unwrap()[..4], b"\x89PNG");
 

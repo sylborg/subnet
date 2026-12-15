@@ -16,7 +16,7 @@ concret : `manifest.example.json`.
 {
   "id": "navidrome-maison",
   "url": "https://nd.example.tld",
-  "transport": "direct",
+  "transport": "relay",
   "service_user": "subnet",
   "credential": { "type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY" }
 }
@@ -49,8 +49,10 @@ signé (HMAC) avant déploiement : `subnet manifest sign/verify`
 ### Gonic (et membres derrière NAT)
 1. Créer un utilisateur dédié `subnet` (admin du Gonic), mot de passe dédié.
 2. Manifeste : `"credential": { "type": "password", "env": "…_PASSWORD" }`,
-   `"transport": "relay"` si le membre n'est pas joignable directement
-   (flux servis par le Hub) — `manifest.example.json` (membre `gonic-ami`).
+   `"transport": "relay"` — **seul transport accepté en v1** (issue #58 /
+   SEC-N5 : le mode `direct` / 302 est refusé au chargement du manifeste,
+   car l'URL de la 302 embarquerait le credential du compte de service ;
+   en v1 tout le flux est relayé via le Hub) — `manifest.example.json`.
 
 ## Ce que le Hub ne fait jamais
 
@@ -71,6 +73,41 @@ signé (HMAC) avant déploiement : `subnet manifest sign/verify`
 - L'authentification facade accepte `apiKey` ou legacy `u`+`s`/`t` ou
   `u`+`p` (hex, préfixe `enc:`) — `src/identity/mod.rs:104-131` — mais seul
   le compte de service part vers les membres.
+
+## Credential délégué par utilisateur — bibliothèque de rattachement (issue #76 / E5)
+
+Chaque utilisateur Hub peut déclarer sa **bibliothèque de rattachement**
+(`home_member`, un membre du manifeste — le Hub rejette au chargement un
+`home_member` absent du manifeste vérifié) avec le credential de **son**
+compte sur ce membre, résolu depuis l'environnement comme les comptes de
+service (jamais de secret en clair ni dans les logs) :
+
+```toml
+[[users]]
+name = "alice"
+api_key = "..."                       # auth d'alice auprès du Hub (facade)
+home_member = "navidrome-maison"      # sa bibliothèque (membre du manifeste)
+home_user = "alice"                   # son compte SUR ce membre (défaut: name)
+home_credential = { type = "api_key", env = "SUBNET_HOME_ALICE_NAS_API_KEY" }
+```
+
+- `account_for(user, home_member)` renvoie ce compte délégué ; **les autres
+  membres restent servis par le compte de service** (`src/identity/mod.rs`).
+- En v1 le Hub n'utilise le compte délégué que pour les écritures et la
+  lecture de l'état de l'utilisateur sur sa bibliothèque (modèle #75) ; le
+  catalogue du cluster reste lu avec le compte de service.
+- **Non-fuite** : le credential délégué n'apparaît jamais dans les logs, les
+  URL remises au client ni les réponses ; le credential envoyé par le
+  client au Hub n'est jamais transmis au membre (test sur la requête reçue
+  par le stub, `tests/e5_home_credential.rs`).
+
+### Créer le compte délégué sur sa bibliothèque
+
+- **Navidrome** : créer l'utilisateur `alice` (rôle lecture sur la
+  bibliothèque partagée) et récupérer son API key (Settings → API keys) ;
+  `export SUBNET_HOME_ALICE_NAS_API_KEY='<clé>'`.
+- **Gonic** : créer l'utilisateur `alice`, définir son mot de passe ;
+  `home_credential = { type = "password", env = "SUBNET_HOME_ALICE_GONIC_PASSWORD" }`.
 
 ## Rotation / révocation
 

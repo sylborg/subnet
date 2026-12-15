@@ -6,7 +6,7 @@
     {
       "id": "navidrome-maison",
       "url": "https://nd.example.tld",
-      "transport": "direct",
+      "transport": "relay",
       "service_user": "subnet",
       "contact": "alice@example.tld",
       "credential": {

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use crate::client::auth::md5_hex;
 use crate::config::UserConfig;
 use crate::domain::MemberId;
+use crate::error::{Error, Result};
 use crate::registry::manifest::{Credential, ResolvedMember};
 
 /// Utilisateur du Hub (vu par la facade).
@@ -47,18 +48,78 @@ pub struct ServiceAccount {
     pub password: Option<String>,
 }
 
+/// Compte **délégué** d'un utilisateur sur sa bibliothèque de rattachement
+/// (issue #76 / E5, modèle tranché par #75) : le credential de *son* compte
+/// sur ce membre, utilisé uniquement pour les écritures et la lecture de son
+/// état sur sa bibliothèque. Le catalogue du cluster reste lu avec le compte
+/// de service.
+#[derive(Debug, Clone)]
+pub struct HomeAccount {
+    pub user: HubUser,
+    /// Membre = bibliothèque de rattachement (déclaré dans le manifeste).
+    pub member: MemberId,
+    /// Nom du compte de l'utilisateur **sur** ce membre.
+    pub user_on_member: String,
+    /// Credential délégué résolu depuis l'environnement (jamais en clair).
+    pub credential: Credential,
+}
+
+/// Résout et valide les bibliothèques de rattachement des utilisateurs
+/// (issue #76 / E5) : le membre de rattachement doit être **déclaré dans le
+/// manifeste vérifié** (rejet au chargement sinon, pas ignoré en silence), et
+/// le credential délégué est résolu depuis l'environnement — jamais en clair,
+/// jamais loggué (comme les comptes de service, issue #5).
+pub fn resolve_home_accounts(
+    users_cfg: &[UserConfig],
+    resolved: &[ResolvedMember],
+) -> Result<Vec<HomeAccount>> {
+    let known: std::collections::HashSet<&str> =
+        resolved.iter().map(|r| r.def.id.as_str()).collect();
+    let mut out = Vec::new();
+    for u in users_cfg {
+        let Some(home) = &u.home_member else {
+            continue;
+        };
+        if !known.contains(home.as_str()) {
+            return Err(Error::Config(format!(
+                "utilisateur '{}' : home_member '{home}' absent du manifeste vérifié (rejet au chargement)",
+                u.name
+            )));
+        }
+        // home_credential est requis si home_member est posé (validé par Config).
+        let cred_ref = u.home_credential.as_ref().ok_or_else(|| {
+            Error::Config(format!("utilisateur '{}' : home_credential requis", u.name))
+        })?;
+        let credential = cred_ref.resolve(home)?;
+        out.push(HomeAccount {
+            user: HubUser(u.name.clone()),
+            member: MemberId(home.clone()),
+            user_on_member: u.home_user.clone().unwrap_or_else(|| u.name.clone()),
+            credential,
+        });
+    }
+    Ok(out)
+}
+
 pub struct IdentityManager {
     /// Credentials des utilisateurs du Hub (auth côté facade).
     users: HashMap<HubUser, UserAuth>,
-    /// user Hub → (membre → compte de service). `"*"` = mapping par défaut.
+    /// user Hub → (membre → compte). `"*"` = mapping par défaut (compte de
+    /// service de chaque membre) ; un user avec bibliothèque de rattachement
+    /// a en plus son compte délégué sur ce membre (issue #76 / E5).
     mappings: HashMap<HubUser, HashMap<MemberId, ServiceAccount>>,
 }
 
 impl IdentityManager {
-    /// Construit le gestionnaire depuis les utilisateurs de la config TOML et
+    /// Construit le gestionnaire depuis les utilisateurs de la config TOML,
     /// les membres du manifeste signé résolus (credentials issus de
-    /// l'environnement, issue #5).
-    pub fn from_resolved(users_cfg: &[UserConfig], resolved: &[ResolvedMember]) -> Self {
+    /// l'environnement, issue #5) et les comptes délégués résolus
+    /// (bibliothèques de rattachement, issue #76).
+    pub fn from_resolved(
+        users_cfg: &[UserConfig],
+        resolved: &[ResolvedMember],
+        homes: &[HomeAccount],
+    ) -> Self {
         let users = users_cfg
             .iter()
             .map(|u| {
@@ -71,8 +132,8 @@ impl IdentityManager {
                 )
             })
             .collect();
-        // v1 : un seul mapping par défaut, identique pour tous les users Hub :
-        // le compte de service de chaque membre.
+        // Mapping par défaut, identique pour tous les users Hub : le compte de
+        // service de chaque membre.
         let mut default: HashMap<MemberId, ServiceAccount> = HashMap::new();
         for r in resolved {
             let (api_key, password) = match &r.credential {
@@ -89,6 +150,25 @@ impl IdentityManager {
         }
         let mut mappings = HashMap::new();
         mappings.insert(HubUser("*".into()), default);
+        // Compte délégué de chaque utilisateur sur sa bibliothèque de
+        // rattachement (issue #76) : prioritaire pour ce membre via
+        // `account_for` (mapping user avant mapping "*").
+        for h in homes {
+            let (api_key, password) = match &h.credential {
+                Credential::ApiKey(k) => (Some(k.clone()), None),
+                Credential::Password(p) => (None, Some(p.clone())),
+            };
+            let account = ServiceAccount {
+                member: h.member.clone(),
+                user: h.user_on_member.clone(),
+                api_key,
+                password,
+            };
+            mappings
+                .entry(h.user.clone())
+                .or_default()
+                .insert(h.member.clone(), account);
+        }
         Self { users, mappings }
     }
 
@@ -152,8 +232,11 @@ mod tests {
             name: "sylborg".into(),
             password: Some("0ranacnaZ1995*".into()),
             api_key: Some("cle-api".into()),
+            home_member: None,
+            home_user: None,
+            home_credential: None,
         }];
-        IdentityManager::from_resolved(&users, &[])
+        IdentityManager::from_resolved(&users, &[], &[])
     }
 
     fn params(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -204,5 +287,113 @@ mod tests {
         // u sans s/t ni p ni apiKey -> jamais authentifié
         let p = params(&[("u", "sylborg")]);
         assert_eq!(m.authenticate(&p), None);
+    }
+
+    fn resolved_member(id: &str, service_user: &str, key: &str) -> ResolvedMember {
+        ResolvedMember {
+            def: crate::registry::manifest::ManifestMember {
+                id: id.to_string(),
+                url: format!("https://{id}.example.tld"),
+                transport: crate::registry::member::Transport::Relay,
+                service_user: service_user.to_string(),
+                contact: None,
+                credential: crate::registry::manifest::CredentialRef::ApiKey {
+                    env: format!("SUBNET_TEST_{id}_KEY"),
+                },
+                notify: None,
+            },
+            credential: Credential::ApiKey(key.to_string()),
+            notify_token: None,
+        }
+    }
+
+    /// Issue #76 (E5) : `account_for(user, home)` renvoie le compte
+    /// **délégué** de l'utilisateur sur sa bibliothèque de rattachement ;
+    /// les autres membres restent servis par le compte de service.
+    #[test]
+    fn account_for_home_delegue_puis_compte_de_service() {
+        let users = vec![UserConfig {
+            name: "alice".into(),
+            password: Some("pw".into()),
+            api_key: None,
+            home_member: Some("nas".into()),
+            home_user: None,
+            home_credential: Some(crate::registry::manifest::CredentialRef::ApiKey {
+                env: "SUBNET_TEST_ALICE_NAS_KEY".into(),
+            }),
+        }];
+        let resolved = vec![
+            resolved_member("nas", "subnet", "SVC-NAS"),
+            resolved_member("m2", "subnet", "SVC-M2"),
+        ];
+        let homes = vec![HomeAccount {
+            user: HubUser("alice".into()),
+            member: MemberId("nas".into()),
+            user_on_member: "alice".into(),
+            credential: Credential::ApiKey("DELEGUE-ALICE".into()),
+        }];
+        let m = IdentityManager::from_resolved(&users, &resolved, &homes);
+
+        let home = m
+            .account_for(&HubUser("alice".into()), &MemberId("nas".into()))
+            .expect("compte délégué sur la bibliothèque de rattachement");
+        assert_eq!(home.api_key.as_deref(), Some("DELEGUE-ALICE"));
+        assert_eq!(home.user, "alice", "home_user défaut = name");
+        assert_eq!(home.member, MemberId("nas".into()));
+
+        // Autre membre → compte de service (mapping "*").
+        let other = m
+            .account_for(&HubUser("alice".into()), &MemberId("m2".into()))
+            .expect("compte de service sur m2");
+        assert_eq!(other.user, "subnet");
+        assert_eq!(other.api_key.as_deref(), Some("SVC-M2"));
+    }
+
+    /// Issue #76 : rejet au chargement si le membre de rattachement est
+    /// absent du manifeste vérifié (pas ignoré en silence).
+    #[test]
+    fn resolve_home_accounts_rejette_home_absent_du_manifeste() {
+        let users = vec![UserConfig {
+            name: "alice".into(),
+            password: Some("pw".into()),
+            api_key: None,
+            home_member: Some("ghost".into()),
+            home_user: None,
+            home_credential: Some(crate::registry::manifest::CredentialRef::ApiKey {
+                env: "SUBNET_TEST_GHOST_KEY".into(),
+            }),
+        }];
+        let resolved = vec![resolved_member("nas", "subnet", "SVC-NAS")];
+        let err = resolve_home_accounts(&users, &resolved).expect_err("home absent → rejet");
+        let msg = err.to_string();
+        assert!(msg.contains("ghost") && msg.contains("manifeste"), "{msg}");
+    }
+
+    /// Issue #76 : home_member posé sans home_credential → rejet (validation
+    /// de la config, avant même la résolution env).
+    #[test]
+    fn home_member_sans_home_credential_rejete() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("subnet-home-test-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite://test.db?mode=rwc"
+manifest_path = "manifest.json"
+manifest_hmac_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
+stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+[[users]]
+name = "alice"
+password = "x"
+home_member = "nas"
+"#,
+        )
+        .unwrap();
+        let err = crate::config::Config::load(&path).expect_err("home_credential requis");
+        assert!(err.to_string().contains("home_credential"), "{err}");
+        std::fs::remove_file(&path).ok();
     }
 }

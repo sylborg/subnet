@@ -40,7 +40,7 @@ fn sample_body() -> ManifestBody {
         members: vec![member(
             "nas",
             "https://nd.example.tld",
-            Transport::Direct,
+            Transport::Relay,
             CredentialRef::ApiKey {
                 env: "SUBNET_B1_TEST_NAS_API_KEY".to_string(),
             },
@@ -215,7 +215,7 @@ fn round_trip_sign_load_verify() {
     assert_eq!(signed.manifest.cluster, "famille");
     assert_eq!(signed.manifest.members.len(), 1);
     assert_eq!(signed.manifest.members[0].id, "nas");
-    assert_eq!(signed.manifest.members[0].transport, Transport::Direct);
+    assert_eq!(signed.manifest.members[0].transport, Transport::Relay);
     assert_eq!(
         signed.manifest.members[0].contact.as_deref(),
         Some("ops@example.tld")
@@ -268,6 +268,24 @@ fn signature_invalide_ou_altere_rejet_integral() {
 fn secret_hmac_trop_court_rejete() {
     assert!(SignedManifest::sign(&sample_body(), &[0x01u8; 8]).is_err());
     assert!(SignedManifest::load(&write_signed("short", &sample_body()), &[0x01u8; 8]).is_err());
+}
+
+/// Issue #58 (SEC-N5) : `transport = "direct"` est **refusé au chargement**
+/// du manifeste — tant qu'aucun membre ne vérifie le jeton HMAC signé côté
+/// membre, une 302 exposerait le credential du compte de service dans l'URL
+/// remise au client (jeton perpétuel, invariants §2/§3).
+#[test]
+fn transport_direct_refuse_au_chargement() {
+    let mut body = sample_body();
+    body.members[0].transport = Transport::Direct;
+    let err = body.validate().expect_err("direct refusé à la validation");
+    let msg = err.to_string();
+    assert!(msg.contains("direct") && msg.contains("#58"), "{msg}");
+    // Le refus vaut aussi au chargement signé complet (load → validate).
+    let path = write_signed("direct-refuse", &body);
+    let err = SignedManifest::load(&path, SECRET).expect_err("load refuse direct");
+    assert!(err.to_string().contains("#58"), "{err}");
+    std::fs::remove_file(&path).ok();
 }
 
 // --- Critère 3 : aucun credential en clair dans le dépôt ---

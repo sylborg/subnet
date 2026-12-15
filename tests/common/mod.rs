@@ -55,12 +55,13 @@ pub fn temp_db_url(tag: &str) -> String {
     format!("sqlite://{}?mode=rwc", p.display())
 }
 
-/// Membre de manifeste de test (transport direct, compte de service "subnet").
+/// Membre de manifeste de test (transport relay — en v1 le mode `direct`
+/// est refusé au chargement, issue #58 — compte de service "subnet").
 pub fn manifest_member(id: &str, url: &str, credential: CredentialRef) -> ManifestMember {
     manifest_member_transport(
         id,
         url,
-        subnet::registry::member::Transport::Direct,
+        subnet::registry::member::Transport::Relay,
         credential,
     )
 }
@@ -141,6 +142,9 @@ pub fn test_config(manifest_path: String, db_tag: &str, health_check_interval_se
             name: "alice".to_string(),
             password: Some(ALICE_PASS.to_string()),
             api_key: None,
+            home_member: None,
+            home_user: None,
+            home_credential: None,
         }],
         source_policy: Vec::new(),
     }
@@ -344,7 +348,7 @@ pub async fn open_pur_stub_members(
         manifest_member_transport(
             "open",
             &url_open,
-            subnet::registry::member::Transport::Direct,
+            subnet::registry::member::Transport::Relay,
             open_credential(env_open),
         ),
         manifest_member_transport("pur", &url_pur, transport_pur, pure_credential(env_pur)),
