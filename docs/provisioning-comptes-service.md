@@ -16,7 +16,7 @@ concret : `manifest.example.json`.
 {
   "id": "navidrome-maison",
   "url": "https://nd.example.tld",
-  "transport": "direct",
+  "transport": "relay",
   "service_user": "subnet",
   "credential": { "type": "api_key", "env": "SUBNET_MEMBER_NAVIDROME_MAISON_API_KEY" }
 }
@@ -49,8 +49,10 @@ signé (HMAC) avant déploiement : `subnet manifest sign/verify`
 ### Gonic (et membres derrière NAT)
 1. Créer un utilisateur dédié `subnet` (admin du Gonic), mot de passe dédié.
 2. Manifeste : `"credential": { "type": "password", "env": "…_PASSWORD" }`,
-   `"transport": "relay"` si le membre n'est pas joignable directement
-   (flux servis par le Hub) — `manifest.example.json` (membre `gonic-ami`).
+   `"transport": "relay"` — **seul transport accepté en v1** (issue #58 /
+   SEC-N5 : le mode `direct` / 302 est refusé au chargement du manifeste,
+   car l'URL de la 302 embarquerait le credential du compte de service ;
+   en v1 tout le flux est relayé via le Hub) — `manifest.example.json`.
 
 ## Ce que le Hub ne fait jamais
 

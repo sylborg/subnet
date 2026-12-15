@@ -2,7 +2,7 @@
 //!
 //! v1 (profondeur 1) : les endpoints noyau sont acheminés vers les membres
 //! sains (proxy + réécriture des IDs en IDs composés, cf. [`super::proxy`]) ;
-//! `stream`/`download` passent par le routeur de flux (302 signée / relais).
+//! `stream`/`download`/`getCoverArt` passent par le routeur de flux (relais via le Hub en v1, issue #58).
 //!
 //! **Authentification** (issue #35) : toutes les routes `/rest/*` exigent un
 //! client authentifié (apiKey ou token legacy `u`/`s`/`t`, vérifié par
@@ -26,7 +26,6 @@ use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
 use crate::registry::member::Member;
-use crate::stream::router::StreamDecision;
 
 use super::from_index;
 use super::proxy;
@@ -415,8 +414,8 @@ async fn search3(
 
 /// Paramètres de lecture/transcodage de `stream`/`download` (spec Subsonic :
 /// `maxBitRate`, `format`, `timeOffset`, `size`, `estimateContentLength`,
-/// `converted`) : forwardés tels quels au membre retenu (302 signée ou
-/// relais) — la sémantique de la requête est préservée (invariant §6).
+/// `converted`) : forwardés tels quels au membre retenu (relais) —
+/// la sémantique de la requête est préservée (invariant §6).
 const STREAM_FORWARD_PARAMS: [&str; 6] = [
     "maxBitRate",
     "format",
@@ -470,31 +469,21 @@ async fn stream_id(
     // La sémantique de la requête (contenu, utilisateur, paramètres de
     // lecture) est inchangée quel que soit le membre retenu (invariant §6).
     let target = pick_target(&state, &composed).await;
+    // v1 : **relais uniquement** (issue #58 / SEC-N5) — aucune 302 signée
+    // n'est émise tant qu'aucun membre ne vérifie le jeton HMAC côté membre :
+    // une URL de redirection embarquerait le credential du compte de service.
     // L'utilisateur Hub est l'utilisateur **authentifié** par le middleware
-    // (jamais le `u` brut de la requête).
-    match state.stream.resolve(&target, &user, &extra).await? {
-        StreamDecision::RedirectSigned { url } => Ok(redirect_302(&url)),
-        StreamDecision::Relay => {
-            let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-            let upstream = state.stream.relay(&target, range, &extra).await?;
-            Ok(into_axum_response(upstream))
-        }
-    }
-}
-
-/// Redirection **302 Found** (et non 307) vers une URL signée : les clients
-/// Subsonic s'attendent à une 302 pour `stream`/`getCoverArt`.
-fn redirect_302(url: &str) -> Response {
-    Response::builder()
-        .status(StatusCode::FOUND)
-        .header(header::LOCATION, url)
-        .body(Body::empty())
-        .expect("réponse 302 construite")
+    // (jamais le `u` brut de la requête) — non transmis au membre (le relais
+    // s'authentifie avec le compte de service).
+    let _ = user;
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let upstream = state.stream.relay(&target, range, &extra).await?;
+    Ok(into_axum_response(upstream))
 }
 
 /// `getCoverArt?id=<id composé>` : routé via le **routeur de flux** vers le
-/// membre retenu (issue #16 / D4) — 302 signée si le membre retenu est
-/// `direct`, relais via le Hub sinon. Le membre retenu est l'occurrence
+/// membre retenu (issue #16 / D4) — relais via le Hub en v1 (issue #58).
+/// Le membre retenu est l'occurrence
 /// représentative du groupe de réconciliation (index) ; si l'id est inconnu
 /// de l'index (pas encore scanné), repli sur le membre propriétaire.
 async fn cover_art(
@@ -531,20 +520,14 @@ async fn cover_art_id(
     // Membre retenu : occurrence représentative du groupe (index) ; repli sur
     // le membre propriétaire si l'id est hors index ou si tous les membres
     // du groupe sont down. La disponibilité finale est du ressort du routeur
-    // de flux (bascule 302 → relais, issue #19) : un membre down n'est pas
-    // rejeté ici (503), le relais est tenté.
+    // de flux : un membre down n'est pas rejeté ici (503), le relais est tenté.
     let target = pick_target(&state, &composed).await;
-    match state
-        .stream
-        .resolve_cover_art(&target, &auth.0, size)
-        .await?
-    {
-        StreamDecision::RedirectSigned { url } => Ok(redirect_302(&url)),
-        StreamDecision::Relay => {
-            let upstream = state.stream.relay_cover_art(&target, size).await?;
-            Ok(into_axum_response(upstream))
-        }
-    }
+    // v1 : relais uniquement (issue #58 / SEC-N5), comme pour le flux.
+    // L'utilisateur authentifié (`auth`) n'est pas transmis au membre : le
+    // relais s'authentifie avec le compte de service.
+    let _ = auth;
+    let upstream = state.stream.relay_cover_art(&target, size).await?;
+    Ok(into_axum_response(upstream))
 }
 
 /// `getLyrics?artist=&title=` : endpoint **Subsonic historique** (noyau
@@ -665,9 +648,8 @@ async fn notify(
 /// représentative du groupe de réconciliation (index, politique de source —
 /// membres `down` exclus, issue #21 / E4) ; repli sur le **membre
 /// propriétaire** de l'id si l'id est hors index ou si tous les membres du
-/// groupe sont down. La disponibilité finale (302 vs relais) est décidée par
-/// le routeur de flux (issue #19 / E2), pas ici : un membre down n'est pas
-/// rejeté ici, le relais est tenté (la sonde peut être en panne fausse).
+/// groupe sont down. Un membre down n'est pas rejeté ici : le relais est
+/// tenté (la sonde peut être en panne fausse, issue #19 / E2).
 async fn pick_target(state: &AppState, composed: &ComposedId) -> ComposedId {
     match state.query.occurrences_of(composed).await {
         Ok(occ) => state
@@ -825,17 +807,5 @@ mod tests {
         for hop in ["transfer-encoding", "connection", "keep-alive"] {
             assert!(!kept.contains(&hop), "hop-by-hop '{hop}' filtré");
         }
-    }
-
-    /// La redirection de flux est un **302 Found** (attendu par les clients
-    /// Subsonic), pas un 307.
-    #[test]
-    fn redirect_302_est_un_found_avec_location() {
-        let resp = redirect_302("https://membre.example/rest/stream?id=so-1&subnetToken=x");
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        assert_eq!(
-            resp.headers().get(header::LOCATION).unwrap(),
-            "https://membre.example/rest/stream?id=so-1&subnetToken=x"
-        );
     }
 }

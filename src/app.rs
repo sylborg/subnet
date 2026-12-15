@@ -63,11 +63,11 @@ impl AppState {
         // parsée/validée au chargement de la config.
         let policy = config.source_policy()?;
         let query = Arc::new(QueryEngine::new(store.clone(), registry.clone(), policy));
-        let stream = Arc::new(StreamRouter::new(
-            registry.clone(),
-            config.stream_secret_bytes()?,
-            Duration::from_secs(config.stream_token_ttl_secs),
-        ));
+        // v1 : relais uniquement (issue #58 / SEC-N5) — le routeur n'a plus
+        // besoin du secret/TTL des jetons : la 302 signée reviendra quand un
+        // membre saura vérifier le jeton HMAC (config `stream_token_*` alors
+        // de nouveau utilisée).
+        let stream = Arc::new(StreamRouter::new(registry.clone()));
         let scanner = Arc::new(Scanner::new(store.clone()));
         Ok(Self {
             config: Arc::new(config),

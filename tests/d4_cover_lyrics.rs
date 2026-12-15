@@ -1,6 +1,6 @@
 //! Tests dédiés de l'issue #16 ([D4] Pochettes et métadonnées) :
 //! - `getCoverArt` routé via le **routeur de flux** vers le membre retenu
-//!   (302 signée si `direct`, relais via le Hub si `relay`) — le membre
+//!   (relais via le Hub en v1, issue #58 — aucune 302 signée) — le membre
 //!   retenu est l'occurrence représentative du groupe (index), avec bascule
 //!   si le membre propriétaire est down, et repli sur le propriétaire si
 //!   l'id est hors index ;
@@ -22,10 +22,11 @@ use common::{
 const ENV_OPEN: &str = "SUBNET_D4_TEST_OPEN_API_KEY";
 const ENV_PUR: &str = "SUBNET_D4_TEST_PUR_PASSWORD";
 
-/// `getCoverArt` sur un membre `direct` : 302 signée vers le membre retenu
-/// (occurrence représentative), le client suit et obtient le PNG.
+/// `getCoverArt` : en v1 **relais uniquement** via le Hub (issue #58 /
+/// SEC-N5) — aucune 302, le Hub renvoie le PNG du membre retenu
+/// (occurrence représentative du groupe).
 #[tokio::test]
-async fn get_cover_art_membre_direct_renvoie_302_signee_puis_le_png() {
+async fn get_cover_art_relaye_par_le_hub_pas_de_302() {
     let (hub, _state, _stub_open, _stub_pur) =
         common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d4").await;
     let http = http_no_redirect();
@@ -35,32 +36,14 @@ async fn get_cover_art_membre_direct_renvoie_302_signee_puis_le_png() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 302, "302 signée vers le membre direct");
-    let location = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(location.contains("/rest/getCoverArt"), "{location}");
-    assert!(
-        location.contains("id=al-1"),
-        "id local transmis: {location}"
-    );
-    assert!(location.contains("size=300"), "size transmis: {location}");
-    assert!(
-        location.contains("subnetToken="),
-        "jeton HMAC embarqué: {location}"
-    );
-
-    // Le client suit la 302 : le stub authentifie le compte de service et
-    // renvoie le PNG.
-    let resp = http.get(&location).send().await.unwrap();
-    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.status(), 200, "relais (v1) : pas de 302 (issue #58)");
+    assert!(resp.headers().get("location").is_none());
     assert_eq!(resp.headers().get("content-type").unwrap(), "image/png");
     let bytes = resp.bytes().await.unwrap();
-    assert!(bytes.starts_with(b"\x89PNG"), "cover PNG renvoyée");
+    assert!(
+        bytes.starts_with(b"\x89PNG"),
+        "cover PNG relayée par le Hub"
+    );
 }
 
 /// `getCoverArt` sur un membre `relay` (seul membre du cluster) : le Hub
@@ -121,7 +104,7 @@ async fn get_cover_art_bascule_sur_lautre_membre_si_le_proprietaire_est_down() {
     );
 }
 
-/// Id hors index (pas de scan) : repli sur le membre propriétaire → 302.
+/// Id hors index (pas de scan) : repli sur le membre propriétaire (relais).
 #[tokio::test]
 async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
     let (url_open, _s1) = common::spawn_stub(true).await;
@@ -141,17 +124,11 @@ async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
         .unwrap();
     assert_eq!(
         resp.status(),
-        302,
-        "hors index : repli propriétaire → 302 signée"
+        200,
+        "hors index : repli propriétaire, relais (v1, pas de 302)"
     );
-    let location = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(location.contains("/rest/getCoverArt") && location.contains("id=al-1"));
+    assert!(resp.headers().get("location").is_none());
+    assert_eq!(resp.headers().get("content-type").unwrap(), "image/png");
 }
 
 /// `getLyricsBySongId` couverte (membre `open` annonce `songLyrics`) : proxy

@@ -11,8 +11,8 @@
 //!   sans MBID requis ;
 //! - l'index global se remplit via le fallback heuristique, entrées tracées
 //!   « mode dégradé » (`MatchStatus::Heuristic`) ;
-//! - `stream` de bout en bout : 302 signée (auth du compte de service +
-//!   jeton HMAC) vers le membre, et repli relais ;
+//! - `stream` de bout en bout : relais via le Hub en v1 (issue #58 /
+//!   SEC-N5 : aucune 302, le credential du compte de service ne fuit pas) ;
 //! - `getAlbumList2` / `getArtists` / `getAlbum` / `getCoverArt` acheminés.
 
 mod common;
@@ -34,7 +34,8 @@ use subnet::stream::token::StreamToken;
 use subnet::subsonic_stub;
 
 use common::{
-    auth_q, build_state, get_json, http_no_redirect, spawn_hub, ALICE_PASS, STUB_PASSWORD,
+    auth_q, build_state, get_json, http_no_redirect, spawn_hub, ALICE_PASS, AUTH_SALT,
+    STUB_PASSWORD,
 };
 
 const MEMBER_ID: &str = "nas";
@@ -129,7 +130,7 @@ fn assert_core_only(called: &[String]) {
 /// vides (mode noyau), et **aucun appel hors noyau** n'est tenté ensuite.
 #[tokio::test]
 async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
-    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
 
     // Manifeste signé chargé, un seul membre.
     let manifest = state.registry.signed_manifest();
@@ -188,7 +189,7 @@ async fn hub_starts_with_single_subsonic_member_and_stays_on_core() {
 /// (pas de crash) ; le scan ne touche pas le membre dégradé.
 #[tokio::test]
 async fn ping_ko_degrades_member_gracefully() {
-    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
     state.scan_now().await.unwrap();
     let before = state.store.count().await.unwrap();
     assert_eq!(before, 9);
@@ -254,7 +255,7 @@ async fn ping_ko_degrades_member_gracefully() {
 /// `getAlbum` / `getCoverArt` acheminés vers le membre.
 #[tokio::test]
 async fn facade_serves_subsonic_member_with_composed_ids() {
-    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
     state.scan_now().await.unwrap();
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
@@ -350,8 +351,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     assert_eq!(songs[0]["id"], "nas.so-1");
 
     // getCoverArt (id composé) → routé via le routeur de flux (issue #16) :
-    // membre direct → 302 signée vers le membre, puis le client suit et
-    // obtient le PNG.
+    // en v1 relais uniquement (issue #58 / SEC-N5) → le Hub renvoie le PNG.
     let resp = http
         .get(format!(
             "{hub}/rest/getCoverArt?id=nas.al-1&size=300&v=1.16.1&c=test&f=json&{auth}"
@@ -359,43 +359,28 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 302, "302 signée (membre direct)");
-    let location = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(location.contains("/rest/getCoverArt"), "{location}");
-    assert!(
-        location.contains("id=al-1") && location.contains("size=300"),
-        "{location}"
-    );
-    assert!(
-        location.contains("subnetToken="),
-        "jeton HMAC embarqué: {location}"
-    );
-    let resp = http.get(&location).send().await.unwrap();
-    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.status(), 200, "relais (v1) : pas de 302 (issue #58)");
+    assert!(resp.headers().get("location").is_none());
     assert_eq!(resp.headers().get("content-type").unwrap(), "image/png");
     let bytes = resp.bytes().await.unwrap();
     assert!(
         bytes.starts_with(b"\x89PNG"),
-        "cover PNG renvoyée après la 302"
+        "cover PNG relayée par le Hub"
     );
 
     // Aucun appel hors noyau vers le membre.
     assert_core_only(&stub.called_endpoints());
 }
 
-/// Critères : `stream` de bout en bout — 302 signée vers le membre (auth du
-/// compte de service en query + jeton HMAC du Hub), puis le client suit la
-/// redirection et obtient le flux ; le jeton HMAC est vérifiable et scopé.
+/// Critères : `stream` de bout en bout — en v1 **relais uniquement** (issue
+/// #58 / SEC-N5) : aucune 302 n'est émise (elle embarquerait le credential du
+/// compte de service dans l'URL), le Hub relaye le flux lui-même et le
+/// client obtient le binaire. Le jeton HMAC (`StreamToken`, issue #18) reste
+/// testé unitairement plus bas (réservé à la 302 du futur, quand un membre
+/// saura le vérifier côté membre).
 #[tokio::test]
-async fn stream_302_signed_then_followed_by_client() {
-    let (stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
-    let secret = vec![0x11u8; 32]; // stream_token_secret du test_config
+async fn stream_relaye_par_le_hub_sans_302() {
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
     let auth = auth_q("alice", ALICE_PASS);
@@ -407,46 +392,30 @@ async fn stream_302_signed_then_followed_by_client() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 302, "302 signée (302 Found)");
-    let location = resp
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    assert_eq!(resp.status(), 200, "relais : pas de 302 en v1 (issue #58)");
     assert!(
-        location.starts_with(&format!("{stub_url}/rest/stream")),
-        "Location vers le membre: {location}"
+        resp.headers().get("location").is_none(),
+        "aucune URL de redirection remise au client"
     );
-    assert!(location.contains("id=so-1"));
-    // Auth du compte de service embarquée en query (token legacy, Subsonic pur).
-    assert!(
-        location.contains("u=subnet"),
-        "user du compte de service: {location}"
-    );
-    assert!(location.contains("s=") && location.contains("t="));
-    // Jeton HMAC du Hub embarqué, vérifiable et scopé (contenu + user + TTL).
-    let token_raw = location
-        .split("subnetToken=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap()
-        .to_string();
-    let token = StreamToken::verify(&token_raw, &secret).expect("jeton HMAC valide");
-    assert_eq!(token.member, MemberId(MEMBER_ID.into()));
-    assert_eq!(token.content_id, LocalId("so-1".into()));
-    assert_eq!(token.user.0, "alice");
-
-    // Le client suit la redirection : le stub authentifie le compte de service
-    // et renvoie le flux binaire.
-    let resp = http.get(&location).send().await.unwrap();
-    assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers().get("content-type").unwrap(), "audio/mpeg");
     let body = resp.bytes().await.unwrap();
     assert_eq!(&body[..], b"SUBSONIC-STUB-AUDIO-so-1");
+
+    // Le relais s'authentifie auprès du membre avec le **compte de service** ;
+    // le credential du client (alice) n'est jamais transmis au membre.
+    let rec = stub.received();
+    let stream_call = rec
+        .iter()
+        .find(|(ep, _)| ep == "stream")
+        .expect("stream appelé sur le stub");
+    let params = &stream_call.1;
+    let alice_t = md5_hex(format!("{ALICE_PASS}{AUTH_SALT}"));
+    assert_eq!(params.get("u").map(String::as_str), Some("subnet"));
+    assert_ne!(
+        params.get("t").map(String::as_str),
+        Some(alice_t.as_str()),
+        "le token du client ne doit pas être transmis au membre"
+    );
 }
 
 /// Critère : repli relais — membre en `transport = "relay"` (NAT) : le Hub
@@ -474,7 +443,7 @@ async fn stream_relay_fallback_end_to_end() {
 /// Le scan alimente l'index avec les bonnes entrées (détail par entrée).
 #[tokio::test]
 async fn scan_indexes_songs_with_heuristic_fallback_traced() {
-    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     state.scan_now().await.unwrap();
     let entries = state.store.search("", 100).await.unwrap();
     assert_eq!(entries.len(), 9, "5 morceaux + 2 albums + 2 artistes");
@@ -506,7 +475,7 @@ async fn scan_indexes_songs_with_heuristic_fallback_traced() {
 /// un morceau disparu du membre disparaît de l'index).
 #[tokio::test]
 async fn rescan_replaces_member_entries() {
-    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     state.scan_now().await.unwrap();
     assert_eq!(state.store.count().await.unwrap(), 9);
     // Rescan incrémental (upsert + purge par génération) → toujours 9, pas de doublon.
@@ -523,7 +492,7 @@ async fn build_fails_quand_variable_env_credential_absente() {
     std::env::remove_var(var);
     let cfg = test_config_with(
         "http://127.0.0.1:4599",
-        Transport::Direct,
+        Transport::Relay,
         CredentialRef::Password {
             env: var.to_string(),
         },
@@ -593,7 +562,7 @@ async fn index_rejects_out_of_schema_segment() {
 /// proxy qui coupe à 60 s, NAS en plein rescan) est réessayé, le scan réussit.
 #[tokio::test]
 async fn scan_retries_on_transient_504() {
-    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
     // Les 2 premiers appels du scan (getAlbumList2 page 0) prennent un 504.
     stub.fail_first_n.store(2, Ordering::SeqCst);
     state
@@ -608,7 +577,7 @@ async fn scan_retries_on_transient_504() {
 /// passer, le scan aboutit.
 #[tokio::test]
 async fn scan_tolerates_latency() {
-    let (_stub_url, stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
     stub.latency_ms.store(50, Ordering::SeqCst);
     state.scan_now().await.unwrap();
     assert_eq!(state.store.count().await.unwrap(), 9);
@@ -617,7 +586,7 @@ async fn scan_tolerates_latency() {
 /// La facade refuse proprement un id non composé (pas d'id « nu » accepté).
 #[tokio::test]
 async fn facade_rejects_bare_local_id() {
-    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
     let auth = auth_q("alice", ALICE_PASS);
@@ -636,7 +605,7 @@ async fn facade_rejects_bare_local_id() {
 /// `getAlbumList` legacy (v1) aussi acheminé.
 #[tokio::test]
 async fn facade_serves_get_album_list_legacy() {
-    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     state.scan_now().await.unwrap();
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
@@ -662,7 +631,7 @@ async fn facade_serves_get_album_list_legacy() {
 /// token/apiKey → 401 + code Subsonic 40. Le `u` non vérifié ne suffit pas.
 #[tokio::test]
 async fn facade_rejects_unauthenticated_requests() {
-    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();
 
@@ -704,7 +673,7 @@ async fn facade_rejects_unauthenticated_requests() {
 /// client sur la facade (y compris `search3` et `stream`).
 #[tokio::test]
 async fn facade_accepts_valid_token_and_api_key() {
-    let (_stub_url, _stub, state) = hub_with_stub(Transport::Direct).await;
+    let (_stub_url, _stub, state) = hub_with_stub(Transport::Relay).await;
     state.scan_now().await.unwrap(); // search3 servi depuis l'index (issue #15)
     let hub = spawn_hub(state).await;
     let http = http_no_redirect();

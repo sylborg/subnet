@@ -191,7 +191,7 @@ mod tests {
         ManifestMember {
             id: id.to_string(),
             url: url.to_string(),
-            transport: Transport::Direct,
+            transport: Transport::Relay,
             service_user: "subnet".to_string(),
             contact: None,
             credential: crate::registry::manifest::CredentialRef::ApiKey {
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(members.len(), 2);
         let a = reg.get(&MemberId("a".into())).await.expect("membre 'a'");
         assert_eq!(a.url, "https://a.example.tld", "trailing slash trimmée");
-        assert_eq!(a.transport, Transport::Direct);
+        assert_eq!(a.transport, Transport::Relay);
         assert_eq!(a.service_user, "subnet");
         assert_eq!(a.status, MemberStatus::Down, "non sondé = down par défaut");
         assert!(reg.available_members().await.is_empty());

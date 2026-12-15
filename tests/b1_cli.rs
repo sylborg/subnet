@@ -58,7 +58,7 @@ fn body_json() -> String {
             {
                 "id": "nas",
                 "url": "https://nd.example.tld",
-                "transport": "direct",
+                "transport": "relay",
                 "service_user": "subnet",
                 "contact": "ops@example.tld",
                 "credential": { "type": "api_key", "env": "SUBNET_CLI_TEST_NAS_API_KEY" }
@@ -233,7 +233,7 @@ fn cli_sign_rejette_schema_invalide_et_version_inconnue() {
     std::fs::write(
         &v2,
         r#"{"version": 99, "cluster": "c", "allow_nested": false, "members": [
-            {"id": "a", "url": "https://a.example.tld", "transport": "direct",
+            {"id": "a", "url": "https://a.example.tld", "transport": "relay",
              "service_user": "s", "credential": {"type": "api_key", "env": "E"}}
         ]}"#,
     )

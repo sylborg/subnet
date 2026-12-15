@@ -48,7 +48,7 @@ fn extensions(body: &serde_json::Value) -> Vec<String> {
 #[tokio::test]
 async fn matrice_extensions_union_des_membres_sains_et_songlyrics_servie() {
     let (hub, _state, stub_open, stub_pur) =
-        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Direct, "d5").await;
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d5").await;
     let http = http_no_redirect();
 
     // getOpenSubsonicExtensions = union des membres sains.
@@ -78,13 +78,14 @@ async fn matrice_extensions_union_des_membres_sains_et_songlyrics_servie() {
     assert_eq!(body["subsonic-response"]["status"], "ok");
     let body = get_json(&http, &rest(&hub, "getArtists", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
-    // getCoverArt (noyau) : 302 signée vers un membre direct.
+    // getCoverArt (noyau) : relais via le Hub en v1 (issue #58, pas de 302).
     let resp = http
         .get(rest(&hub, "getCoverArt", "id=open.al-1"))
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 302);
+    assert_eq!(resp.status(), 200);
+    assert!(resp.headers().get("location").is_none());
 
     // Aucun appel hors noyau vers le membre pur (il n'annonce rien).
     for ep in stub_pur.called_endpoints() {
@@ -109,7 +110,7 @@ async fn matrice_extensions_union_des_membres_sains_et_songlyrics_servie() {
 #[tokio::test]
 async fn matrice_open_down_plus_d_extensions_et_songlyrics_501_propre() {
     let (hub, state, stub_open, stub_pur) =
-        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Direct, "d5").await;
+        common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d5").await;
     let http = http_no_redirect();
 
     // `open` tombe.

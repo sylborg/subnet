@@ -379,13 +379,9 @@ async fn all_seven_endpoints_covered() {
     let art = client.get_cover_art("al-1", Some(300)).await.unwrap();
     assert_eq!(&art[..], b"PNG-FAKE");
 
-    // URL signées (auth token embarquée en query)
-    let url = client.stream_url("so-1").unwrap();
-    assert!(url.contains("t=f22ae4f5eacb35c993e910606a413410"));
-    assert!(url.contains("s=abc123"));
-    assert!(url.contains("u=alice"));
-    let url = client.cover_art_url("al-1", Some(300)).unwrap();
-    assert!(url.contains("size=300"));
+    // Issue #58 (SEC-N5) : aucune URL signée n'est construite côté client —
+    // en v1 le flux est 100 % relayé via le Hub, une 302 embarquerait le
+    // credential du compte de service dans l'URL remise au client.
 }
 
 #[tokio::test]

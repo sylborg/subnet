@@ -26,9 +26,14 @@ pub struct Config {
     /// Secret HMAC de signature/vérification du manifeste de cluster,
     /// préfixé `hex:` (≥ 16 octets). Génération : `openssl rand -hex 32`.
     pub manifest_hmac_secret: String,
-    /// Secret HMAC des jetons de redirection, préfixé `hex:`.
+    /// Secret HMAC des jetons de redirection **302 signée** (préfixé
+    /// `hex:`). En v1 le mode `direct` est refusé au chargement (issue #58 /
+    /// SEC-N5) et tout le flux est relayé : ce secret n'est pas encore utilisé
+    /// par le routeur ; il le sera quand un membre saura vérifier le jeton
+    /// HMAC côté membre (302 signée, issue #18).
     pub stream_token_secret: String,
-    /// TTL des jetons de redirection signés (secondes).
+    /// TTL des jetons de redirection signés (secondes) — idem, réservé à la
+    /// 302 signée du futur (issue #18).
     pub stream_token_ttl_secs: u64,
     /// Intervalle des scans périodiques des membres (secondes).
     pub scan_interval_secs: u64,
