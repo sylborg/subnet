@@ -463,13 +463,20 @@ async fn stream_id(
         .iter()
         .filter_map(|k| params.get(*k).map(|v| (k.to_string(), v.clone())))
         .collect();
+    // Membre retenu : occurrence représentative du groupe (index) — si
+    // l'instance source est down et qu'un doublon existe ailleurs, le flux
+    // bascule sur l'alternative (issue #21 / E4) ; repli sur le membre
+    // propriétaire si l'id est hors index ou tous les membres sont down.
+    // La sémantique de la requête (contenu, utilisateur, paramètres de
+    // lecture) est inchangée quel que soit le membre retenu (invariant §6).
+    let target = pick_target(&state, &composed).await;
     // L'utilisateur Hub est l'utilisateur **authentifié** par le middleware
     // (jamais le `u` brut de la requête).
-    match state.stream.resolve(&composed, &user, &extra).await? {
+    match state.stream.resolve(&target, &user, &extra).await? {
         StreamDecision::RedirectSigned { url } => Ok(redirect_302(&url)),
         StreamDecision::Relay => {
             let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-            let upstream = state.stream.relay(&composed, range, &extra).await?;
+            let upstream = state.stream.relay(&target, range, &extra).await?;
             Ok(into_axum_response(upstream))
         }
     }
@@ -523,20 +530,10 @@ async fn cover_art_id(
     let size = params.get("size").and_then(|v| v.parse::<u32>().ok());
     // Membre retenu : occurrence représentative du groupe (index) ; repli sur
     // le membre propriétaire si l'id est hors index ou si tous les membres
-    // du groupe sont down (owner_member → 503 propre dans ce cas).
-    let target = match state.query.occurrences_of(&composed).await {
-        Ok(occ) => match state.query.pick_source(occ).await {
-            Some(rep) => rep.composed_id(),
-            None => {
-                proxy::owner_member(&state, &composed).await?;
-                composed.clone()
-            }
-        },
-        Err(_) => {
-            proxy::owner_member(&state, &composed).await?;
-            composed.clone()
-        }
-    };
+    // du groupe sont down. La disponibilité finale est du ressort du routeur
+    // de flux (bascule 302 → relais, issue #19) : un membre down n'est pas
+    // rejeté ici (503), le relais est tenté.
+    let target = pick_target(&state, &composed).await;
     match state
         .stream
         .resolve_cover_art(&target, &auth.0, size)
@@ -662,6 +659,25 @@ async fn notify(
     Ok(Json(subsonic::ok(
         json!({ "notified": member, "rescan": "scheduled" }),
     )))
+}
+
+/// Membre retenu pour servir un contenu (flux, pochette) : l'occurrence
+/// représentative du groupe de réconciliation (index, politique de source —
+/// membres `down` exclus, issue #21 / E4) ; repli sur le **membre
+/// propriétaire** de l'id si l'id est hors index ou si tous les membres du
+/// groupe sont down. La disponibilité finale (302 vs relais) est décidée par
+/// le routeur de flux (issue #19 / E2), pas ici : un membre down n'est pas
+/// rejeté ici, le relais est tenté (la sonde peut être en panne fausse).
+async fn pick_target(state: &AppState, composed: &ComposedId) -> ComposedId {
+    match state.query.occurrences_of(composed).await {
+        Ok(occ) => state
+            .query
+            .pick_source(occ)
+            .await
+            .map(|rep| rep.composed_id())
+            .unwrap_or_else(|| composed.clone()),
+        Err(_) => composed.clone(),
+    }
 }
 
 /// Paramètre `id` de la requête, parsé en ID composé.
