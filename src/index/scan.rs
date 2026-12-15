@@ -554,6 +554,26 @@ mod tests {
         assert_eq!(store.count_member(&m.id).await.unwrap(), 12);
     }
 
+    /// Robustesse du scan (issue #29, NAS réel) : un 504 transitoire (reverse
+    /// proxy qui coupe à 60 s, NAS en plein rescan) est réessayé, le scan
+    /// réussit. Backoff à zéro : le test ne dort pas.
+    #[tokio::test]
+    async fn scan_reessaie_sur_504_transitoire() {
+        let (url, stub) = spawn_stub(0).await;
+        let store = memory_store().await;
+        let scanner = Scanner {
+            backoff: [Duration::ZERO; 2],
+            ..Scanner::new(store.clone())
+        };
+        // Les 2 premiers appels du scan prennent un 504 ; le 3e passe.
+        stub.fail_first_n.store(2, Ordering::SeqCst);
+        let n = scanner
+            .scan_member(&member("nas", &url))
+            .await
+            .expect("scan OK malgré les 504 transitoires");
+        assert_eq!(n, 9, "le retry a permis de terminer le scan");
+    }
+
     /// Scan en échec définitif (page `getAlbumList2` en 500 persistant) :
     /// statut `failed`, **aucune purge** — l'index garde les entrées du scan
     /// précédent (cache périmé mais cohérent, invariant §5). Le rescan suivant

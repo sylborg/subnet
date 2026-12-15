@@ -567,21 +567,6 @@ async fn index_rejects_out_of_schema_segment() {
     assert_eq!(found.len(), 1);
 }
 
-/// Robustesse du scan (issue #29, NAS réel) : un 504 transitoire (reverse
-/// proxy qui coupe à 60 s, NAS en plein rescan) est réessayé, le scan réussit.
-#[tokio::test]
-async fn scan_retries_on_transient_504() {
-    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
-    // Les 2 premiers appels du scan (getAlbumList2 page 0) prennent un 504.
-    stub.fail_first_n.store(2, Ordering::SeqCst);
-    state
-        .scan_now()
-        .await
-        .expect("scan OK malgré les 504 transitoires");
-    let entries = state.store.search("", 100).await.unwrap();
-    assert_eq!(entries.len(), 9, "le retry a permis de terminer le scan");
-}
-
 /// Latence artificielle (NAS lent) : le timeout par défaut (120 s) laisse
 /// passer, le scan aboutit.
 #[tokio::test]

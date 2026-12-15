@@ -280,15 +280,21 @@ async fn health_check_periodique_bascule_sans_intervention() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     open_stub.fail_ping.store(true, Ordering::SeqCst);
 
-    // Sans aucun refresh manuel : la sonde périodique bascule le membre.
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-    let m = state
-        .registry
-        .get(&MemberId("open".into()))
-        .await
-        .unwrap()
-        .clone();
-    assert_eq!(m.status, MemberStatus::Down, "sonde périodique → down auto");
+    // Sans aucun refresh manuel : la sonde périodique bascule le membre
+    // (attendu au tick suivant, ~1 s ; échéance large contre une CI lente).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let m = state.registry.get(&MemberId("open".into())).await.unwrap();
+        if m.status == MemberStatus::Down {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "sonde périodique → down auto, statut : {:?}",
+            m.status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     // Le profil persisté suit la bascule.
     let p = state
         .store
