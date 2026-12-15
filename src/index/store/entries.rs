@@ -179,8 +179,9 @@ impl IndexStore {
     /// cache par clé pour le lot) + entrées du lot courant. L'entrée elle-même
     /// est exclue des candidats.
     async fn reconcile_batch(&self, entries: &mut [IndexEntry]) -> Result<()> {
-        // 1. Clé de regroupement déterministe ; index du lot par clé normalisée.
-        let mut lot_by_key: HashMap<(String, String), Vec<IndexEntry>> = HashMap::new();
+        // 1. Clé de regroupement déterministe ; index du lot par clé normalisée
+        //    (kind en tête : un album n'est jamais candidat d'un morceau, ADR 0002).
+        let mut lot_by_key: HashMap<(EntryKind, String, String), Vec<IndexEntry>> = HashMap::new();
         for e in entries.iter_mut() {
             if let Some(mbid) = &e.mbid {
                 e.entry_key = reconcile::mbid_entry_key(mbid);
@@ -190,25 +191,29 @@ impl IndexStore {
                 e.entry_key = reconcile::heuristic_entry_key(&e.title, &e.artist, e.year);
             }
             let key = (
+                e.kind,
                 reconcile::normalize_text(&e.title),
                 reconcile::normalize_text(&e.artist),
             );
             lot_by_key.entry(key).or_default().push(e.clone());
         }
         // 2. Entrées sans MBID : meilleur score contre les candidats.
-        let mut base_cache: HashMap<(String, String), Vec<IndexEntry>> = HashMap::new();
+        let mut base_cache: HashMap<(EntryKind, String, String), Vec<IndexEntry>> = HashMap::new();
         for e in entries.iter_mut() {
             if e.mbid.is_some() {
                 continue;
             }
             let key = (
+                e.kind,
                 reconcile::normalize_text(&e.title),
                 reconcile::normalize_text(&e.artist),
             );
             let base_cands = match base_cache.entry(key.clone()) {
                 Entry::Occupied(o) => o.get().clone(),
                 Entry::Vacant(v) => {
-                    let c = self.find_heuristic_candidates(&key.0, &key.1, 50).await?;
+                    let c = self
+                        .find_heuristic_candidates(key.0, &key.1, &key.2, 50)
+                        .await?;
                     v.insert(c).clone()
                 }
             };
@@ -334,11 +339,15 @@ impl IndexStore {
     /// `(title_norm, artist_norm, year)` (ADR 0002 option 2).
     pub async fn find_heuristic_candidates(
         &self,
+        kind: EntryKind,
         title_norm: &str,
         artist_norm: &str,
         limit: i64,
     ) -> Result<Vec<IndexEntry>> {
+        // Filtre aligné sur l'index (kind, title_norm, artist_norm, year) :
+        // sans `kind` en tête, SQLite balaierait toute la table à chaque appel.
         let rows = index_entry::Entity::find()
+            .filter(index_entry::Column::Kind.eq(kind_str(kind)))
             .filter(index_entry::Column::TitleNorm.eq(title_norm))
             .filter(index_entry::Column::ArtistNorm.eq(artist_norm))
             .limit(limit as u64)

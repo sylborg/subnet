@@ -29,7 +29,7 @@ impl MatchStatus {
 /// d'occurrences, pas seulement des morceaux — la facade sert le browse
 /// (`getArtists`/`getAlbumList*`/`getArtist`/`getAlbum`) depuis l'index seul
 /// (issue #14 / D2, architecture §2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntryKind {
     Artist,

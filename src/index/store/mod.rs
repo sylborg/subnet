@@ -341,6 +341,52 @@ mod tests {
         assert!(fa.score.is_some_and(|s| s >= 0.99));
     }
 
+    /// Album et morceau éponymes du même artiste, sans MBID : ce sont deux
+    /// entités distinctes, jamais candidates l'une de l'autre (ADR 0002 :
+    /// fallback heuristique par `kind`).
+    fn album_et_morceau_eponymes() -> (IndexEntry, IndexEntry) {
+        let mk = |kind, local: &str| IndexEntry {
+            kind,
+            mbid: None,
+            local_id: LocalId(local.into()),
+            title: "Love Song".into(),
+            artist: "Artiste A".into(),
+            ..entry("nas", "x")
+        };
+        (mk(EntryKind::Album, "al-1"), mk(EntryKind::Track, "tr-1"))
+    }
+
+    async fn score_of(store: &IndexStore, local: &str) -> Option<f64> {
+        store
+            .find_by_composed(&ComposedId::new(
+                MemberId("nas".into()),
+                LocalId(local.into()),
+            ))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .score
+    }
+
+    #[tokio::test]
+    async fn candidat_heuristique_en_base_limite_au_meme_kind() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let (album, track) = album_et_morceau_eponymes();
+        store.upsert_batch(&[album], "scan-1").await.unwrap();
+        store.upsert_batch(&[track], "scan-1").await.unwrap();
+        assert_eq!(score_of(&store, "tr-1").await, None, "album non candidat");
+    }
+
+    #[tokio::test]
+    async fn candidat_heuristique_intra_lot_limite_au_meme_kind() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let (album, track) = album_et_morceau_eponymes();
+        store.upsert_batch(&[album, track], "scan-1").await.unwrap();
+        assert_eq!(score_of(&store, "tr-1").await, None, "album non candidat");
+        assert_eq!(score_of(&store, "al-1").await, None, "morceau non candidat");
+    }
+
     /// Un segment hors schéma (ici '.' dans l'id local) n'est jamais écrit.
     #[tokio::test]
     async fn upsert_rejette_un_segment_invalide() {
