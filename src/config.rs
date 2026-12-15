@@ -71,6 +71,22 @@ pub struct UserConfig {
     /// apiKey OpenSubsonic (alternative au mot de passe).
     #[serde(default)]
     pub api_key: Option<String>,
+    /// **Bibliothèque de rattachement** (issue #76 / E5, modèle tranché par
+    /// #75) : id d'un membre du manifeste — la bibliothèque « fait foi » de
+    /// l'utilisateur pour les écritures et la lecture de son état. Optionnel
+    /// : sans `home_member`, l'utilisateur est en lecture seule.
+    #[serde(default)]
+    pub home_member: Option<String>,
+    /// Nom du compte de l'utilisateur **sur** sa bibliothèque de rattachement
+    /// (défaut : `name`). Utilisé avec `home_credential`.
+    #[serde(default)]
+    pub home_user: Option<String>,
+    /// Credential **délégué** de l'utilisateur sur sa bibliothèque de
+    /// rattachement : apiKey ou mot de passe de *son* compte sur ce membre,
+    /// résolu depuis l'environnement au chargement (jamais en clair, comme
+    /// les comptes de service, issue #5). Requis si `home_member` est posé.
+    #[serde(default)]
+    pub home_credential: Option<crate::registry::manifest::CredentialRef>,
 }
 
 fn default_manifest_path() -> String {
@@ -144,6 +160,35 @@ impl Config {
                     "utilisateur '{}' : au moins un credential requis (password ou api_key)",
                     u.name
                 )));
+            }
+            // Issue #76 (E5) : bibliothèque de rattachement + credential délégué.
+            if let Some(home) = &u.home_member {
+                let id = crate::domain::MemberId(home.clone());
+                if !id.is_valid_segment() {
+                    return Err(Error::Config(format!(
+                        "utilisateur '{}' : home_member '{home}' invalide (segment non vide, sans '.' ni espace)",
+                        u.name
+                    )));
+                }
+                if u.home_credential.is_none() {
+                    return Err(Error::Config(format!(
+                        "utilisateur '{}' : home_member '{home}' exige home_credential (référence env, jamais de secret en clair)",
+                        u.name
+                    )));
+                }
+            } else if u.home_credential.is_some() {
+                return Err(Error::Config(format!(
+                    "utilisateur '{}' : home_credential sans home_member",
+                    u.name
+                )));
+            }
+            if let Some(hu) = &u.home_user {
+                if hu.trim().is_empty() || hu.contains('.') || hu.contains(' ') {
+                    return Err(Error::Config(format!(
+                        "utilisateur '{}' : home_user '{hu}' invalide (non vide, sans '.' ni espace)",
+                        u.name
+                    )));
+                }
             }
         }
         // Issue #11 (C3) : la politique de sélection est validée au chargement

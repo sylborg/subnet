@@ -65,6 +65,13 @@ scan_interval_secs = 3600
 name = "alice"
 password = "change-me"
 # api_key = "..."           # alternative à password
+# Bibliothèque de rattachement (issue #76 / E5) : membre du manifeste sur
+# lequel alice a SON compte (écritures + état utilisateur). Optionnel :
+# sans home_member, lecture seule. Le credential délégué est résolu depuis
+# l'environnement, jamais en clair :
+# home_member = "navidrome-maison"
+# home_user = "alice"        # compte d'alice SUR ce membre (défaut: name)
+# home_credential = { type = "api_key", env = "SUBNET_HOME_ALICE_NAS_API_KEY" }
 
 [[users]]
 name = "bob"

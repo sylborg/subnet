@@ -41,7 +41,15 @@ impl AppState {
         let resolved = signed.resolve_members()?;
         let timeout = Duration::from_secs(config.member_request_timeout_secs);
         let registry = Arc::new(Registry::from_resolved(signed, &resolved, timeout)?);
-        let identity = Arc::new(IdentityManager::from_resolved(&config.users, &resolved));
+        // Issue #76 (E5) : bibliothèques de rattachement des utilisateurs —
+        // home_member doit être un membre du manifeste vérifié (rejet au
+        // chargement sinon), credential délégué résolu depuis l'env.
+        let homes = crate::identity::resolve_home_accounts(&config.users, &resolved)?;
+        let identity = Arc::new(IdentityManager::from_resolved(
+            &config.users,
+            &resolved,
+            &homes,
+        ));
         let store = IndexStore::connect(&config.database_url).await?;
         store.migrate().await?;
         // Issue #54 (C7, invariant §5 « pas d'orphelines ») : au démarrage,

@@ -63,16 +63,25 @@ fn test_config_with(member_url: &str, transport: Transport, credential: Credenti
             name: "alice".to_string(),
             password: Some(ALICE_PASS.to_string()),
             api_key: None,
+            home_member: None,
+            home_user: None,
+            home_credential: None,
         },
         UserConfig {
             name: "bob".to_string(),
             password: Some(BOB_PASS.to_string()),
             api_key: None,
+            home_member: None,
+            home_user: None,
+            home_credential: None,
         },
         UserConfig {
             name: "carol".to_string(),
             password: None,
             api_key: Some(CAROL_API_KEY.to_string()),
+            home_member: None,
+            home_user: None,
+            home_credential: None,
         },
     ];
     cfg
