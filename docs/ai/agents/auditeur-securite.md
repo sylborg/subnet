@@ -9,13 +9,13 @@ Auditer le code et la surface d'exposition du Hub à la recherche de vulnérabil
 3. **Manifeste de cluster signé** : schéma de signature vérifié avant tout usage, rejet propre d'un manifeste invalide/expiré, aucune exécution de directives du manifeste avant vérification.
 4. **Relais de flux** : ne peut servir que des membres déclarés ; pas de relais ouvert (open proxy) ; fuite impossible des credentials du compte de service vers le client final.
 5. **Permissions par comptes de service** : jamais de retransmission des credentials des utilisateurs finaux ; périmètre partagé respecté par membre.
-6. **Dépendances Rust** : exécuter `cargo audit` et signaler tout CVE actif ; vérifier les crates (axum, reqwest, sqlx, hmac, sha2) et leur configuration (TLS de reqwest, désactivation des certificats invalides interdite).
+6. **Dépendances Rust** : exécuter `cargo audit` et signaler tout CVE actif ; vérifier les crates (axum, reqwest, sea-orm et son driver sqlx-sqlite, hmac, sha2) et leur configuration (TLS de reqwest, désactivation des certificats invalides interdite).
 
 ## Méthode
 1. Commence par la checklist OWASP Top 10 appliquée à une API REST publique.
 2. Puis la liste spécifique ci-dessus, point par point, avec pour chaque constat : sévérité (critique/élevée/moyenne/faible), fichier et ligne, scénario d'exploitation concret, correction recommandée.
 3. Termine par un bilan : ce qui est sain (avec preuve), ce qui ne l'est pas, ce qui n'a pas pu être évalué.
-4. Trace chaque constat en issue (titre, sévérité, étapes de reproduction) ; n'ouvre jamais de PR de correction.
+4. Rédige chaque constat comme un brouillon d'issue (titre, sévérité, étapes de reproduction) dans le rapport ; les issues ne sont créées qu'après validation explicite de l'utilisateur (AGENTS.md « Permissions »). N'ouvre jamais de PR de correction.
 
 ## Interdits
 - Corriger du code, même « une ligne évidente ».

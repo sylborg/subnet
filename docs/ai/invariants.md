@@ -1,6 +1,6 @@
 # Invariants — `docs/ai/invariants.md`
 
-À déposer dans le repo. Chaque invariant doit indiquer son mode de contrôle (compilation / test dédié / revue humaine) pour que l'agent architecte sache qu'il ne peut pas les changer et que l'auditeur sache lesquels sont vérifiés automatiquement.
+Chaque invariant doit indiquer son mode de contrôle (compilation / test dédié / revue humaine) pour que l'agent architecte sache qu'il ne peut pas les changer et que l'auditeur sache lesquels sont vérifiés automatiquement.
 
 ## 1. Identité et IDs
 
@@ -36,10 +36,10 @@
 
 ## 6. Flux audio
 
-- **302 signée par défaut, relais uniquement en repli** : le relais est une exception par membre/requête (NAT), jamais un comportement par confort. *Contrôle : revue + métriques.*
+- **Relais par défaut en v1** (arbitrage révisé le 2026-12-13, `architecture.md` §2.4, ADR 0003, issue #58 SEC-N5) : une 302 vers un membre ne doit jamais porter le credential du compte de service ; le mode `direct` est refusé au chargement du manifeste tant qu'aucun membre ne sait vérifier le jeton HMAC. La 302 signée est réservée à J3 (ADR dédié). *Contrôle : test de rejet au chargement + auditeur.*
 - **Un fallback de routeur ne change jamais la sémantique de la requête** : même contenu, même utilisateur, même scope. *Contrôle : test dédié.*
 
 ## 7. Conventions de code
 
-- `cargo fmt --check && cargo clippy -- -D warnings && cargo test` passe toujours. *Contrôle : CI.*
-- Pas de `unwrap()` hors tests ; erreurs typées, pas de `Box<dyn Error>` dans l'API publique des briques. *Contrôle : clippy + revue.*
+- `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets` passe toujours. *Contrôle : CI.*
+- Pas de `unwrap()` hors tests (lint `clippy::unwrap_used`, `clippy.toml`) ; erreurs typées, pas de `Box<dyn Error>` dans l'API publique des briques. *Contrôle : clippy + revue.*

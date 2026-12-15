@@ -21,7 +21,7 @@ Décisions tranchées (revue du 2026-12). Ce document est la référence en cas 
 
 ## 3. Invariants (posés dès la v1)
 
-- **IDs composés avec provenance** : `membre.idLocal` (extensible à des chaînes plus longues).
+- **IDs composés avec provenance** : `hub.membre.idLocal` (extensible à des chaînes plus longues).
 - **Manifeste acyclique**, profondeur bornée (~3 max).
 - **Permissions réifiées par compte de service** à chaque niveau ; jamais de retransmission des credentials des utilisateurs finaux. Chaque membre reste maître du périmètre partagé.
 - **Dégradation propre** selon les capacités annoncées par membre. Noyau garanti : API Subsonic 1.13+. Extensions optionnelles (lyrics, transcoding…) exposées par la facade seulement si couvertes.

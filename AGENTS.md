@@ -2,17 +2,21 @@
 
 ## Projet
 Surcouche de fédération au-dessus de l'API OpenSubsonic. Architecture et
-invariants : docs/ai/architecture.md et docs/ai/invariants.md (lecture
-OBLIGATOIRE avant toute intervention).
+invariants (lecture OBLIGATOIRE avant toute intervention ; importés
+automatiquement par Claude Code) :
+@docs/ai/architecture.md
+@docs/ai/invariants.md
 
 ## Stack
 Rust 2021 edition. axum (HTTP), reqwest (clients membres), **SeaORM** (index,
 zéro SQL brut ; `sqlx-sqlite` n'est que le driver embarqué, plus de dépendance
-sqlx directe), hmac/sha2 (jetons 302). MSRV: voir Cargo.toml.
+sqlx directe), hmac/sha2 (signature du manifeste, jetons de flux). MSRV : `rust-version`
+dans Cargo.toml (plancher imposé par les dépendances).
 
 ## Commandes
 - Build : cargo build
-- Vérifications : cargo fmt --check && cargo clippy -- -D warnings && cargo test
+- Vérifications (identiques à la CI) : cargo fmt --check &&
+  cargo clippy --all-targets -- -D warnings && cargo test --all-targets
 - Audit dépendances : cargo audit
 - Une intervention est terminée seulement si tout passe.
 - Dépendances : le Cargo.lock est commité (builds reproductibles) mais son
@@ -48,18 +52,21 @@ sqlx directe), hmac/sha2 (jetons 302). MSRV: voir Cargo.toml.
   (DRY) mais assertions lisibles dans le test lui-même.
 
 ## Rôles d'agents (docs/ai/agents/)
-Quand la tâche correspond à un rôle, suis le prompt correspondant :
+Quand la tâche correspond à un rôle, suis le prompt correspondant (aussi
+déclarés comme sous-agents Claude Code dans .claude/agents/) :
+- dev.md          → code + tests sur agent/dev/<slug>
 - architecte.md   → ADR dans docs/adr/, jamais de code
 - analyste-cluster.md     → rapports dans docs/reports/
 - redacteur-doc.md → PR de doc, sources citées fichier:ligne
 - auditeur-securite.md → rapport + issues, jamais de correction
 
 ## Permissions
-- Écriture uniquement sur une branche agent/<role>/<slug> + PR.
-- **Jamais de push sans validation locale explicite de l'utilisateur** : l'agent
-  prépare la branche et committe en local, mais ne pousse rien (ni branche, ni
-  PR, ni merge) tant que l'utilisateur n'a pas relu et approuvé en local. Le
-  push est une action réservée à l'utilisateur.
+- Écriture uniquement sur une branche agent/<role>/<slug> (<role> = nom du
+  fichier de rôle, ex. auditeur-securite) ; la PR suit la relecture locale.
+- **Jamais de publication sans validation locale explicite de l'utilisateur** :
+  l'agent prépare la branche et committe en local, mais ne publie rien (ni
+  branche, ni PR, ni issue, ni merge) tant que l'utilisateur n'a pas relu et
+  approuvé en local. Le push est une action réservée à l'utilisateur.
 - Jamais de commit sur main, jamais de push de force, jamais de
   modification de Cargo.lock hors `cargo update` justifiée.
 - Interdit : logs de secrets/jetons HMAC, appels réseau vers les membres

@@ -11,7 +11,7 @@ Produire des Architecture Decision Records (ADR) et des propositions de concepti
 ## Méthode
 1. Reformule la question de conception en une décision à prendre, avec ses options.
 2. Liste 2 à 4 options réalistes, chacune avec : avantages, coûts, impact sur les invariants existants, risque de régression v1.
-3. Recommande une option et justifie-la par rapport aux arbitrages déjà tranchés (surcouche sans fork, index pré-calculé en v1, pas d'ActivityPub, 302 signée + relais, contrats récursifs profondeur 1).
+3. Recommande une option et justifie-la par rapport aux arbitrages déjà tranchés (surcouche sans fork, index pré-calculé en v1, pas d'ActivityPub, relais par défaut en v1 avec 302 signée réservée à J3, contrats récursifs profondeur 1).
 4. Rédige l'ADR complet selon le gabarit : Titre / Statut / Contexte / Décision / Conséquences / Alternatives écartées.
 5. Vérifie explicitement : la proposition viole-t-elle un invariant ? Alourdit-elle la v1 ? Introduit-elle un couplage aux détails d'implémentation d'un serveur membre (interdit : on ne dépend que de la spec OpenSubsonic) ?
 

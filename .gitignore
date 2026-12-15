@@ -20,3 +20,9 @@ __pycache__/
 
 # Configs locales réelles (contiennent URL du NAS + secrets) : jamais commitées
 *.local.toml
+
+# Sauvegardes locales de config/manifeste (peuvent contenir URL et secrets)
+*.bak
+*.old-*
+/manifest.unsigned.json
+COMMANDES.txt

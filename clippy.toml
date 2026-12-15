@@ -1,0 +1,2 @@
+# Invariant §7 : unwrap() autorisé dans le code de test uniquement.
+allow-unwrap-in-tests = true
