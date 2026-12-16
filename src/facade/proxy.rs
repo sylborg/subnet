@@ -24,8 +24,9 @@ use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::registry::member::Member;
 
-/// Clés portant un identifiant Subsonic à réécrire en ID composé.
-const ID_KEYS: [&str; 5] = ["id", "parent", "artistId", "albumId", "coverArt"];
+/// Clés portant un identifiant Subsonic à réécrire en ID composé (`current` :
+/// morceau courant de `playQueue`, ADR 0005).
+const ID_KEYS: [&str; 6] = ["id", "parent", "artistId", "albumId", "coverArt", "current"];
 
 /// Paramètres réservés jamais forwardés vers un membre (auth du client final
 /// — y compris `p`, mot de passe clair ou `enc:<hex>` : invariant §3, issue

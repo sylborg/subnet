@@ -820,6 +820,32 @@ const HOME_ENDPOINTS: &[HomeEndpoint] = &[
         id_keys: &["id"],
         no_home: NoHome::Forbidden,
     },
+    // #80 : file de lecture et signets.
+    HomeEndpoint {
+        endpoint: "savePlayQueue",
+        id_keys: &["id", "current"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "getPlayQueue",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({})),
+    },
+    HomeEndpoint {
+        endpoint: "createBookmark",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "getBookmarks",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "bookmarks": {} })),
+    },
+    HomeEndpoint {
+        endpoint: "deleteBookmark",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
 ];
 
 /// Routes `/rest/<endpoint>` et `.view` des [`HOME_ENDPOINTS`].

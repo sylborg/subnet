@@ -90,6 +90,10 @@ struct UserState {
     playlists: Vec<(String, String, Vec<String>)>,
     /// Compteur d'ids de playlist.
     next_playlist: usize,
+    /// File de lecture : (ids, morceau courant, position en ms).
+    play_queue: Option<(Vec<String>, Option<String>, Option<String>)>,
+    /// Signets : (id du morceau, position en ms).
+    bookmarks: Vec<(String, String)>,
 }
 
 impl UserState {
@@ -1076,6 +1080,11 @@ const USER_ENDPOINTS: &[&str] = &[
     "createPlaylist",
     "updatePlaylist",
     "deletePlaylist",
+    "savePlayQueue",
+    "getPlayQueue",
+    "createBookmark",
+    "getBookmarks",
+    "deleteBookmark",
 ];
 
 /// Clés des favoris : paramètre de `star` → clé de `starred2`.
@@ -1210,6 +1219,39 @@ async fn user_call(
             us.playlists.retain(|p| p.0 != id);
             envelope_ok(json!({}))
         }
+        "savePlayQueue" => {
+            us.play_queue = Some((
+                values("id"),
+                params.get("current").cloned(),
+                params.get("position").cloned(),
+            ));
+            envelope_ok(json!({}))
+        }
+        "getPlayQueue" => match &us.play_queue {
+            Some((ids, current, position)) => envelope_ok(json!({ "playQueue": {
+                "entry": ids.iter().map(|id| user_entry(id)).collect::<Vec<_>>(),
+                "current": current,
+                "position": position.as_deref().and_then(|p| p.parse::<i64>().ok()),
+                "username": "stub",
+            }})),
+            None => envelope_ok(json!({})),
+        },
+        "createBookmark" | "deleteBookmark" => {
+            let id = params.get("id").cloned().unwrap_or_default();
+            us.bookmarks.retain(|b| b.0 != id);
+            if endpoint == "createBookmark" {
+                let position = params.get("position").cloned().unwrap_or_default();
+                us.bookmarks.push((id, position));
+            }
+            envelope_ok(json!({}))
+        }
+        "getBookmarks" => envelope_ok(json!({ "bookmarks": {
+            "bookmark": us.bookmarks.iter().map(|(id, position)| json!({
+                "position": position.parse::<i64>().unwrap_or(0),
+                "username": "stub",
+                "entry": user_entry(id),
+            })).collect::<Vec<_>>()
+        }})),
         "getNowPlaying" => envelope_ok(json!({
             "nowPlaying": { "entry": us.now_playing.iter().map(|id| user_entry(id)).collect::<Vec<_>>() }
         })),

@@ -416,7 +416,7 @@ async fn endpoints_hors_perimetre_repondent_proprement() {
         "getShares",
         "getPodcasts",
         "jukeboxControl",
-        "getBookmarks",
+        "getInternetRadioStations",
     ] {
         let (status, body): (u16, Value) = get_json_status(&http, &rest(&hub, ep, "")).await;
         assert_eq!(status, 501, "{ep}");
