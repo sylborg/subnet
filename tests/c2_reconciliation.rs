@@ -146,6 +146,7 @@ async fn match_heuristique_faible_marque_weak_match_avec_score() {
         match_status: MatchStatus::Heuristic,
         entry_key: String::new(),
         score: None,
+        media: Default::default(),
     };
 
     // Entrée isolée (aucun candidat) : mode dégradé nominal, pas de score.

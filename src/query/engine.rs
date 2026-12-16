@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 use crate::index::model::{EntryKind, IndexEntry};
@@ -206,18 +207,56 @@ impl QueryEngine {
         Ok(artists)
     }
 
-    /// `getAlbumList` / `getAlbumList2` (issue #14 / D2) : albums du cluster,
-    /// dédoublonnés par groupe de réconciliation, triés par
-    /// `(artiste, nom)` (les autres critères de tri sont ramenés à celui-ci
-    /// en v1).
-    pub async fn list_albums(&self) -> Result<Vec<IndexEntry>> {
+    /// `getAlbumList` / `getAlbumList2` : albums du cluster, dédoublonnés par
+    /// groupe de réconciliation, ordonnés selon `list_type` :
+    ///
+    /// - `random` : mélange seedé (`seed` injecté, comme `getRandomSongs`) ;
+    /// - `newest` : date d'ajout (`created`) décroissante, inconnue en dernier ;
+    /// - `alphabeticalByName` / `alphabeticalByArtist` ;
+    /// - `byYear` : années de `from_year` à `to_year` inclusives, ordre
+    ///   décroissant si `from_year > to_year` (spec) ; album sans année exclu ;
+    /// - `byGenre`, `recent`, `frequent`, `highest`, `starred` : liste vide.
+    ///   Le Hub n'indexe ni genre ni historique d'écoute ou favoris (les
+    ///   `scrobble` sont acquittés sans être stockés) : une liste vide est
+    ///   honnête, la même liste sous un autre nom ne l'est pas.
+    pub async fn album_list(
+        &self,
+        list_type: AlbumListType,
+        from_year: Option<i64>,
+        to_year: Option<i64>,
+        seed: u64,
+    ) -> Result<Vec<IndexEntry>> {
         let mut albums = self.representatives_of_kind(EntryKind::Album).await?;
+        // Ordre de base déterministe ; les tris suivants sont stables.
         albums.sort_by(|a, b| {
             a.artist
                 .to_lowercase()
                 .cmp(&b.artist.to_lowercase())
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
+        match list_type {
+            AlbumListType::AlphabeticalByArtist => {}
+            AlbumListType::AlphabeticalByName => albums.sort_by_key(|a| a.title.to_lowercase()),
+            AlbumListType::Random => shuffle(&mut albums, seed),
+            AlbumListType::Newest => {
+                albums.sort_by(|a, b| b.media.created.cmp(&a.media.created));
+            }
+            AlbumListType::ByYear => {
+                let from = from_year.unwrap_or(i64::MIN);
+                let to = to_year.unwrap_or(i64::MAX);
+                let (lo, hi) = (from.min(to), from.max(to));
+                albums.retain(|a| a.year.is_some_and(|y| (lo..=hi).contains(&y)));
+                albums.sort_by_key(|a| a.year);
+                if from > to {
+                    albums.reverse();
+                }
+            }
+            AlbumListType::ByGenre
+            | AlbumListType::Recent
+            | AlbumListType::Frequent
+            | AlbumListType::Highest
+            | AlbumListType::Starred => albums.clear(),
+        }
         Ok(albums)
     }
 
@@ -251,10 +290,17 @@ impl QueryEngine {
                     .await?,
             );
         }
+        // Le dédoublonnage ne fusionne que des copies d'un même contenu sur
+        // des membres (ou des dossiers) différents : les occurrences d'un
+        // groupe qui partagent le parent local de la représentative sont des
+        // enfants distincts (ex. plusieurs pistes « Untitled » d'un album,
+        // même titre/artiste/année) et restent toutes exposées.
         let mut reps = Vec::new();
         for g in group_by_entry_key(children) {
-            if let Some(rep) = self.display_source(g.occurrences).await {
-                reps.push(rep);
+            if let Some(rep) = self.display_source(g.occurrences.clone()).await {
+                reps.extend(g.occurrences.into_iter().filter(|e| {
+                    e.member == rep.member && e.parent_local_id == rep.parent_local_id
+                }));
             }
         }
         Ok(Some((parent, reps)))
@@ -284,7 +330,8 @@ impl QueryEngine {
 
     /// `getAlbum?id=<id composé>` (issue #14 / D2) : l'album (occurrence
     /// représentative) + ses morceaux sur **tout le cluster**,
-    /// dédoublonnés, triés par id local (ordre du membre).
+    /// dédoublonnés, triés par disque puis numéro de piste (disque absent =
+    /// 1, piste absente en fin de disque), puis titre.
     /// `None` si l'id est inconnu de l'index ou ne désigne pas un album.
     pub async fn album_songs(
         &self,
@@ -296,7 +343,13 @@ impl QueryEngine {
         else {
             return Ok(None);
         };
-        songs.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
+        songs.sort_by_key(|e| {
+            (
+                e.media.disc.unwrap_or(1),
+                e.media.track.unwrap_or(i64::MAX),
+                e.title.to_lowercase(),
+            )
+        });
         Ok(Some((album, songs)))
     }
 
@@ -411,6 +464,7 @@ mod tests {
             match_status: MatchStatus::Heuristic,
             entry_key: format!("heur:{}", title.to_lowercase()),
             score: None,
+            media: Default::default(),
         }
     }
 

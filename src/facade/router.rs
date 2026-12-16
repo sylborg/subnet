@@ -22,6 +22,7 @@ use rand_core::RngCore;
 use serde_json::{json, Value};
 
 use crate::app::AppState;
+use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
@@ -260,7 +261,9 @@ async fn get_license() -> Json<Value> {
 /// Route `/rest/*` inconnue : réponse Subsonic JSON propre
 /// (`status:"failed"`, code 0, HTTP 501) — jamais le 404 HTML d'axum,
 /// que les clients Subsonic ne savent pas parser ("réplique incomprise").
-async fn rest_unknown() -> Response {
+async fn rest_unknown(OriginalUri(uri): OriginalUri) -> Response {
+    // Chemin seul : la query porte les credentials (`t`/`s`/`apiKey`).
+    tracing::info!(path = %uri.path(), "endpoint non exposé par la facade");
     Error::NotImplemented("endpoint non exposé par la facade du Hub (v1)").into_response()
 }
 
@@ -306,10 +309,10 @@ async fn get_artist(
     }
 }
 
-/// `getAlbumList` / `getAlbumList2` : servis depuis l'index global
-/// (issue #14 / D2) — albums du cluster dédoublonnés, IDs composés.
-/// `type=alphabeticalByName` trie par nom ; les autres critères sont
-/// ramenés au tri `(artiste, nom)` en v1. Pagination `size`/`offset`.
+/// `getAlbumList` / `getAlbumList2` : servi depuis l'index, ordonné selon
+/// `type` (voir [`crate::query::engine::QueryEngine::album_list`]), paginé
+/// par `size` (défaut 10, max 500, spec) et `offset`. `type` absent ou
+/// inconnu → erreur code 10 (paramètre requis par la spec).
 async fn get_album_list(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -326,31 +329,27 @@ async fn get_album_list(
     } else {
         "albumList"
     };
-    let mut albums = state.query.list_albums().await?;
-    if params.get("type").map(String::as_str) == Some("alphabeticalByName") {
-        albums.sort_by(|a, b| {
-            a.title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| {
-                    a.composed_id()
-                        .to_string()
-                        .cmp(&b.composed_id().to_string())
-                })
-        });
-    }
-    // Pagination size/offset (comme getAlbumList2 côté membre).
+    let raw_type = params.get("type").map(String::as_str).unwrap_or_default();
+    let list_type = AlbumListType::parse(raw_type)
+        .ok_or_else(|| Error::BadRequest(format!("paramètre 'type' invalide : '{raw_type}'")))?;
+    let int = |k: &str| params.get(k).and_then(|v| v.parse::<i64>().ok());
+    let albums = state
+        .query
+        .album_list(list_type, int("fromYear"), int("toYear"), random_seed())
+        .await?;
+    let size = params
+        .get("size")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(10)
+        .min(500);
     let offset = params
         .get("offset")
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0)
-        .min(albums.len());
-    let end = match params.get("size").and_then(|v| v.parse::<usize>().ok()) {
-        Some(size) => (offset + size).min(albums.len()),
-        None => albums.len(),
-    };
-    let page: Vec<Value> = albums[offset..end]
+        .unwrap_or(0);
+    let page: Vec<Value> = albums
         .iter()
+        .skip(offset)
+        .take(size)
         .map(from_index::album_json)
         .collect();
     Ok(Json(subsonic::ok(json!({ key: { "album": page } }))))
@@ -662,6 +661,14 @@ async fn pick_target(state: &AppState, composed: &ComposedId) -> ComposedId {
     }
 }
 
+/// Seed des tirages aléatoires (`random`), depuis `OsRng` ; le moteur prend
+/// le seed en paramètre pour rester déterministe en test.
+fn random_seed() -> u64 {
+    let mut seed = [0u8; 8];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    u64::from_le_bytes(seed)
+}
+
 /// Paramètre `id` de la requête, parsé en ID composé.
 fn requested_id(params: &HashMap<String, String>) -> Result<ComposedId> {
     let id = params
@@ -723,12 +730,9 @@ async fn get_random_songs(
         .max(1);
     let from_year = params.get("fromYear").and_then(|v| v.parse::<i64>().ok());
     let to_year = params.get("toYear").and_then(|v| v.parse::<i64>().ok());
-    // Aléa : seedé depuis OsRng en production (injecté dans les tests du moteur).
-    let mut seed = [0u8; 8];
-    rand_core::OsRng.fill_bytes(&mut seed);
     let songs = state
         .query
-        .random_songs(size, from_year, to_year, u64::from_le_bytes(seed))
+        .random_songs(size, from_year, to_year, random_seed())
         .await?;
     Ok(Json(subsonic::ok(json!({
         "randomSongs": {
