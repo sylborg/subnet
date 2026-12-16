@@ -105,6 +105,38 @@ impl IntoResponse for Error {
                 )
             }
         };
-        (status, axum::Json(subsonic::failed(code, &client_message))).into_response()
+        let mut resp =
+            (status, axum::Json(subsonic::failed(code, &client_message))).into_response();
+        resp.extensions_mut().insert(FailedRequest {
+            code,
+            detail: client_message,
+        });
+        resp
+    }
+}
+
+/// Refus renvoyé au client (code et message Subsonic, déjà assainis), joint
+/// à la réponse pour être tracé avec le chemin de la requête.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedRequest {
+    pub code: i64,
+    pub detail: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_refus_est_joint_a_la_reponse_pour_la_trace() {
+        let resp = Error::Forbidden("lecture seule".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            resp.extensions().get::<FailedRequest>(),
+            Some(&FailedRequest {
+                code: 50,
+                detail: "non autorisé : lecture seule".into()
+            })
+        );
     }
 }
