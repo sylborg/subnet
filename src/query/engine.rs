@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::client::models::AlbumListType;
-use crate::domain::{ComposedId, MemberId, MusicBrainzId};
+use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 use crate::index::model::{EntryKind, IndexEntry};
 use crate::index::reconcile::{group_by_entry_key, ContentGroup};
@@ -175,6 +175,21 @@ impl QueryEngine {
                 .unwrap_or(usize::MAX)
         });
         occ.into_iter().next()
+    }
+
+    /// Nombre de morceaux par album, clé `(member, parent_local_id)`, lu en
+    /// une passe sur les entrées `track` de l'index (lecture seule) : alimente
+    /// `songCount` des listes d'albums (`getAlbumList*`, `getArtist`,
+    /// `search3`) comme `getAlbum` le fait pour son album.
+    pub async fn track_counts_by_parent(&self) -> Result<HashMap<(MemberId, LocalId), i64>> {
+        let tracks = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
+        let mut counts: HashMap<(MemberId, LocalId), i64> = HashMap::new();
+        for t in tracks {
+            if let Some(p) = &t.parent_local_id {
+                *counts.entry((t.member.clone(), p.clone())).or_default() += 1;
+            }
+        }
+        Ok(counts)
     }
 
     /// Occurrences représentatives d'un `kind` entier, dédoublonnées par
