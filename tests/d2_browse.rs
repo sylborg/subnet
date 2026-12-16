@@ -491,3 +491,30 @@ async fn les_listes_d_albums_exposent_song_count() {
     assert_eq!(count("Album Un"), 3, "search3");
     assert_eq!(count("Album Deux"), 2, "search3");
 }
+
+/// `getAlbum(id)` ne sert que les morceaux des occurrences de **cet** album :
+/// si un autre album du même membre partage la clé de réconciliation (même
+/// titre/artiste/année normalisés), ses morceaux ne doivent pas se mélanger
+/// dans la page album (bug Substreamer : morceaux d'un autre album affichés
+/// chez l'album demandé).
+#[tokio::test]
+async fn get_album_ne_melange_pas_les_morceaux_d_un_autre_album_du_groupe() {
+    let entries = vec![
+        entry(EntryKind::Album, "al-1", Some("ar-1"), "Album X"),
+        // Même titre/artiste/année que al-1 → même entry_key (groupe partagé).
+        entry(EntryKind::Album, "al-2", Some("ar-1"), "Album X"),
+        entry(EntryKind::Track, "so-9", Some("al-1"), "Song"),
+        // Même morceau (même clé), mais parent = l'autre album du groupe.
+        entry(EntryKind::Track, "so-1", Some("al-2"), "Song"),
+    ];
+    let (hub, _state) = hub_avec_index("d2-melange", &entries).await;
+    let body = get_json(&http_no_redirect(), &rest(&hub, "getAlbum", "id=m1.al-1")).await;
+    let album = &body["subsonic-response"]["album"];
+    assert_eq!(album["id"], "m1.al-1");
+    assert_eq!(
+        titres(&album["song"]),
+        vec!["m1.so-9"],
+        "seul le morceau dont le parent est al-1"
+    );
+    assert_eq!(album["songCount"], 1);
+}
