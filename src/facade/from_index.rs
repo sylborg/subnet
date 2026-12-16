@@ -55,8 +55,10 @@ pub fn artist_json(e: &IndexEntry, album_count: Option<i64>) -> Value {
     v
 }
 
-/// Album (`AlbumID3`) : `artistId` = parent local (artiste) composé.
-pub fn album_json(e: &IndexEntry) -> Value {
+/// Album (`AlbumID3`) : `artistId` = parent local (artiste) composé ;
+/// `songCount` posé quand connu (nombre de morceaux de l'album, lu dans
+/// l'index) — les clients affichent « 0 morceaux » quand le champ manque.
+pub fn album_json(e: &IndexEntry, song_count: Option<i64>) -> Value {
     let id = composed(&e.member, &e.local_id);
     let mut v = json!({
         "id": id,
@@ -64,6 +66,9 @@ pub fn album_json(e: &IndexEntry) -> Value {
         "artist": e.artist,
         "coverArt": id,
     });
+    if let Some(n) = song_count {
+        v["songCount"] = json!(n);
+    }
     if let Some(parent) = &e.parent_local_id {
         v["artistId"] = json!(composed(&e.member, parent));
     }
@@ -163,11 +168,13 @@ mod tests {
     #[test]
     fn album_json_artist_id_composé() {
         let e = entry(EntryKind::Album, "al-1", "Album Un", Some("ar-1"));
-        let v = album_json(&e);
+        let v = album_json(&e, Some(3));
         assert_eq!(v["id"], "nas.al-1");
         assert_eq!(v["name"], "Album Un");
         assert_eq!(v["artistId"], "nas.ar-1");
         assert_eq!(v["coverArt"], "nas.al-1");
+        assert_eq!(v["songCount"], 3);
+        assert!(album_json(&e, None).get("songCount").is_none());
     }
 
     #[test]

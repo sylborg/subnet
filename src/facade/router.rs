@@ -26,7 +26,7 @@ use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
-use crate::index::model::{EntryKind, ScanStatus};
+use crate::index::model::{EntryKind, IndexEntry, ScanStatus};
 use crate::registry::member::Member;
 
 use super::from_index;
@@ -302,9 +302,16 @@ async fn get_artist(
     let id = requested_id(&params)?;
     match state.query.artist_albums(&id).await? {
         Some((artist, albums)) => {
+            let counts = state.query.track_counts_by_parent().await?;
+            let song_count =
+                |a: &IndexEntry| counts.get(&(a.member.clone(), a.local_id.clone())).copied();
             let mut a = from_index::artist_json(&artist, Some(albums.len() as i64));
-            a["album"] =
-                serde_json::Value::Array(albums.iter().map(from_index::album_json).collect());
+            a["album"] = serde_json::Value::Array(
+                albums
+                    .iter()
+                    .map(|al| from_index::album_json(al, song_count(al)))
+                    .collect(),
+            );
             Ok(Json(subsonic::ok(json!({ "artist": a }))))
         }
         None => Err(Error::DataNotFound(format!(
@@ -350,11 +357,17 @@ async fn get_album_list(
         .get("offset")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
+    let counts = state.query.track_counts_by_parent().await?;
     let page: Vec<Value> = albums
         .iter()
         .skip(offset)
         .take(size)
-        .map(from_index::album_json)
+        .map(|a| {
+            from_index::album_json(
+                a,
+                counts.get(&(a.member.clone(), a.local_id.clone())).copied(),
+            )
+        })
         .collect();
     Ok(Json(subsonic::ok(json!({ key: { "album": page } }))))
 }
@@ -369,8 +382,7 @@ async fn get_album(
     let id = requested_id(&params)?;
     match state.query.album_songs(&id).await? {
         Some((album, songs)) => {
-            let mut a = from_index::album_json(&album);
-            a["songCount"] = json!(songs.len());
+            let mut a = from_index::album_json(&album, Some(songs.len() as i64));
             a["song"] = serde_json::Value::Array(songs.iter().map(from_index::song_json).collect());
             Ok(Json(subsonic::ok(json!({ "album": a }))))
         }
@@ -406,10 +418,11 @@ async fn search3(
             count("songCount"),
         )
         .await?;
+    let counts = state.query.track_counts_by_parent().await?;
     Ok(Json(subsonic::ok(json!({
         "searchResult3": {
             "artist": res.artists.iter().map(|e| from_index::artist_json(e, None)).collect::<Vec<_>>(),
-            "album": res.albums.iter().map(from_index::album_json).collect::<Vec<_>>(),
+            "album": res.albums.iter().map(|a| from_index::album_json(a, counts.get(&(a.member.clone(), a.local_id.clone())).copied())).collect::<Vec<_>>(),
             "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
         }
     }))))

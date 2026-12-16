@@ -422,3 +422,72 @@ async fn get_album_list2_random_renvoie_10_albums_distincts_par_defaut() {
     assert_eq!(ids.len(), 10, "albums distincts");
     assert!(ids.iter().all(|id| id.starts_with("m1.al-")));
 }
+
+/// Les listes d'albums (`getAlbumList2`, `getArtist`, `search3`) exposent
+/// `songCount` comme `getAlbum` — sinon les clients affichent « 0 morceaux »
+/// alors que l'album en contient (bug remonté sur Substreamer : « Amnesiac »
+/// à 0 morceaux dans la liste, morceaux visibles en cliquant dessus).
+#[tokio::test]
+async fn les_listes_d_albums_exposent_song_count() {
+    let entries = vec![
+        entry(EntryKind::Artist, "ar-1", None, "Artiste X"),
+        entry(EntryKind::Album, "al-1", Some("ar-1"), "Album Un"),
+        entry(EntryKind::Album, "al-2", Some("ar-1"), "Album Deux"),
+        entry(EntryKind::Track, "s1", Some("al-1"), "Un"),
+        entry(EntryKind::Track, "s2", Some("al-1"), "Deux"),
+        entry(EntryKind::Track, "s3", Some("al-1"), "Trois"),
+        entry(EntryKind::Track, "s4", Some("al-2"), "Quatre"),
+        entry(EntryKind::Track, "s5", Some("al-2"), "Cinq"),
+    ];
+    let (hub, _state) = hub_avec_index("d2-songcount", &entries).await;
+    let http = http_no_redirect();
+
+    let body = get_json(
+        &http,
+        &rest(&hub, "getAlbumList2", "type=alphabeticalByName&size=10"),
+    )
+    .await;
+    let albums = body["subsonic-response"]["albumList2"]["album"]
+        .as_array()
+        .unwrap();
+    let count = |name: &str| {
+        albums
+            .iter()
+            .find(|a| a["name"] == name)
+            .unwrap_or_else(|| panic!("album {name} absent"))["songCount"]
+            .as_i64()
+            .unwrap_or(-1)
+    };
+    assert_eq!(count("Album Un"), 3, "getAlbumList2");
+    assert_eq!(count("Album Deux"), 2, "getAlbumList2");
+
+    let body = get_json(&http, &rest(&hub, "getArtist", "id=m1.ar-1")).await;
+    let albums = body["subsonic-response"]["artist"]["album"]
+        .as_array()
+        .unwrap();
+    let count = |name: &str| {
+        albums
+            .iter()
+            .find(|a| a["name"] == name)
+            .unwrap_or_else(|| panic!("album {name} absent"))["songCount"]
+            .as_i64()
+            .unwrap_or(-1)
+    };
+    assert_eq!(count("Album Un"), 3, "getArtist");
+    assert_eq!(count("Album Deux"), 2, "getArtist");
+
+    let body = get_json(&http, &rest(&hub, "search3", "query=Album")).await;
+    let albums = body["subsonic-response"]["searchResult3"]["album"]
+        .as_array()
+        .unwrap();
+    let count = |name: &str| {
+        albums
+            .iter()
+            .find(|a| a["name"] == name)
+            .unwrap_or_else(|| panic!("album {name} absent"))["songCount"]
+            .as_i64()
+            .unwrap_or(-1)
+    };
+    assert_eq!(count("Album Un"), 3, "search3");
+    assert_eq!(count("Album Deux"), 2, "search3");
+}
