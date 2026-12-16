@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::app::AppState;
 use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, MemberId};
-use crate::error::{Error, Result};
+use crate::error::{Error, FailedRequest, Result};
 use crate::identity::HubUser;
 use crate::index::model::{EntryKind, IndexEntry, ScanStatus};
 use crate::registry::member::Member;
@@ -107,11 +107,30 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // formPost : appliqué après (donc autour de) require_auth, pour que
         // les credentials passés dans le corps soient vus par l'auth.
-        .layer(middleware::from_fn(form_post_to_query));
+        .layer(middleware::from_fn(form_post_to_query))
+        .layer(middleware::from_fn(log_refusals));
     Router::new()
         .merge(api)
         .route("/notify", post(notify))
         .with_state(state)
+}
+
+/// Trace chaque requête `/rest/*` refusée (authentification, paramètre,
+/// écriture interdite, route inconnue…) : chemin, statut HTTP, code et
+/// message Subsonic. Jamais la query, qui porte les credentials.
+async fn log_refusals(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let resp = next.run(req).await;
+    if let Some(f) = resp.extensions().get::<FailedRequest>() {
+        tracing::info!(
+            path,
+            status = resp.status().as_u16(),
+            code = f.code,
+            detail = %f.detail,
+            "requête refusée"
+        );
+    }
+    resp
 }
 
 /// Route `/rest/*` : GET, ou POST pour l'extension OpenSubsonic `formPost`
@@ -265,9 +284,7 @@ async fn get_license() -> Json<Value> {
 /// Route `/rest/*` inconnue : réponse Subsonic JSON propre
 /// (`status:"failed"`, code 0, HTTP 501) — jamais le 404 HTML d'axum,
 /// que les clients Subsonic ne savent pas parser ("réplique incomprise").
-async fn rest_unknown(OriginalUri(uri): OriginalUri) -> Response {
-    // Chemin seul : la query porte les credentials (`t`/`s`/`apiKey`).
-    tracing::info!(path = %uri.path(), "endpoint non exposé par la facade");
+async fn rest_unknown() -> Response {
     Error::NotImplemented("endpoint non exposé par la facade du Hub (v1)").into_response()
 }
 
