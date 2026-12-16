@@ -17,7 +17,6 @@ use subnet::app::AppState;
 use subnet::client::auth::md5_hex;
 use subnet::config::{Config, UserConfig};
 use subnet::registry::manifest::{CredentialRef, ManifestBody, ManifestMember, SignedManifest};
-use subnet::subsonic_stub;
 
 /// Mot de passe du compte de service du stub (aussi son apiKey en mode
 /// OpenSubsonic).
@@ -171,8 +170,8 @@ pub async fn build_state(config: Config) -> AppState {
 
 /// Stub Subsonic sur port aléatoire : `open_subsonic=true` annonce des
 /// extensions + auth apiKey, `false` = Subsonic pur (noyau 1.13+).
-pub async fn spawn_stub(open_subsonic: bool) -> (String, Arc<subsonic_stub::StubState>) {
-    subsonic_stub::spawn_with(
+pub async fn spawn_stub(open_subsonic: bool) -> (String, Arc<subnet_stub::StubState>) {
+    subnet_stub::spawn_with(
         SocketAddr::from(([127, 0, 0, 1], 0)),
         STUB_PASSWORD,
         open_subsonic,
@@ -288,7 +287,7 @@ pub async fn two_pure_stub_members(
     env_b: &str,
 ) -> (
     Vec<ManifestMember>,
-    Vec<std::sync::Arc<subsonic_stub::StubState>>,
+    Vec<std::sync::Arc<subnet_stub::StubState>>,
 ) {
     let (url_a, stub_a) = spawn_stub(false).await;
     let (url_b, stub_b) = spawn_stub(false).await;
@@ -308,7 +307,7 @@ pub async fn hub_2_pure_stubs_scanned(
 ) -> (
     String,
     AppState,
-    Vec<std::sync::Arc<subsonic_stub::StubState>>,
+    Vec<std::sync::Arc<subnet_stub::StubState>>,
 ) {
     let (members, stubs) = two_pure_stub_members(env_a, env_b).await;
     let (hub, state) = hub_scanned(members, tag).await;
@@ -327,8 +326,8 @@ pub async fn hub_open_pur_scanned(
 ) -> (
     String,
     AppState,
-    std::sync::Arc<subsonic_stub::StubState>,
-    std::sync::Arc<subsonic_stub::StubState>,
+    std::sync::Arc<subnet_stub::StubState>,
+    std::sync::Arc<subnet_stub::StubState>,
 ) {
     let (members, stub_open, stub_pur) =
         open_pur_stub_members(env_open, env_pur, transport_pur).await;
@@ -344,8 +343,8 @@ pub async fn open_pur_stub_members(
     transport_pur: subnet::registry::member::Transport,
 ) -> (
     Vec<ManifestMember>,
-    std::sync::Arc<subsonic_stub::StubState>,
-    std::sync::Arc<subsonic_stub::StubState>,
+    std::sync::Arc<subnet_stub::StubState>,
+    std::sync::Arc<subnet_stub::StubState>,
 ) {
     let (url_open, stub_open) = spawn_stub(true).await;
     let (url_pur, stub_pur) = spawn_stub(false).await;
@@ -375,8 +374,8 @@ pub const BOB_ON_M2: &str = "bob-delegue-m2";
 pub struct HomesHub {
     pub hub: String,
     pub state: AppState,
-    pub m1: Arc<subsonic_stub::StubState>,
-    pub m2: Arc<subsonic_stub::StubState>,
+    pub m1: Arc<subnet_stub::StubState>,
+    pub m2: Arc<subnet_stub::StubState>,
 }
 
 impl HomesHub {
@@ -438,10 +437,7 @@ pub async fn hub_homes(tag: &str) -> HomesHub {
 }
 
 /// Requêtes d'état utilisateur reçues par un stub pour `endpoint`.
-pub fn user_calls_to(
-    stub: &subsonic_stub::StubState,
-    endpoint: &str,
-) -> Vec<Vec<(String, String)>> {
+pub fn user_calls_to(stub: &subnet_stub::StubState, endpoint: &str) -> Vec<Vec<(String, String)>> {
     stub.user_calls()
         .into_iter()
         .filter(|(ep, _)| ep == endpoint)

@@ -6,8 +6,11 @@
 FROM rust:1-bookworm AS build
 WORKDIR /build
 # Cargo.lock commité (builds reproductibles) : build --locked.
+# test-utils/ est un membre du workspace (crate de test, issue #59) : copié
+# pour satisfaire cargo, mais non compilé (default-members = le Hub seul).
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY test-utils ./test-utils
 RUN cargo build --release --locked --bin subnet
 
 FROM debian:bookworm-slim

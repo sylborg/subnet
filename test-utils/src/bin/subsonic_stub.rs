@@ -5,7 +5,7 @@
 //! et le client parle au Hub comme à un Subsonic ordinaire.
 //!
 //! ```text
-//! cargo run --bin subsonic_stub -- --listen 127.0.0.1:4599 --password stub-password
+//! cargo run -p subnet-stub --bin subsonic_stub -- --listen 127.0.0.1:4599 --password stub-password
 //! ```
 //!
 //! Compte de service attendu côté Hub : `service_user` quelconque,
@@ -44,8 +44,7 @@ async fn main() -> std::io::Result<()> {
     let cli = Cli::parse();
     let addr = SocketAddr::from_str(&cli.listen)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let (url, state) =
-        subnet::subsonic_stub::spawn_with(addr, &cli.password, cli.open_subsonic).await;
+    let (url, state) = subnet_stub::spawn_with(addr, &cli.password, cli.open_subsonic).await;
     tracing::info!(
         url = %url,
         open_subsonic = cli.open_subsonic,

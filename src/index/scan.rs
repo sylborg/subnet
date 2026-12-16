@@ -425,9 +425,9 @@ mod tests {
     use crate::index::store::IndexStore;
     use crate::registry::manifest::{Credential, ManifestMember};
     use crate::registry::member::Transport;
-    use crate::subsonic_stub;
     use std::net::SocketAddr;
     use std::sync::atomic::Ordering;
+    use subnet_stub;
 
     const STUB_PASSWORD: &str = "stub-password";
 
@@ -456,8 +456,8 @@ mod tests {
         )
     }
 
-    async fn spawn_stub(catalog_albums: usize) -> (String, Arc<subsonic_stub::StubState>) {
-        subsonic_stub::spawn_with_catalog(
+    async fn spawn_stub(catalog_albums: usize) -> (String, Arc<subnet_stub::StubState>) {
+        subnet_stub::spawn_with_catalog(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             STUB_PASSWORD,
             false,

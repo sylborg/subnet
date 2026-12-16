@@ -18,7 +18,6 @@ use std::sync::Arc;
 use subnet::app::AppState;
 use subnet::registry::manifest::CredentialRef;
 use subnet::registry::status::MemberStatus;
-use subnet::subsonic_stub;
 
 use common::{alice_auth, build_state, http_no_redirect, spawn_hub};
 
@@ -28,7 +27,7 @@ const ENV_M2: &str = "SUBNET_E4_TEST_M2_PASSWORD";
 /// Deux stubs Subsonic purs (m1, m2 — relay, seul transport accepté en v1),
 /// même catalogue en dur (mêmes MBID → mêmes groupes de réconciliation),
 /// index rempli, santé rafraîchie, facade lancée.
-async fn hub_two_stubs(tag: &str) -> (String, AppState, Vec<Arc<subsonic_stub::StubState>>) {
+async fn hub_two_stubs(tag: &str) -> (String, AppState, Vec<Arc<subnet_stub::StubState>>) {
     let (url_m1, stub_m1) = common::spawn_stub(false).await;
     let (url_m2, stub_m2) = common::spawn_stub(false).await;
     std::env::set_var(ENV_M1, common::STUB_PASSWORD);
@@ -58,7 +57,7 @@ async fn hub_two_stubs(tag: &str) -> (String, AppState, Vec<Arc<subsonic_stub::S
 }
 
 /// Nombre d'appels `stream?id=<local>` reçus par un stub.
-fn stream_calls(stub: &subsonic_stub::StubState, local: &str) -> usize {
+fn stream_calls(stub: &subnet_stub::StubState, local: &str) -> usize {
     stub.received()
         .iter()
         .filter(|(ep, p)| ep == "stream" && p.get("id").map(String::as_str) == Some(local))
