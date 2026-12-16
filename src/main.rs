@@ -47,6 +47,9 @@ enum Commands {
         #[command(subcommand)]
         action: IndexAction,
     },
+    /// **Alias concis** de `index stats` (issue #23) : mêmes statistiques de
+    /// l'index global, lecture seule de la base.
+    Stats,
     /// Force le rescan immédiat d'un seul membre (synchrone, issue #23 / F2).
     Rescan {
         /// Id du membre à rescanner (ex. `nas`).
@@ -207,7 +210,10 @@ async fn main() -> Result<()> {
     // Premier passage de découverte santé/capacités (profils persistés en
     // base, issue #6), puis scans périodiques en arrière-plan. `index stats`
     // est une lecture seule de la base : aucun membre n'est contacté.
-    if !matches!(&cli.command, Some(Commands::Index { .. })) {
+    if !matches!(
+        &cli.command,
+        Some(Commands::Index { .. }) | Some(Commands::Stats)
+    ) {
         state.registry.refresh_health(&state.store).await;
     }
 
@@ -216,7 +222,8 @@ async fn main() -> Result<()> {
         Some(Commands::Members { action: None }) => return run_members(&state).await,
         Some(Commands::Index {
             action: IndexAction::Stats,
-        }) => return run_stats(&state).await,
+        })
+        | Some(Commands::Stats) => return run_stats(&state).await,
         Some(Commands::Rescan { member }) => return run_rescan(&state, member).await,
         _ => {}
     }

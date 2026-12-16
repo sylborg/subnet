@@ -252,6 +252,22 @@ async fn cli_rescan_membre_puis_index_stats() {
     assert!(stdout.contains("index global : 9 entrées"), "{stdout}");
     assert!(stdout.contains("m1"), "{stdout}");
 
+    // `stats` est un alias concis de `index stats` : même sortie métier
+    // (les lignes de log tracing, horodatées, sont ignorées).
+    let (code, stdout_alias, stderr) = run_cli(&cfg, &["stats"]).await;
+    assert_eq!(code, Some(0), "stats (alias): {stderr}");
+    let sans_logs = |s: &str| {
+        s.lines()
+            .filter(|l| !l.starts_with('\u{1b}'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        sans_logs(&stdout_alias),
+        sans_logs(&stdout),
+        "l'alias doit produire la même sortie"
+    );
+
     // `members` sans sous-commande : liste des profils (comportement d'avant).
     let (code, stdout, stderr) = run_cli(&cfg, &["members"]).await;
     assert_eq!(code, Some(0), "members: {stderr}");
