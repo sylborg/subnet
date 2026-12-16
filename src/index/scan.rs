@@ -354,9 +354,12 @@ impl Scanner {
                         artist: song
                             .artist
                             .clone()
-                            .unwrap_or_else(|| detail.artist.clone().unwrap_or_default()),
-                        album: song.album.clone().unwrap_or_else(|| detail.name.clone()),
-                        year: song.year.or(detail.year),
+                            .unwrap_or_else(|| detail.album.artist.clone().unwrap_or_default()),
+                        album: song
+                            .album
+                            .clone()
+                            .unwrap_or_else(|| detail.album.name.clone()),
+                        year: song.year.or(detail.album.year),
                         match_status,
                         entry_key: String::new(),
                         score: None,

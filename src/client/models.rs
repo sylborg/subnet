@@ -1,7 +1,17 @@
 //! Modèles typés de l'API OpenSubsonic 1.16.1 (champs de la spec uniquement,
 //! optionnels quand la spec les rend optionnels).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Chaîne optionnelle dont la valeur vide vaut absence. Certains membres
+/// (Navidrome notamment) renvoient `"musicBrainzId": ""` quand le tag est
+/// absent : pris tel quel, ce MBID vide regroupait tous les contenus sans
+/// MBID sous la même clé de réconciliation (`mbid:`), masquant des milliers
+/// d'albums, d'artistes et de morceaux.
+fn non_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let s = Option::<String>::deserialize(d)?;
+    Ok(s.filter(|v| !v.trim().is_empty()))
+}
 
 /// `ping` : l'enveloppe porte `serverVersion` / `openSubsonic` au même niveau
 /// que `status`/`version` ; le désérialiseur d'enveloppe les transfère ici.
@@ -38,7 +48,7 @@ pub struct Artist {
     pub cover_art: Option<String>,
     #[serde(rename = "albumCount")]
     pub album_count: Option<i64>,
-    #[serde(rename = "musicBrainzId")]
+    #[serde(rename = "musicBrainzId", default, deserialize_with = "non_empty")]
     pub music_brainz_id: Option<String>,
     #[serde(rename = "starred")]
     pub starred: Option<String>,
@@ -102,7 +112,7 @@ pub struct Album {
     pub year: Option<i64>,
     #[serde(default)]
     pub genre: Option<String>,
-    #[serde(rename = "musicBrainzId")]
+    #[serde(rename = "musicBrainzId", default, deserialize_with = "non_empty")]
     pub music_brainz_id: Option<String>,
     #[serde(default)]
     pub starred: Option<String>,
@@ -111,14 +121,8 @@ pub struct Album {
 /// `getArtist` → `artist` : artiste + ses albums (`AlbumID3`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArtistDetail {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "coverArt")]
-    pub cover_art: Option<String>,
-    #[serde(rename = "albumCount")]
-    pub album_count: Option<i64>,
-    #[serde(rename = "musicBrainzId")]
-    pub music_brainz_id: Option<String>,
+    #[serde(flatten)]
+    pub artist: Artist,
     #[serde(default)]
     pub album: Vec<Album>,
 }
@@ -126,24 +130,8 @@ pub struct ArtistDetail {
 /// `getAlbum` → `album` : album + ses morceaux (`Child`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct AlbumDetail {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub artist: Option<String>,
-    #[serde(rename = "artistId")]
-    pub artist_id: Option<String>,
-    #[serde(rename = "coverArt")]
-    pub cover_art: Option<String>,
-    #[serde(rename = "songCount")]
-    pub song_count: Option<i64>,
-    #[serde(default)]
-    pub duration: Option<i64>,
-    #[serde(default)]
-    pub year: Option<i64>,
-    #[serde(default)]
-    pub genre: Option<String>,
-    #[serde(rename = "musicBrainzId")]
-    pub music_brainz_id: Option<String>,
+    #[serde(flatten)]
+    pub album: Album,
     #[serde(default)]
     pub song: Vec<Child>,
 }
@@ -196,7 +184,7 @@ pub struct Child {
     pub bit_rate: Option<i64>,
     #[serde(default)]
     pub path: Option<String>,
-    #[serde(rename = "musicBrainzId")]
+    #[serde(rename = "musicBrainzId", default, deserialize_with = "non_empty")]
     pub music_brainz_id: Option<String>,
     #[serde(rename = "discNumber")]
     pub disc_number: Option<i64>,
@@ -208,4 +196,45 @@ pub struct OpenSubsonicExtension {
     pub name: String,
     #[serde(default)]
     pub versions: Vec<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn musicbrainzid_vide_est_traite_comme_absent() {
+        let song: Child =
+            serde_json::from_str(r#"{"id":"s1","title":"T","musicBrainzId":""}"#).expect("Child");
+        assert_eq!(song.music_brainz_id, None);
+        let album: Album =
+            serde_json::from_str(r#"{"id":"a1","name":"A","musicBrainzId":"  "}"#).expect("Album");
+        assert_eq!(album.music_brainz_id, None);
+        let artist: Artist =
+            serde_json::from_str(r#"{"id":"r1","name":"R","musicBrainzId":""}"#).expect("Artist");
+        assert_eq!(artist.music_brainz_id, None);
+    }
+
+    #[test]
+    fn album_detail_lit_l_album_et_ses_morceaux() {
+        let detail: AlbumDetail = serde_json::from_str(
+            r#"{"id":"a1","name":"A","year":2020,"musicBrainzId":"",
+                "song":[{"id":"s1","title":"T","track":1}]}"#,
+        )
+        .expect("AlbumDetail");
+        assert_eq!(detail.album.name, "A");
+        assert_eq!(detail.album.year, Some(2020));
+        assert_eq!(detail.album.music_brainz_id, None);
+        assert_eq!(detail.song.len(), 1);
+        assert_eq!(detail.song[0].track, Some(1));
+    }
+
+    #[test]
+    fn musicbrainzid_renseigne_ou_omis_inchange() {
+        let song: Child = serde_json::from_str(r#"{"id":"s1","title":"T","musicBrainzId":"abc"}"#)
+            .expect("Child");
+        assert_eq!(song.music_brainz_id.as_deref(), Some("abc"));
+        let song: Child = serde_json::from_str(r#"{"id":"s1","title":"T"}"#).expect("Child");
+        assert_eq!(song.music_brainz_id, None);
+    }
 }
