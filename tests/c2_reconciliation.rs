@@ -20,7 +20,6 @@ use std::sync::Arc;
 use subnet::app::AppState;
 use subnet::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use subnet::index::{IndexEntry, MatchStatus};
-use subnet::subsonic_stub;
 
 use common::{build_state, config_with_members, pure_credential, spawn_stub};
 
@@ -32,8 +31,8 @@ const ENV_B: &str = "SUBNET_C2_TEST_B_PASSWORD";
 /// inter-membres), `so-2` « Song Sans Mbid » n'a pas de MBID des deux côtés.
 async fn hub_2_instances() -> (
     AppState,
-    Arc<subsonic_stub::StubState>,
-    Arc<subsonic_stub::StubState>,
+    Arc<subnet_stub::StubState>,
+    Arc<subnet_stub::StubState>,
 ) {
     let (url_a, stub_a) = spawn_stub(false).await;
     let (url_b, stub_b) = spawn_stub(false).await;

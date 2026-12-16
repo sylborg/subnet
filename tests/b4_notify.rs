@@ -18,7 +18,7 @@ use std::time::Duration;
 use subnet::app::AppState;
 use subnet::domain::MemberId;
 use subnet::registry::manifest::{CredentialRef, ManifestMember, NotifyRef};
-use subnet::subsonic_stub::StubState;
+use subnet_stub::StubState;
 
 use common::{build_state, post_notify, pure_credential, spawn_hub, spawn_stub, wait_for};
 

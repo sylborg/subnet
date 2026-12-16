@@ -1,0 +1,16 @@
+target
+.git
+.idea
+# Générés locaux (bibliothèques de test, configs/secrets) :
+demo/library
+demo/config
+env/library
+env/hub.config.toml
+env/members.env
+env/manifest.json
+env/manifest.unsigned.json
+*.db
+*.db-*
+*.bak
+*.old-*
+__pycache__

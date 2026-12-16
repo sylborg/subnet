@@ -7,7 +7,7 @@
 //! - scan complet initial sur **3 instances** (stub Subsonic pur, stub
 //!   OpenSubsonic, stub à gros catalogue), dont une **> 10 000 morceaux**
 //!   (1 200 albums x 10 = 12 000) — les « instances réelles » restent à valider
-//!   manuellement (le binaire `subsonic_stub` sert à ça, cf. issue #29) ;
+//!   manuellement (le binaire `subnet-stub` sert à ça : `cargo run -p subnet-stub --bin subsonic_stub`, cf. issue #29) ;
 //! - rescan incrémental sans changement : aucune perte, pas de delete upfront ;
 //! - ajout/suppression côté membre : purge par génération en fin de scan ;
 //! - scan interrompu : reprise sur checkpoint (même `scan_id`, offset repris) ;
@@ -24,7 +24,6 @@ use std::sync::Arc;
 use subnet::app::AppState;
 use subnet::domain::MemberId;
 use subnet::index::ScanStatus;
-use subnet::subsonic_stub;
 
 use common::{build_state, config_with_members, open_credential, pure_credential, spawn_stub};
 
@@ -40,12 +39,12 @@ async fn hub(
     gros: bool,
 ) -> (
     AppState,
-    Arc<subsonic_stub::StubState>,
-    Arc<subsonic_stub::StubState>,
+    Arc<subnet_stub::StubState>,
+    Arc<subnet_stub::StubState>,
 ) {
     let (url_pur, stub_pur) = spawn_stub(false).await;
     let (url_os, _stub_os) = spawn_stub(true).await;
-    let (url_gros, stub_gros) = subsonic_stub::spawn_with_catalog(
+    let (url_gros, stub_gros) = subnet_stub::spawn_with_catalog(
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         common::STUB_PASSWORD,
         false,

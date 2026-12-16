@@ -31,7 +31,6 @@ use subnet::registry::manifest::CredentialRef;
 use subnet::registry::member::Transport;
 use subnet::registry::status::MemberStatus;
 use subnet::stream::token::StreamToken;
-use subnet::subsonic_stub;
 
 use common::{
     auth_q, build_state, get_json, http_no_redirect, spawn_hub, ALICE_PASS, AUTH_SALT,
@@ -102,7 +101,7 @@ fn test_config(member_url: &str, transport: Transport) -> Config {
 
 /// Stub + Hub construits, santé rafraîchie (évite de dupliquer le setup dans
 /// chaque test).
-async fn hub_with_stub(transport: Transport) -> (String, Arc<subsonic_stub::StubState>, AppState) {
+async fn hub_with_stub(transport: Transport) -> (String, Arc<subnet_stub::StubState>, AppState) {
     let (stub_url, stub) = common::spawn_stub(false).await;
     let state = build_state(test_config(&stub_url, transport)).await;
     state.registry.refresh_health(&state.store).await;

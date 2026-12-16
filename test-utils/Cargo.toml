@@ -1,0 +1,21 @@
+# Crate de test : stub Subsonic 1.13+ (fixture, issue #29 / A5) + son binaire.
+# Hors de la lib de production (issue #59 / F4, constat 19 de l'ADR 0003) :
+# le binaire `subnet` livré ne contient plus le stub. Utilisée via dev-dependency
+# par les tests d'intégration et les tests unitaires du Hub.
+[package]
+name = "subnet-stub"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+# version requise par cargo-deny (bans.wildcards = "deny") même sur un path.
+subnet = { path = "..", version = "0.1.0" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+# Binaire `subsonic_stub` (validation manuelle depuis un vrai client).
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

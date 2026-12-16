@@ -1,3 +1,10 @@
+# Workspace : la crate de test `test-utils` (stub Subsonic, issue #59) vit à
+# côté de la lib de production. `default-members` = le Hub seul : `cargo build
+# --release` ne produit que le binaire livré, sans le stub.
+[workspace]
+members = ["test-utils"]
+default-members = ["."]
+
 [package]
 name = "subnet"
 version = "0.1.0"
@@ -37,6 +44,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 sea-orm = { version = "2.0.4", features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls"] }
 sea-orm-migration = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
+
+# Stub Subsonic (fixture de test) déplacé hors de la lib de production
+# (issue #59 / F4, constat 19 de l'ADR 0003) : utilisé par les tests
+# d'intégration et les tests unitaires, jamais par le binaire livré.
+[dev-dependencies]
+# version requise par cargo-deny (bans.wildcards = "deny") même sur un path.
+subnet-stub = { path = "test-utils", version = "0.1.0" }
 
 # SonarCloud (SonarScanner for Cargo, `cargo sonar-scanner`) : les clés en
 # kebab-case reçoivent le préfixe `sonar.` (ex. project-key → sonar.projectKey).

@@ -7,7 +7,7 @@
 //!
 //! - Utilisé par les tests d'intégration (`tests/a5_subsonic_member.rs`) pour
 //!   valider le Hub sans dépendre du réseau domestique (critère CI de l'issue).
-//! - Exposé comme binaire (`src/bin/subsonic_stub.rs`) pour valider le Hub
+//! - Exposé comme binaire (`test-utils/src/bin/subsonic_stub.rs`, `cargo run -p subnet-stub --bin subsonic_stub`) pour valider le Hub
 //!   depuis un vrai client (Feishin, DSub…) sans NAS.
 //!
 //! Le stub **enregistre chaque endpoint appelé** (`StubState::called`) :
@@ -27,7 +27,7 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Value};
 
-use crate::client::auth::md5_hex;
+use subnet::client::auth::md5_hex;
 
 /// État partagé du stub : mot de passe du compte de service, endpoints appelés,
 /// simulation de panne (`fail_ping`).

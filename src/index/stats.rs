@@ -13,7 +13,7 @@
 //! - **doublons inter-membres** : groupes de réconciliation (`entry_key`,
 //!   issue #10) présents sur plus d'un membre.
 //!
-//! Exposé par la CLI `subnet stats` (lecture seule de la base, aucun membre
+//! Exposé par la CLI `subnet index stats` (lecture seule de la base, aucun membre
 //! contacté) via [`format_index_stats`].
 
 use serde::Serialize;
@@ -76,7 +76,7 @@ pub struct IndexStats {
     pub duplicates: Vec<DuplicateGroup>,
 }
 
-/// Formate les statistiques pour la CLI `subnet stats` (tableau texte aligné,
+/// Formate les statistiques pour la CLI `subnet index stats` (tableau texte aligné,
 /// aucune dépendance).
 pub fn format_index_stats(stats: &IndexStats) -> String {
     let mut out = String::new();

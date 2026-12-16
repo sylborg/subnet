@@ -4,7 +4,7 @@
 Analyser les données du cluster (résultats de scans, contenu de l'index, logs de santé, métriques des membres) et produire des rapports dans `docs/reports/`. Lecture seule sur les données ; aucune modification du code ni de la base.
 
 ## Sources de données (à énumérer dans chaque rapport)
-- CLI `subnet stats` : albums/artistes par membre, couverture MBID, doublons inter-membres (lit la base sans contacter les membres)
+- CLI `subnet index stats` : albums/artistes par membre, couverture MBID, doublons inter-membres (lit la base sans contacter les membres)
 - *Prévu, non implémenté* : endpoints `/metrics` (santé membres, taux de relais vs 302) et `/debug/index`. Tant qu'ils n'existent pas, l'indicateur correspondant est déclaré « non mesurable » dans le rapport.
 - Tables de l'index global : mapping `musicBrainzId → (membre, id local)`, fallbacks heuristiques
 - Réponses `ping` et `getOpenSubsonicExtensions` par membre (capacités annoncées)

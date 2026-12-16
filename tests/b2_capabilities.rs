@@ -23,7 +23,6 @@ use subnet::app::AppState;
 use subnet::config::Config;
 use subnet::domain::MemberId;
 use subnet::registry::status::MemberStatus;
-use subnet::subsonic_stub;
 
 use common::{
     auth_q, build_state, get_json, open_credential, pure_credential, spawn_hub, spawn_stub,
@@ -41,7 +40,7 @@ fn test_cfg(manifest_path: String, tag: &str) -> Config {
 }
 
 /// Membre OpenSubsonic (stub en mode open_subsonic, auth apiKey) + Hub construit.
-async fn hub_with_open_member() -> (std::sync::Arc<subsonic_stub::StubState>, AppState) {
+async fn hub_with_open_member() -> (std::sync::Arc<subnet_stub::StubState>, AppState) {
     let (stub_url, stub) = spawn_stub(true).await;
     let state = build_state(common::config_with_members(
         vec![common::manifest_member(
@@ -58,7 +57,7 @@ async fn hub_with_open_member() -> (std::sync::Arc<subsonic_stub::StubState>, Ap
 }
 
 /// Membre Subsonic pur (stub sans extension, auth token legacy) + Hub construit.
-async fn hub_with_pure_member() -> (std::sync::Arc<subsonic_stub::StubState>, AppState) {
+async fn hub_with_pure_member() -> (std::sync::Arc<subnet_stub::StubState>, AppState) {
     let (stub_url, stub) = spawn_stub(false).await;
     let state = build_state(common::config_with_members(
         vec![common::manifest_member(

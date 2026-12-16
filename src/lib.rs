@@ -22,4 +22,3 @@ pub mod migration;
 pub mod query;
 pub mod registry;
 pub mod stream;
-pub mod subsonic_stub;

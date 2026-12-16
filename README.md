@@ -108,12 +108,12 @@ Comportement attendu avec un membre Subsonic pur : <!-- source: src/registry/hea
 
 ### Valider sans serveur réel (CI / test manuel)
 
-Un **stub Subsonic 1.13 pur** est fourni — `cargo run --bin subsonic_stub --
+Un **stub Subsonic 1.13 pur** est fourni — `cargo run -p subnet-stub --bin subsonic_stub --
 --listen 127.0.0.1:4599 --password stub-password`, puis un manifeste signé
 pointant dessus (`id = "stub"`, `url = "http://127.0.0.1:4599"`,
 `credential = {"type": "password", "env": "SUBNET_MEMBER_STUB_PASSWORD"}` avec
 `export SUBNET_MEMBER_STUB_PASSWORD=stub-password`).
-<!-- source: src/subsonic_stub.rs:541, src/bin/subsonic_stub.rs, manifest.example.json -->
+<!-- source: test-utils/src/lib.rs, test-utils/src/bin/subsonic_stub.rs, manifest.example.json -->
 Tests d'intégration : `cargo test --test a5_subsonic_member`.
 
 ### Valider contre un vrai serveur (hors CI)
@@ -157,6 +157,14 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 ```
 
 <!-- source: src/main.rs (sous-commande `scan`), src/index/scan.rs -->
+
+### Démo docker compose en une commande (F3)
+
+**Hub + 2 Navidrome de démo, fonctionnels de bout en bout** :
+
+```bash
+cd demo && docker compose up --build -d     # parcours de test : demo/README.md
+```
 
 ## Qualité du code (CI + SonarCloud)
 
