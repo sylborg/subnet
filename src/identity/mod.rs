@@ -171,6 +171,9 @@ impl IdentityManager {
                 .or_default()
                 .insert(h.member.clone(), account);
         }
+        // **Métrique identity** (issue #22 / F1) : résolution des comptes de
+        // service / délégués (comptés, jamais les credentials).
+        tracing::info!(metric = "identity.resolve", users = %users_cfg.len(), homes = %homes.len(), members = %resolved.len(), "identités résolues");
         let homes = homes.iter().map(|h| (h.user.clone(), h.clone())).collect();
         Self {
             users,

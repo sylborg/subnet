@@ -104,6 +104,9 @@ impl HealthMonitor {
                     }
                 }
             }
+            // **Métrique registre** (issue #22 / F1) : statut de santé de
+            // chaque membre à chaque sonde (jamais de credential).
+            tracing::info!(metric = "registry.health", member = %member.id, status = %member.status, version = ?member.server_version, capabilities = %member.capabilities.len(), "sonde santé du membre");
             tracing::debug!(member = %member.id, status = %member.status, "santé du membre");
         }
         // Profils des membres retirés du registre : supprimés (pas d'orphelin).

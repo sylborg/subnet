@@ -18,6 +18,7 @@ pub mod error;
 pub mod facade;
 pub mod identity;
 pub mod index;
+pub mod logging;
 pub mod migration;
 pub mod query;
 pub mod registry;
