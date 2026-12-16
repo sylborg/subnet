@@ -981,6 +981,59 @@ async fn get_lyrics_by_song_id(
     }))
 }
 
+/// `getArtistInfo2?id=` (endpoint **noyau Subsonic 1.13+** : biographie et
+/// artistes similaires — données du membre, pas synthétisables par le
+/// Hub ; servi par tout stub, pur compris, comme `getLyrics`).
+async fn get_artist_info2(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state.record("getArtistInfo2");
+    if let Some(e) = gate(&state, "getArtistInfo2", &params).await {
+        return e;
+    }
+    let id = params.get("id").cloned().unwrap_or_default();
+    let name = match id.as_str() {
+        "ar-1" => "Artiste A",
+        "ar-2" => "Artiste B",
+        id if id.starts_with("ar-gen-") => "Artiste Gen",
+        _ => return failed(70, "artiste introuvable"),
+    };
+    let mut info = json!({
+        "biography": format!("Bio de {name} (stub)"),
+        "lastFmUrl": format!("https://www.last.fm/music/{name}"),
+        "similarArtist": [artist("ar-2", "Artiste B", None, 1)],
+    });
+    if id == "ar-1" {
+        info["musicBrainzId"] = json!("mbid-artiste-a");
+    }
+    envelope_ok(json!({ "artistInfo2": info }))
+}
+
+/// `getTopSongs?artist=<nom>&count=` (endpoint **noyau Subsonic 1.13+** :
+/// paramètre = nom d'artiste, pas un id ; servi par tout stub, pur compris).
+async fn get_top_songs(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state.record("getTopSongs");
+    if let Some(e) = gate(&state, "getTopSongs", &params).await {
+        return e;
+    }
+    let artist_name = params.get("artist").cloned().unwrap_or_default();
+    let count = params
+        .get("count")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(10);
+    let songs: Vec<Value> = state
+        .all_songs()
+        .into_iter()
+        .filter(|s| s["artist"] == artist_name)
+        .take(count)
+        .collect();
+    envelope_ok(json!({ "topSongs": { "song": songs } }))
+}
+
 /// `getOpenSubsonicExtensions` : en mode OpenSubsonic, annonce une liste
 /// d'extensions (avec `apiKeyAuthentication`, `lyrics`, `transcoding`) ;
 /// en mode Subsonic pur, se comporte comme `unknown` (erreur code 0).
@@ -1062,6 +1115,10 @@ pub fn router(state: Arc<StubState>) -> Router {
         .route("/rest/getLyrics.view", get(get_lyrics))
         .route("/rest/getLyricsBySongId", get(get_lyrics_by_song_id))
         .route("/rest/getLyricsBySongId.view", get(get_lyrics_by_song_id))
+        .route("/rest/getArtistInfo2", get(get_artist_info2))
+        .route("/rest/getArtistInfo2.view", get(get_artist_info2))
+        .route("/rest/getTopSongs", get(get_top_songs))
+        .route("/rest/getTopSongs.view", get(get_top_songs))
         .merge(user_routes())
         .fallback(unknown)
         .with_state(state)

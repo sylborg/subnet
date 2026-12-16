@@ -32,6 +32,14 @@ impl IndexStore {
     pub async fn connect(database_url: &str) -> Result<Self> {
         let mut opt = ConnectOptions::new(database_url.to_string());
         opt.sqlx_logging(false);
+        // SeaORM force `max_connections(1)` pour SQLite si non précisé
+        // (driver sqlx_sqlite) : une transaction de scan occuperait alors
+        // LA seule connexion et toute la facade attendrait derrière (slow
+        // acquire sqlx de 10-20 s observés en prod). Pool modeste explicite :
+        // en WAL, les lectures de la facade ne bloquent pas sur l'écriture
+        // du scan. (`connect_memory` garde 1 : chaque connexion `sqlite::memory:`
+        // a sa propre base.)
+        opt.max_connections(5);
         // PRAGMA appliqués à chaque connexion du pool (via SqliteConnectOptions) :
         // WAL + synchronous=NORMAL (un commit ne fsync plus à chaque requête,
         // sinon ~1 s par INSERT sur disque lent → scan interminable) +
@@ -62,9 +70,20 @@ impl IndexStore {
     /// Applique les migrations du schéma (sea-orm-migration, versionnées via
     /// `seaql_migrations` — issue #57 / C10, ADR 0004 option 3b). Idempotent :
     /// une migration déjà appliquée n'est pas rejouée.
+    ///
+    /// Tout le migrator tourne dans **une transaction sur une seule connexion**
+    /// du pool : sur SQLite, `use_transaction` vaut false (hors Postgres), donc
+    /// chaque migration s'exécute statement par statement ; avec un pool à
+    /// plusieurs connexions, les statements d'une même migration iraient sur
+    /// des connexions différentes et la course est possible (ex. « index
+    /// already exists » observé au migrate avec pool > 1). La transaction
+    /// globale rend l'ensemble strictement ordonné et atomique.
     pub async fn migrate(&self) -> Result<()> {
+        use sea_orm::TransactionTrait;
         use sea_orm_migration::MigratorTrait;
-        crate::migration::Migrator::up(&self.db, None).await?;
+        let txn = self.db.begin().await?;
+        crate::migration::Migrator::up(&txn, None).await?;
+        txn.commit().await?;
         Ok(())
     }
 }
@@ -145,6 +164,48 @@ mod tests {
         });
         assert!(store.upsert_batch(&bad, "scan-test").await.is_err());
         assert_eq!(store.count().await.unwrap(), 500, "lot invalide non écrit");
+    }
+
+    /// Régression : le pool de la base **fichier** a plusieurs connexions.
+    /// SeaORM force `max_connections(1)` pour SQLite si non précisé : une
+    /// transaction de scan occuperait alors LA seule connexion et toute
+    /// lecture de la facade attendrait derrière (slow acquire sqlx de
+    /// 10-20 s observés en production pendant les scans). Ici, une transaction
+    /// ouverte — qui écrit, donc occupe une connexion ET le verrou
+    /// d'écriture SQLite — ne bloque pas une lecture concurrente (WAL).
+    #[tokio::test]
+    async fn lecture_concurrente_pendant_transaction_ouverte_base_fichier() {
+        use sea_orm::TransactionTrait;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("horloge")
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("subnet-pool-{}-{nanos}.db", std::process::id()));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let store = IndexStore::connect(&url).await.expect("connect fichier");
+        store.migrate().await.expect("migrations");
+
+        // Transaction ouverte + écriture (verrou d'écriture pris), comme un
+        // lot de scan en cours ; jamais commitée.
+        let txn = store.db.begin().await.expect("begin");
+        super::scans::delete_scan_raw(&txn, &MemberId("m".into()))
+            .await
+            .expect("écriture dans la transaction");
+
+        // Lecture concurrente (facade) : doit aboutir immédiatement sur une
+        // autre connexion du pool. Avec un pool à 1, l'acquire attendrait
+        // 30 s (timeout sqlx) → le garde-fou de 5 s échoue.
+        let lu = tokio::time::timeout(std::time::Duration::from_secs(5), store.count())
+            .await
+            .expect("lecture bloquée par la transaction : pool à 1 connexion");
+        assert_eq!(lu.expect("count"), 0);
+        drop(txn);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
     /// Bench manuel (pas un assert de temps) : 2000 entrées par lots de 100
