@@ -305,16 +305,33 @@ impl QueryEngine {
                     .await?,
             );
         }
+        // Parents légitimes : l'occurrence **demandée** elle-même, plus les
+        // occurrences du même groupe sur d'autres membres (même entité
+        // dupliquée ailleurs). Une occurrence du groupe sur le MÊME membre
+        // avec un autre local_id est une autre entité (faux positif de
+        // réconciliation) : ses enfants ne doivent pas se mélanger (bug
+        // Substreamer : morceaux d'un autre album affichés dans la page album).
+        let mut parents: std::collections::HashSet<(MemberId, LocalId)> =
+            std::collections::HashSet::new();
+        parents.insert((id.member.clone(), id.local.clone()));
+        for occ in &occurrences {
+            if occ.member != id.member {
+                parents.insert((occ.member.clone(), occ.local_id.clone()));
+            }
+        }
         // Le dédoublonnage ne fusionne que des copies d'un même contenu sur
-        // des membres (ou des dossiers) différents : les occurrences d'un
-        // groupe qui partagent le parent local de la représentative sont des
-        // enfants distincts (ex. plusieurs pistes « Untitled » d'un album,
-        // même titre/artiste/année) et restent toutes exposées.
+        // des membres différents : les occurrences d'un groupe qui partagent
+        // le parent local de la représentative sont des enfants distincts
+        // (ex. plusieurs pistes « Untitled » d'un album, même
+        // titre/artiste/année) et restent toutes exposées.
         let mut reps = Vec::new();
         for g in group_by_entry_key(children) {
             if let Some(rep) = self.display_source(g.occurrences.clone()).await {
                 reps.extend(g.occurrences.into_iter().filter(|e| {
-                    e.member == rep.member && e.parent_local_id == rep.parent_local_id
+                    e.member == rep.member
+                        && e.parent_local_id
+                            .as_ref()
+                            .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
                 }));
             }
         }
