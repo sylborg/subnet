@@ -240,10 +240,15 @@ impl IdentityManager {
 mod tests {
     use super::*;
 
+    /// Identifiants **factices** de l'utilisateur de test (jamais une valeur
+    /// réelle : le dépôt est public, issue #84).
+    const TEST_USER: &str = "utilisateur-test";
+    const TEST_PASSWORD: &str = "mot-de-passe-factice";
+
     fn manager() -> IdentityManager {
         let users = vec![UserConfig {
-            name: "sylborg".into(),
-            password: Some("0ranacnaZ1995*".into()),
+            name: TEST_USER.into(),
+            password: Some(TEST_PASSWORD.into()),
             api_key: Some("cle-api".into()),
             home_member: None,
             home_user: None,
@@ -262,10 +267,10 @@ mod tests {
     #[test]
     fn auth_token_legacy_s_t() {
         let m = manager();
-        let mut p = params(&[("u", "sylborg"), ("s", "abc123")]);
-        let t = md5_hex("0ranacnaZ1995*abc123");
+        let mut p = params(&[("u", TEST_USER), ("s", "abc123")]);
+        let t = md5_hex(format!("{TEST_PASSWORD}abc123"));
         p.insert("t".into(), t);
-        assert_eq!(m.authenticate(&p), Some(HubUser("sylborg".into())));
+        assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
         // mauvais token -> None
         p.insert("t".into(), "00".into());
         assert_eq!(m.authenticate(&p), None);
@@ -275,18 +280,18 @@ mod tests {
     fn auth_param_p_hex_avec_prefixe_enc() {
         // Ce qu'envoie Ultrasonic : p=enc:<hex du mot de passe>
         let m = manager();
-        let hex_pwd = hex::encode("0ranacnaZ1995*");
-        let p = params(&[("u", "sylborg"), ("p", &format!("enc:{hex_pwd}"))]);
-        assert_eq!(m.authenticate(&p), Some(HubUser("sylborg".into())));
+        let hex_pwd = hex::encode(TEST_PASSWORD);
+        let p = params(&[("u", TEST_USER), ("p", &format!("enc:{hex_pwd}"))]);
+        assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
         // sans le préfixe enc: aussi accepté (spec legacy : p = hex)
-        let p = params(&[("u", "sylborg"), ("p", &hex_pwd)]);
-        assert_eq!(m.authenticate(&p), Some(HubUser("sylborg".into())));
+        let p = params(&[("u", TEST_USER), ("p", &hex_pwd)]);
+        assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
         // mauvais mot de passe hex -> None
         let bad = hex::encode("mauvais");
-        let p = params(&[("u", "sylborg"), ("p", &format!("enc:{bad}"))]);
+        let p = params(&[("u", TEST_USER), ("p", &format!("enc:{bad}"))]);
         assert_eq!(m.authenticate(&p), None);
         // hex invalide -> None (pas de panic)
-        let p = params(&[("u", "sylborg"), ("p", "enc:zz")]);
+        let p = params(&[("u", TEST_USER), ("p", "enc:zz")]);
         assert_eq!(m.authenticate(&p), None);
     }
 
@@ -294,11 +299,11 @@ mod tests {
     fn auth_api_key_et_u_seul_refuse() {
         let m = manager();
         let p = params(&[("apiKey", "cle-api")]);
-        assert_eq!(m.authenticate(&p), Some(HubUser("sylborg".into())));
+        assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
         let p = params(&[("apiKey", "mauvaise")]);
         assert_eq!(m.authenticate(&p), None);
         // u sans s/t ni p ni apiKey -> jamais authentifié
-        let p = params(&[("u", "sylborg")]);
+        let p = params(&[("u", TEST_USER)]);
         assert_eq!(m.authenticate(&p), None);
     }
 

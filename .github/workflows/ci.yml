@@ -1,6 +1,7 @@
 # CI Subnet — batterie qualité locale (cf. AGENTS.md) rejouée à chaque push/PR :
 # cargo fmt --check && cargo clippy -- -D warnings && cargo test && cargo audit
-# + cargo deny (licences/bans) et couverture llvm-cov (pour SonarCloud).
+# + cargo deny (licences/bans), scan de secrets gitleaks et couverture
+# llvm-cov (pour SonarCloud).
 # Aucun test ne contacte de membre réel : les tests d'intégration utilisent
 # le stub Subsonic local (src/subsonic_stub.rs).
 
@@ -65,6 +66,24 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check
+
+  secrets:
+    # Scan de secrets (issue #84) : commits poussés / de la PR uniquement.
+    # Pas de scan planifié de tout l'historique : il contient encore un
+    # secret compromis tant que la purge (décision humaine) n'est pas faite.
+    # Commentaires de PR désactivés : dépôt public, pas d'écho du constat.
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
 
   coverage:
     name: Couverture (cargo llvm-cov → lcov.info)
