@@ -397,7 +397,8 @@ fn album(
 ) -> Value {
     let mut a = json!({
         "id": id, "name": name, "artist": artist, "artistId": artist_id,
-        "coverArt": id, "songCount": song_count, "duration": 540, "year": year, "genre": "Stub"
+        "coverArt": id, "songCount": song_count, "duration": 540, "year": year, "genre": "Stub",
+        "created": format!("{year}-01-01T00:00:00Z")
     });
     if let Some(m) = mbid {
         a["musicBrainzId"] = json!(m);

@@ -161,6 +161,7 @@ mod tests {
             match_status: crate::index::model::MatchStatus::ExactMbid,
             entry_key: String::new(),
             score: None,
+            media: Default::default(),
         }
     }
 

@@ -175,6 +175,10 @@ async fn get_album_renvoie_les_morceaux_de_tout_le_cluster_dedupliques() {
     assert_eq!(songs[0]["coverArt"], "m1.al-1");
     assert_eq!(songs[0]["artist"], "Artiste A");
     assert_eq!(songs[0]["album"], "Album Un");
+    // Métadonnées reprises du membre par le scan.
+    assert_eq!(songs[0]["track"], 1);
+    assert_eq!(songs[0]["discNumber"], 1);
+    assert_eq!(songs[0]["duration"], 180);
     assert_tous_les_ids_sont_composes(&body, "$");
 }
 
@@ -218,4 +222,203 @@ async fn index_vide_repond_ok_avec_listes_vides() {
         body["subsonic-response"]["albumList2"]["album"],
         serde_json::json!([])
     );
+}
+
+// --- Ordre des morceaux, pistes homonymes, critères de getAlbumList2 ---
+
+use subnet::domain::{LocalId, MemberId};
+use subnet::index::model::{EntryKind, IndexEntry, MatchStatus, MediaInfo};
+
+/// Entrée d'index du membre `m1` écrite directement dans le store (données
+/// précises sans dépendre du catalogue du stub).
+fn entry(kind: EntryKind, local: &str, parent: Option<&str>, title: &str) -> IndexEntry {
+    IndexEntry {
+        kind,
+        mbid: None,
+        member: MemberId("m1".into()),
+        local_id: LocalId(local.into()),
+        parent_local_id: parent.map(|p| LocalId(p.into())),
+        title: title.into(),
+        artist: "Artiste X".into(),
+        album: "Album X".into(),
+        year: Some(1997),
+        match_status: MatchStatus::Heuristic,
+        entry_key: String::new(),
+        score: None,
+        media: MediaInfo::default(),
+    }
+}
+
+fn piste(local: &str, title: &str, disc: i64, track: i64) -> IndexEntry {
+    let mut e = entry(EntryKind::Track, local, Some("al-x"), title);
+    e.media = MediaInfo {
+        track: Some(track),
+        disc: Some(disc),
+        duration: Some(200 + track),
+        created: None,
+    };
+    e
+}
+
+/// Hub non scanné dont l'index contient exactement `entries`.
+async fn hub_avec_index(tag: &str, entries: &[IndexEntry]) -> (String, subnet::app::AppState) {
+    let (members, _stubs) = common::two_pure_stub_members(ENV_A, ENV_B).await;
+    let (hub, state) = hub_fresh(members, tag).await;
+    state
+        .store
+        .upsert_batch(entries, "scan-test")
+        .await
+        .expect("index de test");
+    (hub, state)
+}
+
+fn titres(songs: &Value) -> Vec<String> {
+    songs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `getAlbum` : morceaux triés par disque puis piste (et non par id local,
+/// arbitraire chez Navidrome), avec `track`/`discNumber`/`duration` exposés.
+#[tokio::test]
+async fn get_album_ordonne_les_morceaux_par_disque_et_piste() {
+    let (hub, _state) = hub_avec_index(
+        "d2-ordre",
+        &[
+            entry(EntryKind::Album, "al-x", None, "Album X"),
+            piste("a", "Deuxième disque", 2, 1),
+            piste("b", "Piste deux", 1, 2),
+            piste("c", "Piste un", 1, 1),
+        ],
+    )
+    .await;
+    let body = get_json(&http_no_redirect(), &rest(&hub, "getAlbum", "id=m1.al-x")).await;
+    let songs = &body["subsonic-response"]["album"]["song"];
+    assert_eq!(titres(songs), vec!["m1.c", "m1.b", "m1.a"]);
+    assert_eq!(songs[0]["track"], 1);
+    assert_eq!(songs[0]["discNumber"], 1);
+    assert_eq!(songs[0]["duration"], 201);
+    assert_eq!(songs[2]["discNumber"], 2);
+}
+
+/// Pistes distinctes d'un même album avec mêmes titre/artiste/année (même
+/// clé heuristique) : toutes exposées, jamais fusionnées entre elles.
+#[tokio::test]
+async fn get_album_garde_les_pistes_homonymes_d_un_meme_album() {
+    let (hub, _state) = hub_avec_index(
+        "d2-homonymes",
+        &[
+            entry(EntryKind::Album, "al-x", None, "Album X"),
+            piste("u1", "Untitled", 1, 1),
+            piste("u2", "Untitled", 1, 2),
+            piste("u3", "Untitled", 1, 3),
+        ],
+    )
+    .await;
+    let body = get_json(&http_no_redirect(), &rest(&hub, "getAlbum", "id=m1.al-x")).await;
+    let album = &body["subsonic-response"]["album"];
+    assert_eq!(album["songCount"], 3);
+    assert_eq!(titres(&album["song"]), vec!["m1.u1", "m1.u2", "m1.u3"]);
+}
+
+fn ids_albums(body: &Value) -> Vec<String> {
+    body["subsonic-response"]["albumList2"]["album"]
+        .as_array()
+        .unwrap_or_else(|| panic!("albumList2 attendu : {body}"))
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `type=newest` : date d'ajout décroissante (stub : al-1 ajouté en 2020,
+/// al-2 en 2021).
+#[tokio::test]
+async fn get_album_list2_newest_trie_par_date_d_ajout() {
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
+    let body = get_json(
+        &http_no_redirect(),
+        &rest(&hub, "getAlbumList2", "type=newest"),
+    )
+    .await;
+    assert_eq!(ids_albums(&body), vec!["m1.al-2", "m1.al-1"]);
+    assert_eq!(
+        body["subsonic-response"]["albumList2"]["album"][0]["created"],
+        "2021-01-01T00:00:00Z"
+    );
+}
+
+/// `type=byYear` : bornes inclusives ; `fromYear > toYear` → ordre décroissant.
+#[tokio::test]
+async fn get_album_list2_by_year_filtre_et_ordonne() {
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
+    let http = http_no_redirect();
+    let q = |p: &str| rest(&hub, "getAlbumList2", p);
+    let body = get_json(&http, &q("type=byYear&fromYear=2021&toYear=2021")).await;
+    assert_eq!(ids_albums(&body), vec!["m1.al-2"]);
+    let body = get_json(&http, &q("type=byYear&fromYear=2020&toYear=2021")).await;
+    assert_eq!(ids_albums(&body), vec!["m1.al-1", "m1.al-2"]);
+    let body = get_json(&http, &q("type=byYear&fromYear=2021&toYear=2020")).await;
+    assert_eq!(ids_albums(&body), vec!["m1.al-2", "m1.al-1"]);
+}
+
+/// Critères sans donnée indexée (écoutes, favoris, genre) : liste vide,
+/// pas la liste alphabétique sous un autre nom.
+#[tokio::test]
+async fn get_album_list2_criteres_sans_donnees_renvoient_une_liste_vide() {
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
+    let http = http_no_redirect();
+    for t in [
+        "recent",
+        "frequent",
+        "highest",
+        "starred",
+        "byGenre&genre=Stub",
+    ] {
+        let body = get_json(&http, &rest(&hub, "getAlbumList2", &format!("type={t}"))).await;
+        assert_eq!(body["subsonic-response"]["status"], "ok", "{t}");
+        assert!(ids_albums(&body).is_empty(), "{t} : liste vide attendue");
+    }
+}
+
+/// `type` absent ou inconnu : erreur code 10 (paramètre requis, spec).
+#[tokio::test]
+async fn get_album_list2_sans_type_valide_renvoie_code_10() {
+    let (hub, _state) = hub_avec_index("d2-type", &[]).await;
+    let http = http_no_redirect();
+    for q in ["", "type=inconnu"] {
+        let (status, body) = get_json_status(&http, &rest(&hub, "getAlbumList2", q)).await;
+        assert_eq!(status, 400, "{q}");
+        assert_eq!(body["subsonic-response"]["error"]["code"], 10, "{q}");
+    }
+}
+
+/// `type=random` sans `size` : 10 albums (défaut de la spec), distincts,
+/// tirés du catalogue indexé.
+#[tokio::test]
+async fn get_album_list2_random_renvoie_10_albums_distincts_par_defaut() {
+    let albums: Vec<IndexEntry> = (0..12)
+        .map(|i| {
+            entry(
+                EntryKind::Album,
+                &format!("al-{i}"),
+                None,
+                &format!("Album {i}"),
+            )
+        })
+        .collect();
+    let (hub, _state) = hub_avec_index("d2-random", &albums).await;
+    let body = get_json(
+        &http_no_redirect(),
+        &rest(&hub, "getAlbumList2", "type=random"),
+    )
+    .await;
+    let mut ids = ids_albums(&body);
+    assert_eq!(ids.len(), 10);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 10, "albums distincts");
+    assert!(ids.iter().all(|id| id.starts_with("m1.al-")));
 }

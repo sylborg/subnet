@@ -79,6 +79,20 @@ pub struct IndexEntry {
     #[serde(skip)]
     pub entry_key: String,
     pub score: Option<f64>,
+    /// Métadonnées d'affichage et de tri (champs optionnels de la spec).
+    pub media: MediaInfo,
+}
+
+/// Métadonnées optionnelles de la spec, reprises du membre telles quelles :
+/// ordre des morceaux dans un album (`discNumber`, `track`), `duration`
+/// (secondes, morceau ou album) et `created` (date d'ajout d'un album,
+/// ISO 8601, tri `newest` de `getAlbumList2`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaInfo {
+    pub track: Option<i64>,
+    pub disc: Option<i64>,
+    pub duration: Option<i64>,
+    pub created: Option<String>,
 }
 
 impl IndexEntry {

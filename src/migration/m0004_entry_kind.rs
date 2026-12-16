@@ -28,56 +28,7 @@ pub struct Migration;
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        let db = manager.get_connection();
-        let schema = Schema::new(DbBackend::Sqlite);
-
-        // L'index est un cache : on le supprime et on le reconstruit depuis
-        // l'entity à jour (kind, parent_local_id) — un rescan le réalimente.
-        let drop = Table::drop()
-            .table(entity::index_entry::Entity)
-            .if_exists()
-            .to_owned();
-        db.execute_unprepared(&drop.build(SqliteQueryBuilder))
-            .await?;
-
-        let stmt = schema
-            .create_table_from_entity(entity::index_entry::Entity)
-            .to_owned();
-        db.execute_unprepared(&stmt.build(SqliteQueryBuilder))
-            .await?;
-
-        // Index de recherche par MBID (réconciliation inter-membres).
-        let idx = Index::create()
-            .name("idx_index_entries_mbid")
-            .table(entity::index_entry::Entity)
-            .col(entity::index_entry::Column::Mbid)
-            .to_owned();
-        db.execute_unprepared(&idx.build(SqliteQueryBuilder))
-            .await?;
-
-        // Index de la clé de regroupement : dédoublonnage par entry_key.
-        let idx = Index::create()
-            .name("idx_index_entries_entry_key")
-            .table(entity::index_entry::Entity)
-            .col(entity::index_entry::Column::EntryKey)
-            .to_owned();
-        db.execute_unprepared(&idx.build(SqliteQueryBuilder))
-            .await?;
-
-        // Index composite du fallback heuristique, par type d'entité
-        // (ADR 0002 : `(kind, title_norm, artist_norm, year)`).
-        let idx = Index::create()
-            .name("idx_index_entries_heur")
-            .table(entity::index_entry::Entity)
-            .col(entity::index_entry::Column::Kind)
-            .col(entity::index_entry::Column::TitleNorm)
-            .col(entity::index_entry::Column::ArtistNorm)
-            .col(entity::index_entry::Column::Year)
-            .to_owned();
-        db.execute_unprepared(&idx.build(SqliteQueryBuilder))
-            .await?;
-
-        Ok(())
+        rebuild_index_entries(manager).await
     }
 
     async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
@@ -86,4 +37,61 @@ impl MigrationTrait for Migration {
             "down m0004 non supporté : supprimer subnet.db et relancer le scan".into(),
         ))
     }
+}
+
+/// Supprime et reconstruit `index_entries` (et ses index) depuis l'entity à
+/// jour. Réutilisé par les migrations suivantes qui modifient la table : un
+/// `ALTER TABLE ADD COLUMN` échouerait sur une base neuve, déjà créée par
+/// cette migration avec les colonnes de l'entity courante.
+pub(super) async fn rebuild_index_entries(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
+    let db = manager.get_connection();
+    let schema = Schema::new(DbBackend::Sqlite);
+
+    // L'index est un cache : on le supprime et on le reconstruit depuis
+    // l'entity à jour (kind, parent_local_id) — un rescan le réalimente.
+    let drop = Table::drop()
+        .table(entity::index_entry::Entity)
+        .if_exists()
+        .to_owned();
+    db.execute_unprepared(&drop.build(SqliteQueryBuilder))
+        .await?;
+
+    let stmt = schema
+        .create_table_from_entity(entity::index_entry::Entity)
+        .to_owned();
+    db.execute_unprepared(&stmt.build(SqliteQueryBuilder))
+        .await?;
+
+    // Index de recherche par MBID (réconciliation inter-membres).
+    let idx = Index::create()
+        .name("idx_index_entries_mbid")
+        .table(entity::index_entry::Entity)
+        .col(entity::index_entry::Column::Mbid)
+        .to_owned();
+    db.execute_unprepared(&idx.build(SqliteQueryBuilder))
+        .await?;
+
+    // Index de la clé de regroupement : dédoublonnage par entry_key.
+    let idx = Index::create()
+        .name("idx_index_entries_entry_key")
+        .table(entity::index_entry::Entity)
+        .col(entity::index_entry::Column::EntryKey)
+        .to_owned();
+    db.execute_unprepared(&idx.build(SqliteQueryBuilder))
+        .await?;
+
+    // Index composite du fallback heuristique, par type d'entité
+    // (ADR 0002 : `(kind, title_norm, artist_norm, year)`).
+    let idx = Index::create()
+        .name("idx_index_entries_heur")
+        .table(entity::index_entry::Entity)
+        .col(entity::index_entry::Column::Kind)
+        .col(entity::index_entry::Column::TitleNorm)
+        .col(entity::index_entry::Column::ArtistNorm)
+        .col(entity::index_entry::Column::Year)
+        .to_owned();
+    db.execute_unprepared(&idx.build(SqliteQueryBuilder))
+        .await?;
+
+    Ok(())
 }

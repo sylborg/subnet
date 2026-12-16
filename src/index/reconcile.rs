@@ -324,6 +324,7 @@ mod tests {
             match_status: MatchStatus::Heuristic,
             entry_key: String::new(),
             score: None,
+            media: Default::default(),
         }
     }
 

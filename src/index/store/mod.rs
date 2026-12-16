@@ -95,6 +95,7 @@ mod tests {
             match_status: MatchStatus::ExactMbid,
             entry_key: String::new(),
             score: None,
+            media: Default::default(),
         }
     }
 
@@ -231,6 +232,10 @@ mod tests {
             match_status: Set("bogus".into()),
             entry_key: Set("heur:titre|artiste|-".into()),
             score: Set(None),
+            track: Set(None),
+            disc: Set(None),
+            duration: Set(None),
+            created: Set(None),
             title_norm: Set("titre".into()),
             artist_norm: Set("artiste".into()),
             scan_id: Set("scan-x".into()),

@@ -11,11 +11,23 @@ use serde_json::{json, Value};
 use crate::domain::{ComposedId, LocalId, MemberId};
 use crate::index::model::IndexEntry;
 
-/// Champs communs optionnels de la spec (year, musicBrainzId) — le MBID
-/// n'est jamais un identifiant de contenu : il est transmis tel quel.
+/// Champs communs optionnels de la spec (year, musicBrainzId, track,
+/// discNumber, duration, created), posés seulement s'ils sont connus — le
+/// MBID n'est jamais un identifiant de contenu : il est transmis tel quel.
 fn with_meta(v: &mut Value, e: &IndexEntry) {
-    if let Some(year) = e.year {
-        v["year"] = json!(year);
+    let m = &e.media;
+    for (key, val) in [
+        ("year", e.year),
+        ("track", m.track),
+        ("discNumber", m.disc),
+        ("duration", m.duration),
+    ] {
+        if let Some(n) = val {
+            v[key] = json!(n);
+        }
+    }
+    if let Some(created) = &m.created {
+        v["created"] = json!(created);
     }
     if let Some(mbid) = &e.mbid {
         v["musicBrainzId"] = json!(mbid.to_string());
@@ -120,6 +132,7 @@ mod tests {
             match_status: MatchStatus::Heuristic,
             entry_key: String::new(),
             score: None,
+            media: Default::default(),
         }
     }
 

@@ -19,7 +19,7 @@ use sea_orm::{
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 
-use super::super::model::{EntryKind, IndexEntry, MatchStatus};
+use super::super::model::{EntryKind, IndexEntry, MatchStatus, MediaInfo};
 use super::super::reconcile;
 use super::entity::index_entry;
 use super::IndexStore;
@@ -103,6 +103,10 @@ fn to_active_model(e: &IndexEntry, scan_id: &str) -> index_entry::ActiveModel {
         match_status: Set(match_status_str(e.match_status).to_string()),
         entry_key: Set(e.entry_key.clone()),
         score: Set(e.score),
+        track: Set(e.media.track),
+        disc: Set(e.media.disc),
+        duration: Set(e.media.duration),
+        created: Set(e.media.created.clone()),
         title_norm: Set(reconcile::normalize_text(&e.title)),
         artist_norm: Set(reconcile::normalize_text(&e.artist)),
         scan_id: Set(scan_id.to_string()),
@@ -144,13 +148,19 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
         match_status,
         entry_key: m.entry_key,
         score: m.score,
+        media: MediaInfo {
+            track: m.track,
+            disc: m.disc,
+            duration: m.duration,
+            created: m.created,
+        },
     })
 }
 
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
 /// `scan_id` est aussi mise à jour : une entrée revue par le scan courant
 /// appartient à la génération courante (elle survivra à la purge par génération).
-const UPSERT_COLUMNS: [index_entry::Column; 13] = [
+const UPSERT_COLUMNS: [index_entry::Column; 17] = [
     index_entry::Column::Kind,
     index_entry::Column::ParentLocalId,
     index_entry::Column::Mbid,
@@ -161,6 +171,10 @@ const UPSERT_COLUMNS: [index_entry::Column; 13] = [
     index_entry::Column::MatchStatus,
     index_entry::Column::EntryKey,
     index_entry::Column::Score,
+    index_entry::Column::Track,
+    index_entry::Column::Disc,
+    index_entry::Column::Duration,
+    index_entry::Column::Created,
     index_entry::Column::TitleNorm,
     index_entry::Column::ArtistNorm,
     index_entry::Column::ScanId,

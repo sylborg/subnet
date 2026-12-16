@@ -84,6 +84,24 @@ impl AlbumListType {
             AlbumListType::ByYear => "byYear",
         }
     }
+
+    /// Critère depuis la valeur du paramètre `type` (`None` si inconnue).
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            AlbumListType::Random,
+            AlbumListType::Newest,
+            AlbumListType::Highest,
+            AlbumListType::Frequent,
+            AlbumListType::Recent,
+            AlbumListType::Starred,
+            AlbumListType::AlphabeticalByName,
+            AlbumListType::AlphabeticalByArtist,
+            AlbumListType::ByGenre,
+            AlbumListType::ByYear,
+        ]
+        .into_iter()
+        .find(|t| t.as_str() == s)
+    }
 }
 
 /// `getAlbumList2` → `albumList2` = `{"album": [...]}` (objet, pas liste directe).
@@ -116,6 +134,9 @@ pub struct Album {
     pub music_brainz_id: Option<String>,
     #[serde(default)]
     pub starred: Option<String>,
+    /// Date d'ajout (ISO 8601) : tri `newest` de `getAlbumList2`.
+    #[serde(default)]
+    pub created: Option<String>,
 }
 
 /// `getArtist` → `artist` : artiste + ses albums (`AlbumID3`).

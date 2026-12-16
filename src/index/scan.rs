@@ -45,7 +45,7 @@ use crate::client::models::AlbumListType;
 use crate::client::ClientError;
 use crate::domain::{LocalId, MemberId, MusicBrainzId};
 use crate::error::Result;
-use crate::index::model::{EntryKind, IndexEntry, MatchStatus, ScanStatus};
+use crate::index::model::{EntryKind, IndexEntry, MatchStatus, MediaInfo, ScanStatus};
 use crate::registry::member::Member;
 use crate::registry::Registry;
 
@@ -245,6 +245,7 @@ impl Scanner {
                 match_status: MatchStatus::Heuristic,
                 entry_key: String::new(),
                 score: None,
+                media: Default::default(),
             })
             .collect();
         // À la reprise, les artistes sont déjà comptés dans `entries` du
@@ -333,6 +334,11 @@ impl Scanner {
                     match_status: MatchStatus::Heuristic,
                     entry_key: String::new(),
                     score: None,
+                    media: MediaInfo {
+                        duration: album.duration,
+                        created: album.created.clone(),
+                        ..Default::default()
+                    },
                 });
                 for song in &detail.song {
                     let mbid = song.music_brainz_id.clone().map(MusicBrainzId);
@@ -363,6 +369,12 @@ impl Scanner {
                         match_status,
                         entry_key: String::new(),
                         score: None,
+                        media: MediaInfo {
+                            track: song.track,
+                            disc: song.disc_number,
+                            duration: song.duration,
+                            created: None,
+                        },
                     });
                 }
                 Ok(entries)

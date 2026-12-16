@@ -39,6 +39,11 @@ pub struct Model {
     pub match_status: String,
     pub entry_key: String,
     pub score: Option<f64>,
+    /// Métadonnées d'affichage et de tri (m0005) : voir `MediaInfo`.
+    pub track: Option<i64>,
+    pub disc: Option<i64>,
+    pub duration: Option<i64>,
+    pub created: Option<String>,
     pub title_norm: String,
     pub artist_norm: String,
     pub scan_id: String,
