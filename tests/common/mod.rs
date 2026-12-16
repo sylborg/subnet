@@ -450,3 +450,44 @@ pub fn values_of(params: &[(String, String)], key: &str) -> Vec<String> {
         .map(|(_, v)| v.clone())
         .collect()
 }
+
+/// alice (bibliothèque m1, down) : `endpoint?query` → 503 code 0, sans
+/// aucun appel `endpoint` à un membre (jamais de repli, ADR 0005 §6).
+pub async fn assert_refus_bibliotheque_down(tag: &str, endpoint: &str, query: &str) {
+    let h = hub_homes(tag).await;
+    h.m1.fail_ping.store(true, Ordering::SeqCst);
+    h.state.registry.refresh_health(&h.state.store).await;
+    let (status, body) =
+        get_json_status(&http_no_redirect(), &h.url(ALICE_KEY, endpoint, query)).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["subsonic-response"]["error"]["code"], 0);
+    assert_aucun_appel(&h, endpoint);
+}
+
+/// carol (sans bibliothèque) : `endpoint?query` → 403 code 50 (ADR 0005 §7).
+pub async fn assert_refus_sans_bibliotheque(h: &HomesHub, endpoint: &str, query: &str) {
+    let (status, body) =
+        get_json_status(&http_no_redirect(), &h.url(CAROL_KEY, endpoint, query)).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["subsonic-response"]["error"]["code"], 50);
+    assert_aucun_appel(h, endpoint);
+}
+
+/// alice : `endpoint?query` porte un contenu hors bibliothèque → requête
+/// entière refusée, 404 code 70, sans aucun appel (ADR 0005 §4).
+pub async fn assert_refus_hors_bibliotheque(h: &HomesHub, endpoint: &str, query: &str) {
+    let (status, body) =
+        get_json_status(&http_no_redirect(), &h.url(ALICE_KEY, endpoint, query)).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["subsonic-response"]["error"]["code"], 70);
+    assert_aucun_appel(h, endpoint);
+}
+
+fn assert_aucun_appel(h: &HomesHub, endpoint: &str) {
+    for stub in [&h.m1, &h.m2] {
+        assert!(
+            user_calls_to(stub, endpoint).is_empty(),
+            "{endpoint} ne doit atteindre aucun membre"
+        );
+    }
+}

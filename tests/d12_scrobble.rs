@@ -6,11 +6,9 @@
 
 mod common;
 
-use std::sync::atomic::Ordering;
-
 use common::{
-    get_json, get_json_status, http_no_redirect, hub_homes, user_calls_to, values_of, ALICE_KEY,
-    ALICE_ON_M1, CAROL_KEY,
+    get_json, http_no_redirect, hub_homes, user_calls_to, values_of, ALICE_KEY, ALICE_ON_M1,
+    CAROL_KEY,
 };
 
 /// Critère : le scrobble atterrit sur la bibliothèque de rattachement, avec
@@ -102,18 +100,7 @@ async fn get_now_playing_servi_par_la_bibliotheque_ids_composes() {
 /// autre membre.
 #[tokio::test]
 async fn bibliotheque_down_erreur_propre_sans_repli() {
-    let h = hub_homes("d12-down").await;
-    h.m1.fail_ping.store(true, Ordering::SeqCst);
-    h.state.registry.refresh_health(&h.state.store).await;
-    let (status, body) = get_json_status(
-        &http_no_redirect(),
-        &h.url(ALICE_KEY, "scrobble", "id=m1.so-3"),
-    )
-    .await;
-    assert_eq!(status, 503, "{body}");
-    assert_eq!(body["subsonic-response"]["error"]["code"], 0);
-    assert!(user_calls_to(&h.m1, "scrobble").is_empty());
-    assert!(user_calls_to(&h.m2, "scrobble").is_empty());
+    common::assert_refus_bibliotheque_down("d12-down", "scrobble", "id=m1.so-3").await;
 }
 
 /// ADR 0005 §7 : sans bibliothèque, scrobble refusé (code 50), écoutes en
@@ -121,12 +108,8 @@ async fn bibliotheque_down_erreur_propre_sans_repli() {
 #[tokio::test]
 async fn sans_bibliotheque_scrobble_refuse_et_now_playing_vide() {
     let h = hub_homes("d12-carol").await;
-    let http = http_no_redirect();
-    let (status, body) = get_json_status(&http, &h.url(CAROL_KEY, "scrobble", "id=m1.so-3")).await;
-    assert_eq!(status, 403, "{body}");
-    assert_eq!(body["subsonic-response"]["error"]["code"], 50);
-
-    let body = get_json(&http, &h.url(CAROL_KEY, "getNowPlaying", "")).await;
+    common::assert_refus_sans_bibliotheque(&h, "scrobble", "id=m1.so-3").await;
+    let body = get_json(&http_no_redirect(), &h.url(CAROL_KEY, "getNowPlaying", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert_eq!(
         body["subsonic-response"]["nowPlaying"],

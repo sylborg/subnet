@@ -781,6 +781,27 @@ const HOME_ENDPOINTS: &[HomeEndpoint] = &[
         id_keys: &[],
         no_home: NoHome::Empty("nowPlaying"),
     },
+    // #78 : favoris et notes.
+    HomeEndpoint {
+        endpoint: "star",
+        id_keys: &["id", "albumId", "artistId"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "unstar",
+        id_keys: &["id", "albumId", "artistId"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "setRating",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "getStarred2",
+        id_keys: &[],
+        no_home: NoHome::Empty("starred2"),
+    },
 ];
 
 /// Routes `/rest/<endpoint>` et `.view` des [`HOME_ENDPOINTS`].

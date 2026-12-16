@@ -84,6 +84,8 @@ pub type UserCall = (String, Vec<(String, String)>);
 struct UserState {
     /// Ids du dernier `scrobble` avec `submission=false` (`getNowPlaying`).
     now_playing: Vec<String>,
+    /// Favoris : (paramètre `id`/`albumId`/`artistId`, id local).
+    starred: Vec<(String, String)>,
 }
 
 /// Catalogue généré (gros membre, critère > 10k morceaux de l'issue #9).
@@ -1043,7 +1045,17 @@ pub fn router(state: Arc<StubState>) -> Router {
 }
 
 /// Endpoints d'état utilisateur simulés (ADR 0005).
-const USER_ENDPOINTS: &[&str] = &["scrobble", "getNowPlaying"];
+const USER_ENDPOINTS: &[&str] = &[
+    "scrobble",
+    "getNowPlaying",
+    "star",
+    "unstar",
+    "setRating",
+    "getStarred2",
+];
+
+/// Clés des favoris : paramètre de `star` → clé de `starred2`.
+const STAR_KEYS: [(&str, &str); 3] = [("id", "song"), ("albumId", "album"), ("artistId", "artist")];
 
 fn user_routes() -> Router<Arc<StubState>> {
     let mut r = Router::new();
@@ -1095,6 +1107,31 @@ async fn user_call(
                 us.now_playing = values("id");
             }
             envelope_ok(json!({}))
+        }
+        "star" | "unstar" => {
+            for (param, _) in STAR_KEYS {
+                for id in values(param) {
+                    let fav = (param.to_string(), id);
+                    us.starred.retain(|s| *s != fav);
+                    if endpoint == "star" {
+                        us.starred.push(fav);
+                    }
+                }
+            }
+            envelope_ok(json!({}))
+        }
+        "setRating" => envelope_ok(json!({})),
+        "getStarred2" => {
+            let mut starred2 = json!({});
+            for (param, key) in STAR_KEYS {
+                starred2[key] = us
+                    .starred
+                    .iter()
+                    .filter(|(p, _)| p == param)
+                    .map(|(_, id)| user_entry(id))
+                    .collect();
+            }
+            envelope_ok(json!({ "starred2": starred2 }))
         }
         "getNowPlaying" => envelope_ok(json!({
             "nowPlaying": { "entry": us.now_playing.iter().map(|id| user_entry(id)).collect::<Vec<_>>() }
