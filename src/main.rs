@@ -36,16 +36,88 @@ enum Commands {
     /// Affiche les profils de capacités persistés des membres du cluster
     /// (découverte `ping` + `getOpenSubsonicExtensions`, issue #6) :
     /// santé, mode (OpenSubsonic / noyau 1.13+), version serveur, extensions.
-    Members,
-    /// Statistiques de l'index global (issue #12 / C4) : albums/artistes par
-    /// membre, taux de couverture MBID, doublons inter-membres. **Lecture
-    /// seule de la base** : aucun membre n'est contacté.
-    Stats,
+    /// Avec `add`/`remove`, modifie à la place le manifeste de cluster signé
+    /// (issue #23 / F2) — sans démarrer le Hub.
+    Members {
+        #[command(subcommand)]
+        action: Option<MembersAction>,
+    },
+    /// Opérations d'inspection de l'index global (issue #23 / F2).
+    Index {
+        #[command(subcommand)]
+        action: IndexAction,
+    },
+    /// Force le rescan immédiat d'un seul membre (synchrone, issue #23 / F2).
+    Rescan {
+        /// Id du membre à rescanner (ex. `nas`).
+        member: String,
+    },
     /// Opérations sur le manifeste de cluster signé (JSON versionné, HMAC — issue #5).
     Manifest {
         #[command(subcommand)]
         action: ManifestAction,
     },
+}
+
+#[derive(Subcommand)]
+enum MembersAction {
+    /// Ajoute un membre au manifeste de cluster signé : le fichier
+    /// (`manifest_path` de la config) est re-signé et réécrit en place.
+    /// Aucun credential en clair : référence `env:` obligatoire. Le Hub doit
+    /// être redémarré pour prendre le changement en compte.
+    Add {
+        /// Id du membre (segment valide : non vide, sans '.' ni espace).
+        id: String,
+        /// URL racine du serveur membre (validée anti-SSRF, issue #37).
+        #[arg(long)]
+        url: String,
+        /// Compte de service exposé par le membre au Hub.
+        #[arg(long)]
+        service_user: String,
+        /// Transport du flux audio (`direct` est refusé en v1, issue #58).
+        #[arg(long, value_enum, default_value_t = TransportArg::Relay)]
+        transport: TransportArg,
+        /// Type de credential du compte de service.
+        #[arg(long, value_enum, default_value_t = CredentialTypeArg::ApiKey)]
+        credential_type: CredentialTypeArg,
+        /// Nom de la variable d'environnement portant le credential.
+        #[arg(long)]
+        credential_env: String,
+        /// Contact humain du membre (optionnel).
+        #[arg(long)]
+        contact: Option<String>,
+        /// Variable d'environnement du token `POST /notify` (optionnel).
+        #[arg(long)]
+        notify_env: Option<String>,
+    },
+    /// Retire un membre du manifeste signé (re-signé, réécrit en place) et
+    /// purge ses entrées de l'index (invariant §5 : pas d'orphelines).
+    Remove {
+        /// Id du membre à retirer.
+        id: String,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TransportArg {
+    Relay,
+    Direct,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum CredentialTypeArg {
+    ApiKey,
+    Password,
+}
+
+#[derive(Subcommand)]
+enum IndexAction {
+    /// Statistiques de l'index global (issue #12 / C4, #23 / F2) :
+    /// albums/artistes par membre, taux de couverture MBID, doublons
+    /// inter-membres. **Lecture seule de la base** : aucun membre n'est
+    /// contacté.
+    Stats,
 }
 
 #[derive(Subcommand)]
@@ -93,19 +165,59 @@ async fn main() -> Result<()> {
         };
     }
 
+    // `members add|remove` (issue #23 / F2) : modifie le manifeste signé sans
+    // démarrer le Hub — aucun membre contacté, aucun credential résolu
+    // (le manifeste ne contient que des références `env:`).
+    if let Some(Commands::Members {
+        action: Some(action),
+    }) = &cli.command
+    {
+        let secret = config.manifest_secret_bytes()?;
+        return match action {
+            MembersAction::Add {
+                id,
+                url,
+                service_user,
+                transport,
+                credential_type,
+                credential_env,
+                contact,
+                notify_env,
+            } => {
+                members_add(
+                    &config,
+                    &secret,
+                    id,
+                    url,
+                    service_user,
+                    *transport,
+                    *credential_type,
+                    credential_env,
+                    contact.as_deref(),
+                    notify_env.as_deref(),
+                )
+                .await
+            }
+            MembersAction::Remove { id } => members_remove(&config, &secret, id).await,
+        };
+    }
+
     let state = AppState::build(config).await?;
 
     // Premier passage de découverte santé/capacités (profils persistés en
-    // base, issue #6), puis scans périodiques en arrière-plan. `stats` est
-    // une lecture seule de la base : aucun membre n'est contacté (issue #12).
-    if !matches!(&cli.command, Some(Commands::Stats)) {
+    // base, issue #6), puis scans périodiques en arrière-plan. `index stats`
+    // est une lecture seule de la base : aucun membre n'est contacté.
+    if !matches!(&cli.command, Some(Commands::Index { .. })) {
         state.registry.refresh_health(&state.store).await;
     }
 
     match &cli.command {
         Some(Commands::Scan) => return run_scan(&state).await,
-        Some(Commands::Members) => return run_members(&state).await,
-        Some(Commands::Stats) => return run_stats(&state).await,
+        Some(Commands::Members { action: None }) => return run_members(&state).await,
+        Some(Commands::Index {
+            action: IndexAction::Stats,
+        }) => return run_stats(&state).await,
+        Some(Commands::Rescan { member }) => return run_rescan(&state, member).await,
         _ => {}
     }
 
@@ -189,11 +301,46 @@ async fn run_members(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// `subnet stats` : statistiques de l'index global lues en base (issue #12 /
-/// C4) — aucun membre contacté, aucun appel réseau.
+/// `subnet index stats` : statistiques de l'index global lues en base
+/// (issue #12 / C4, #23 / F2) — aucun membre contacté, aucun appel réseau.
 async fn run_stats(state: &AppState) -> Result<()> {
     let stats = state.store.index_stats().await?;
     print!("{}", subnet::index::stats::format_index_stats(&stats));
+    Ok(())
+}
+
+/// Rapport d'un membre après scan : entrées par statut de match + état du
+/// dernier scan (checkpoint de reprise, issue #9 / C1). Partagé par `scan`
+/// (tous les membres) et `rescan` (un seul membre).
+async fn print_member_scan_report(
+    state: &AppState,
+    member: &subnet::registry::member::Member,
+) -> Result<()> {
+    let exact = state
+        .store
+        .count_by_status(&member.id, MatchStatus::ExactMbid)
+        .await?;
+    let heur = state
+        .store
+        .count_by_status(&member.id, MatchStatus::Heuristic)
+        .await?;
+    let weak = state
+        .store
+        .count_by_status(&member.id, MatchStatus::WeakMatch)
+        .await?;
+    println!(
+        "- {}: {} entrées (mbid={exact}, heuristique/mode dégradé={heur}, match faible={weak})",
+        member.id,
+        exact + heur + weak
+    );
+    // État du dernier scan (issue #9 / C1) : statut + checkpoint de
+    // reprise (offset de pagination) + entrées écrites par ce scan.
+    if let Some(scan) = state.store.get_scan(&member.id).await? {
+        println!(
+            "    dernier scan : statut={:?}, entrées={}, checkpoint offset={}, scan_id={}",
+            scan.status, scan.entries, scan.offset, scan.scan_id
+        );
+    }
     Ok(())
 }
 
@@ -209,31 +356,140 @@ async fn run_scan(state: &AppState) -> Result<()> {
             println!("- {}: {} (esquivé, non scanné)", member.id, member.status);
             continue;
         }
-        let exact = state
-            .store
-            .count_by_status(&member.id, MatchStatus::ExactMbid)
-            .await?;
-        let heur = state
-            .store
-            .count_by_status(&member.id, MatchStatus::Heuristic)
-            .await?;
-        let weak = state
-            .store
-            .count_by_status(&member.id, MatchStatus::WeakMatch)
-            .await?;
-        println!(
-            "- {}: {} entrées (mbid={exact}, heuristique/mode dégradé={heur}, match faible={weak})",
-            member.id,
-            exact + heur + weak
-        );
-        // État du dernier scan (issue #9 / C1) : statut + checkpoint de
-        // reprise (offset de pagination) + entrées écrites par ce scan.
-        if let Some(scan) = state.store.get_scan(&member.id).await? {
-            println!(
-                "    dernier scan : statut={:?}, entrées={}, checkpoint offset={}, scan_id={}",
-                scan.status, scan.entries, scan.offset, scan.scan_id
-            );
-        }
+        print_member_scan_report(state, &member).await?;
     }
+    Ok(())
+}
+
+/// `subnet rescan <membre>` : rescan synchrone ciblé d'un seul membre
+/// (issue #23 / F2). Membre inconnu → erreur explicite ; membre `down` →
+/// rescan esquivé (affiché, pas d'erreur).
+async fn run_rescan(state: &AppState, member: &str) -> Result<()> {
+    use subnet::domain::MemberId;
+    let id = MemberId(member.to_string());
+    if !id.is_valid_segment() {
+        return Err(subnet::error::Error::BadRequest(format!(
+            "id de membre '{member}' invalide : segment non vide, sans '.' ni espace"
+        )));
+    }
+    let start = std::time::Instant::now();
+    match state.scan_member_now(&id).await? {
+        Some(_) => {
+            println!("rescan de {member} terminé en {:.1?}", start.elapsed());
+            if let Some(m) = state.registry.get(&id).await {
+                print_member_scan_report(state, &m).await?;
+            }
+        }
+        None => println!("- {member}: membre down, rescan esquivé (non scanné)"),
+    }
+    Ok(())
+}
+
+/// `subnet members add` (issue #23 / F2) : ajoute un membre au manifeste signé
+/// chargé depuis `manifest_path`, re-signe et réécrit le fichier en place.
+/// Le Hub n'est pas démarré : aucun membre contacté, aucun credential résolu
+/// (références `env:` uniquement, jamais de secret en clair).
+#[allow(clippy::too_many_arguments)]
+async fn members_add(
+    config: &Config,
+    secret: &[u8],
+    id: &str,
+    url: &str,
+    service_user: &str,
+    transport: TransportArg,
+    credential_type: CredentialTypeArg,
+    credential_env: &str,
+    contact: Option<&str>,
+    notify_env: Option<&str>,
+) -> Result<()> {
+    use subnet::registry::manifest::{CredentialRef, ManifestMember, NotifyRef, SignedManifest};
+    use subnet::registry::member::Transport;
+    let path = PathBuf::from(&config.manifest_path);
+    let mut signed = SignedManifest::load(&path, secret)?;
+    if signed.manifest.members.iter().any(|m| m.id == id) {
+        return Err(subnet::error::Error::Config(format!(
+            "membre '{id}' déjà présent dans le manifeste {}",
+            path.display()
+        )));
+    }
+    let transport = match transport {
+        TransportArg::Relay => Transport::Relay,
+        TransportArg::Direct => Transport::Direct,
+    };
+    let credential = match credential_type {
+        CredentialTypeArg::ApiKey => CredentialRef::ApiKey {
+            env: credential_env.to_string(),
+        },
+        CredentialTypeArg::Password => CredentialRef::Password {
+            env: credential_env.to_string(),
+        },
+    };
+    signed.manifest.members.push(ManifestMember {
+        id: id.to_string(),
+        url: url.to_string(),
+        transport,
+        service_user: service_user.to_string(),
+        contact: contact.map(str::to_string),
+        credential,
+        notify: notify_env.map(|env| NotifyRef {
+            env: env.to_string(),
+        }),
+    });
+    // Validation stricte du corps modifié (rejette notamment `direct` en v1,
+    // SEC-N5, et un id/une url invalide) avant re-signature.
+    signed.manifest.validate()?;
+    write_signed_manifest(&path, &signed.manifest, secret)?;
+    println!(
+        "membre '{id}' ajouté au manifeste {} ({} membre(s)) — redémarrer le Hub pour prise en compte",
+        path.display(),
+        signed.manifest.members.len()
+    );
+    Ok(())
+}
+
+/// `subnet members remove` (issue #23 / F2) : retire un membre du manifeste
+/// signé, re-signe et réécrit le fichier, puis purge ses entrées de l'index
+/// (invariant §5 : pas d'entrées orphelines après départ d'un membre).
+async fn members_remove(config: &Config, secret: &[u8], id: &str) -> Result<()> {
+    use subnet::domain::MemberId;
+    use subnet::index::store::IndexStore;
+    use subnet::registry::manifest::SignedManifest;
+    let path = PathBuf::from(&config.manifest_path);
+    let mut signed = SignedManifest::load(&path, secret)?;
+    let Some(pos) = signed.manifest.members.iter().position(|m| m.id == id) else {
+        return Err(subnet::error::Error::Config(format!(
+            "membre '{id}' inconnu du manifeste {}",
+            path.display()
+        )));
+    };
+    signed.manifest.members.remove(pos);
+    // Refuse un manifeste vide (validation stricte).
+    signed.manifest.validate()?;
+    let remaining = signed.manifest.members.len();
+    write_signed_manifest(&path, &signed.manifest, secret)?;
+    // Purge des entrées d'index du membre retiré (invariant §5).
+    let store = IndexStore::connect(&config.database_url).await?;
+    store.migrate().await?;
+    let purged = store.delete_member(&MemberId(id.to_string())).await?;
+    println!(
+        "membre '{id}' retiré du manifeste {} ({remaining} membre(s)), {purged} entrée(s) d'index purgée(s) — redémarrer le Hub pour prise en compte",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Re-signe un corps de manifeste et réécrit l'enveloppe signée en place.
+fn write_signed_manifest(
+    path: &Path,
+    body: &subnet::registry::manifest::ManifestBody,
+    secret: &[u8],
+) -> Result<()> {
+    use subnet::registry::manifest::SignedManifest;
+    let signed = SignedManifest::sign(body, secret)?;
+    let json = serde_json::to_string_pretty(&signed)
+        .map_err(|e| subnet::error::Error::Config(format!("sérialisation: {e}")))?;
+    std::fs::write(path, format!("{json}\n")).map_err(|e| {
+        subnet::error::Error::Config(format!("écriture de {}: {e}", path.display()))
+    })?;
     Ok(())
 }

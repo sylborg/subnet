@@ -498,3 +498,71 @@ fn assert_aucun_appel(h: &HomesHub, endpoint: &str) {
         );
     }
 }
+
+// --- CLI de bout en bout (binaire `subnet` via CARGO_BIN_EXE_subnet) ---
+
+/// Chemin de fichier temporaire unique (tag + pid + compteur + nanos).
+pub fn temp_path(tag: &str) -> std::path::PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "subnet-{tag}-{}-{}-{nanos}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ))
+}
+
+/// Écrit une config TOML de test pour la CLI (binaire `subnet`) : manifeste
+/// signé et base SQLite pointés vers des chemins temporaires.
+pub fn write_cli_config(manifest_path: &str, db_url: &str, tag: &str) -> std::path::PathBuf {
+    let path = temp_path(tag);
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+listen_addr = "127.0.0.1:0"
+database_url = "{db_url}"
+manifest_path = "{manifest_path}"
+manifest_hmac_secret = "hex:{MANIFEST_SECRET_HEX}"
+stream_token_secret = "hex:{MANIFEST_SECRET_HEX}"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+
+[[users]]
+name = "alice"
+password = "alice-pass"
+"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// Lance `subnet --config <cfg> <args...>` (bloquant, timeout 30 s) et retourne
+/// (code, stdout, stderr) — tests CLI de bout en bout.
+pub async fn run_cli(config: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let cfg = config.to_path_buf();
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_subnet"))
+                .arg("--config")
+                .arg(cfg)
+                .args(&args)
+                .output()
+                .expect("lancement du binaire subnet");
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        }),
+    )
+    .await
+    .expect("timeout 30 s dépassé pour le binaire subnet")
+    .expect("tâche spawn_blocking du binaire subnet")
+}

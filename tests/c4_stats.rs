@@ -1,5 +1,5 @@
 //! Tests d'intégration de l'issue #12 ([C4] Statistiques d'index) :
-//! une vue CLI `subnet stats` qui affiche, **sans dépendance lourde** et d'un
+//! une vue CLI `subnet index stats` qui affiche, **sans dépendance lourde** et d'un
 //! coup d'œil :
 //! - albums/artistes **par membre** ;
 //! - le **taux de couverture MBID** (global et par membre) ;
@@ -9,7 +9,7 @@
 //! - `stats_index_apres_scan_2_membres` : compteurs exacts au niveau store
 //!   après scan de 2 stubs identiques (mêmes 5 morceaux, `so-1` avec MBID) ;
 //! - `cli_scan_puis_stats` : bout en bout via le binaire (`subnet scan` puis
-//!   `subnet stats`), la commande stats lit la base **sans contacter** les
+//!   `subnet index stats`), la commande stats lit la base **sans contacter** les
 //!   membres (aucun stub requis au moment du stats).
 
 mod common;
@@ -158,7 +158,7 @@ async fn run_cli(config: &Path, args: &[&str]) -> (Option<i32>, String, String) 
     .expect("tâche spawn_blocking du binaire subnet")
 }
 
-/// Critère C4 « vue CLI » : `subnet scan` puis `subnet stats` — la commande
+/// Critère C4 « vue CLI » : `subnet scan` puis `subnet index stats` — la commande
 /// stats affiche la couverture MBID et les doublons, en lisant uniquement la
 /// base (les stubs sont arrêtés entre les deux : aucun appel réseau possible).
 #[tokio::test]
@@ -203,7 +203,7 @@ password = "alice-pass"
     // 2. stats via le binaire, stubs arrêtés : lecture seule de la base.
     drop(stub_a);
     drop(stub_b);
-    let (code, stdout, stderr) = run_cli(&cfg, &["stats"]).await;
+    let (code, stdout, stderr) = run_cli(&cfg, &["index", "stats"]).await;
     assert_eq!(code, Some(0), "stats CLI: {stderr}");
     assert!(
         stdout.contains("index global : 18 entrées, 2 albums, 2 artistes"),

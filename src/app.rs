@@ -155,4 +155,16 @@ impl AppState {
     pub async fn scan_now(&self) -> Result<()> {
         self.scanner.scan_all(&self.registry).await
     }
+
+    /// Scan synchrone d'un **seul** membre (CLI `subnet rescan <membre>`,
+    /// issue #23 / F2) : retourne le nombre d'entrées indexées, ou `None`
+    /// si le membre est connu mais indisponible (`down` → esquivé).
+    /// Membre inconnu → [`Error::UnknownMember`].
+    pub async fn scan_member_now(&self, member: &crate::domain::MemberId) -> Result<Option<usize>> {
+        match self.registry.get(member).await {
+            Some(m) if m.is_available() => Ok(Some(self.scanner.scan_member(&m).await?)),
+            Some(_) => Ok(None),
+            None => Err(crate::error::Error::UnknownMember(member.0.clone())),
+        }
+    }
 }
