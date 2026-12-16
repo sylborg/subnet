@@ -11,6 +11,11 @@ pub enum Error {
     BadRequest(String),
     #[error("non autorisé : credentials invalides ou absents")]
     Unauthorized,
+    /// Code Subsonic 50 : action non autorisée pour cet utilisateur.
+    #[error("non autorisé : {0}")]
+    Forbidden(String),
+    #[error("bibliothèque de rattachement indisponible : {0}")]
+    HomeUnavailable(String),
     #[error("membre inconnu : {0}")]
     UnknownMember(String),
     #[error("donnée introuvable : {0}")]
@@ -54,6 +59,12 @@ impl IntoResponse for Error {
                 StatusCode::UNAUTHORIZED,
                 40,
                 "non autorisé : credentials invalides ou absents".into(),
+            ),
+            Error::Forbidden(m) => (StatusCode::FORBIDDEN, 50, format!("non autorisé : {m}")),
+            Error::HomeUnavailable(m) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                0,
+                format!("bibliothèque de rattachement indisponible : {m}"),
             ),
             Error::UnknownMember(m) => (StatusCode::NOT_FOUND, 0, format!("membre inconnu : {m}")),
             // Code Subsonic 70 : donnée introuvable (id inconnu de l'index).

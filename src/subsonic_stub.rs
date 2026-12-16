@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
@@ -66,6 +66,49 @@ pub struct StubState {
     /// Si `offset >= cette valeur` (et != u32::MAX), `getAlbumList2` ne répond
     /// pas (sleep long) : simule un membre qui coupe en plein scan.
     pub hang_album_list2_from_offset: AtomicU32,
+    /// apiKeys acceptées en plus du mot de passe (compte délégué d'un
+    /// utilisateur sur sa bibliothèque de rattachement, ADR 0005).
+    accepted_api_keys: Mutex<HashSet<String>>,
+    /// Requêtes d'état utilisateur reçues (endpoint, paramètres dans l'ordre,
+    /// valeurs répétées comprises).
+    user_calls: Mutex<Vec<UserCall>>,
+    /// État utilisateur simulé : ce qu'un vrai membre stockerait.
+    user_state: Mutex<UserState>,
+}
+
+/// Requête d'état utilisateur reçue : (endpoint, paramètres dans l'ordre).
+pub type UserCall = (String, Vec<(String, String)>);
+
+/// État utilisateur simulé par le stub (écritures de la facade, ADR 0005).
+#[derive(Default)]
+struct UserState {
+    /// Ids du dernier `scrobble` avec `submission=false` (`getNowPlaying`).
+    now_playing: Vec<String>,
+    /// Favoris : (paramètre `id`/`albumId`/`artistId`, id local).
+    starred: Vec<(String, String)>,
+    /// Playlists : (id `pl-<n>`, nom, ids des morceaux).
+    playlists: Vec<(String, String, Vec<String>)>,
+    /// Compteur d'ids de playlist.
+    next_playlist: usize,
+    /// File de lecture : (ids, morceau courant, position en ms).
+    play_queue: Option<(Vec<String>, Option<String>, Option<String>)>,
+    /// Signets : (id du morceau, position en ms).
+    bookmarks: Vec<(String, String)>,
+}
+
+impl UserState {
+    fn playlist_mut(&mut self, id: &str) -> Option<&mut (String, String, Vec<String>)> {
+        self.playlists.iter_mut().find(|p| p.0 == id)
+    }
+}
+
+/// Playlist (`Playlist`/`PlaylistWithSongs`) ; morceaux inclus si `entries`.
+fn playlist_json((id, name, songs): &(String, String, Vec<String>), entries: bool) -> Value {
+    let mut p = json!({ "id": id, "name": name, "songCount": songs.len() });
+    if entries {
+        p["entry"] = songs.iter().map(|s| user_entry(s)).collect();
+    }
+    p
 }
 
 /// Catalogue généré (gros membre, critère > 10k morceaux de l'issue #9).
@@ -96,7 +139,24 @@ impl StubState {
             album_list2_in_flight: AtomicUsize::new(0),
             album_list2_max_in_flight: AtomicUsize::new(0),
             hang_album_list2_from_offset: AtomicU32::new(u32::MAX),
+            accepted_api_keys: Mutex::new(HashSet::new()),
+            user_calls: Mutex::new(Vec::new()),
+            user_state: Mutex::new(UserState::default()),
         }
+    }
+
+    /// Accepte `key` comme apiKey (mode OpenSubsonic) : compte délégué d'un
+    /// utilisateur.
+    pub fn accept_api_key(&self, key: &str) {
+        self.accepted_api_keys
+            .lock()
+            .expect("mutex keys")
+            .insert(key.to_string());
+    }
+
+    /// Requêtes d'état utilisateur reçues, paramètres dans l'ordre.
+    pub fn user_calls(&self) -> Vec<UserCall> {
+        self.user_calls.lock().expect("mutex user_calls").clone()
     }
 
     /// Liste des endpoints appelés (nom sans `.view`), dans l'ordre.
@@ -264,7 +324,8 @@ impl StubState {
     fn auth_ok(&self, params: &HashMap<String, String>) -> bool {
         if self.open_subsonic.load(Ordering::SeqCst) {
             if let Some(k) = params.get("apiKey") {
-                if *k == self.password {
+                let accepted = self.accepted_api_keys.lock().expect("mutex keys");
+                if *k == self.password || accepted.contains(k) {
                     return true;
                 }
             }
@@ -1001,8 +1062,201 @@ pub fn router(state: Arc<StubState>) -> Router {
         .route("/rest/getLyrics.view", get(get_lyrics))
         .route("/rest/getLyricsBySongId", get(get_lyrics_by_song_id))
         .route("/rest/getLyricsBySongId.view", get(get_lyrics_by_song_id))
+        .merge(user_routes())
         .fallback(unknown)
         .with_state(state)
+}
+
+/// Endpoints d'état utilisateur simulés (ADR 0005).
+const USER_ENDPOINTS: &[&str] = &[
+    "scrobble",
+    "getNowPlaying",
+    "star",
+    "unstar",
+    "setRating",
+    "getStarred2",
+    "getPlaylists",
+    "getPlaylist",
+    "createPlaylist",
+    "updatePlaylist",
+    "deletePlaylist",
+    "savePlayQueue",
+    "getPlayQueue",
+    "createBookmark",
+    "getBookmarks",
+    "deleteBookmark",
+];
+
+/// Clés des favoris : paramètre de `star` → clé de `starred2`.
+const STAR_KEYS: [(&str, &str); 3] = [("id", "song"), ("albumId", "album"), ("artistId", "artist")];
+
+fn user_routes() -> Router<Arc<StubState>> {
+    let mut r = Router::new();
+    for ep in USER_ENDPOINTS {
+        r = r
+            .route(&format!("/rest/{ep}"), get(user_call))
+            .route(&format!("/rest/{ep}.view"), get(user_call));
+    }
+    r
+}
+
+/// Entrée de morceau minimale d'une réponse d'état utilisateur.
+fn user_entry(id: &str) -> Value {
+    json!({ "id": id, "parent": "al-1", "isDir": false, "title": id })
+}
+
+/// Endpoint d'état utilisateur : enregistré dans `user_calls`, puis appliqué
+/// à l'état simulé.
+async fn user_call(
+    State(state): State<Arc<StubState>>,
+    OriginalUri(uri): OriginalUri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let endpoint = uri
+        .path()
+        .trim_start_matches("/rest/")
+        .trim_end_matches(".view")
+        .to_string();
+    let params: HashMap<String, String> = pairs.iter().cloned().collect();
+    if let Some(e) = gate(&state, &endpoint, &params).await {
+        return e;
+    }
+    state
+        .user_calls
+        .lock()
+        .expect("mutex user_calls")
+        .push((endpoint.clone(), pairs.clone()));
+    let values = |key: &str| -> Vec<String> {
+        pairs
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let mut us = state.user_state.lock().expect("mutex user_state");
+    match endpoint.as_str() {
+        "scrobble" => {
+            if params.get("submission").map(String::as_str) == Some("false") {
+                us.now_playing = values("id");
+            }
+            envelope_ok(json!({}))
+        }
+        "star" | "unstar" => {
+            for (param, _) in STAR_KEYS {
+                for id in values(param) {
+                    let fav = (param.to_string(), id);
+                    us.starred.retain(|s| *s != fav);
+                    if endpoint == "star" {
+                        us.starred.push(fav);
+                    }
+                }
+            }
+            envelope_ok(json!({}))
+        }
+        "setRating" => envelope_ok(json!({})),
+        "getStarred2" => {
+            let mut starred2 = json!({});
+            for (param, key) in STAR_KEYS {
+                starred2[key] = us
+                    .starred
+                    .iter()
+                    .filter(|(p, _)| p == param)
+                    .map(|(_, id)| user_entry(id))
+                    .collect();
+            }
+            envelope_ok(json!({ "starred2": starred2 }))
+        }
+        "getPlaylists" => envelope_ok(json!({
+            "playlists": { "playlist": us.playlists.iter().map(|p| playlist_json(p, false)).collect::<Vec<_>>() }
+        })),
+        "getPlaylist" => match params.get("id").and_then(|id| us.playlist_mut(id)) {
+            Some(p) => envelope_ok(json!({ "playlist": playlist_json(p, true) })),
+            None => failed(70, "playlist introuvable"),
+        },
+        "createPlaylist" => {
+            let songs = values("songId");
+            let id = match params.get("playlistId") {
+                Some(id) => id.clone(),
+                None => {
+                    us.next_playlist += 1;
+                    let id = format!("pl-{}", us.next_playlist);
+                    let name = params.get("name").cloned().unwrap_or_default();
+                    us.playlists.push((id.clone(), name, Vec::new()));
+                    id
+                }
+            };
+            match us.playlist_mut(&id) {
+                Some(p) => {
+                    p.2 = songs;
+                    envelope_ok(json!({ "playlist": playlist_json(p, true) }))
+                }
+                None => failed(70, "playlist introuvable"),
+            }
+        }
+        "updatePlaylist" => {
+            let id = params.get("playlistId").cloned().unwrap_or_default();
+            let Some(p) = us.playlist_mut(&id) else {
+                return failed(70, "playlist introuvable");
+            };
+            if let Some(name) = params.get("name") {
+                p.1 = name.clone();
+            }
+            let mut remove: Vec<usize> = values("songIndexToRemove")
+                .iter()
+                .filter_map(|i| i.parse().ok())
+                .collect();
+            remove.sort_unstable_by(|a, b| b.cmp(a));
+            for i in remove {
+                if i < p.2.len() {
+                    p.2.remove(i);
+                }
+            }
+            p.2.extend(values("songIdToAdd"));
+            envelope_ok(json!({}))
+        }
+        "deletePlaylist" => {
+            let id = params.get("id").cloned().unwrap_or_default();
+            us.playlists.retain(|p| p.0 != id);
+            envelope_ok(json!({}))
+        }
+        "savePlayQueue" => {
+            us.play_queue = Some((
+                values("id"),
+                params.get("current").cloned(),
+                params.get("position").cloned(),
+            ));
+            envelope_ok(json!({}))
+        }
+        "getPlayQueue" => match &us.play_queue {
+            Some((ids, current, position)) => envelope_ok(json!({ "playQueue": {
+                "entry": ids.iter().map(|id| user_entry(id)).collect::<Vec<_>>(),
+                "current": current,
+                "position": position.as_deref().and_then(|p| p.parse::<i64>().ok()),
+                "username": "stub",
+            }})),
+            None => envelope_ok(json!({})),
+        },
+        "createBookmark" | "deleteBookmark" => {
+            let id = params.get("id").cloned().unwrap_or_default();
+            us.bookmarks.retain(|b| b.0 != id);
+            if endpoint == "createBookmark" {
+                let position = params.get("position").cloned().unwrap_or_default();
+                us.bookmarks.push((id, position));
+            }
+            envelope_ok(json!({}))
+        }
+        "getBookmarks" => envelope_ok(json!({ "bookmarks": {
+            "bookmark": us.bookmarks.iter().map(|(id, position)| json!({
+                "position": position.parse::<i64>().unwrap_or(0),
+                "username": "stub",
+                "entry": user_entry(id),
+            })).collect::<Vec<_>>()
+        }})),
+        "getNowPlaying" => envelope_ok(json!({
+            "nowPlaying": { "entry": us.now_playing.iter().map(|id| user_entry(id)).collect::<Vec<_>>() }
+        })),
+        _ => failed(0, &format!("endpoint d'état inconnu du stub : {endpoint}")),
+    }
 }
 
 /// Lance le stub en mode Subsonic pur (aucune extension OpenSubsonic).

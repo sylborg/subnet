@@ -58,10 +58,7 @@ impl Member {
         // apiKey prioritaire (auth machine-à-machine OpenSubsonic) ; sinon
         // token legacy calculé depuis le mot de passe du compte de service
         // (seule auth comprise par un serveur Subsonic pur).
-        let auth = match credential {
-            Credential::ApiKey(k) => Auth::api_key(k),
-            Credential::Password(p) => Auth::token(def.service_user.clone(), p),
-        };
+        let auth = credential.auth(&def.service_user);
         Self {
             id: MemberId(def.id.clone()),
             url: def.url.trim_end_matches('/').to_string(),
@@ -79,6 +76,17 @@ impl Member {
     /// timeout de requête explicite).
     pub fn client(&self) -> OpenSubsonicClient {
         OpenSubsonicClient::with_timeout(self.url.clone(), self.auth.clone(), self.request_timeout)
+    }
+
+    /// Client vers ce membre avec un autre compte que le compte de service :
+    /// le compte délégué d'un utilisateur sur sa bibliothèque de rattachement
+    /// (ADR 0005).
+    pub fn client_as(&self, user: &str, credential: &Credential) -> OpenSubsonicClient {
+        OpenSubsonicClient::with_timeout(
+            self.url.clone(),
+            credential.auth(user),
+            self.request_timeout,
+        )
     }
 
     /// Le membre annonce-t-il l'extension OpenSubsonic `name` ?

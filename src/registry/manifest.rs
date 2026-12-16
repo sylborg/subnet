@@ -125,6 +125,19 @@ pub enum Credential {
     Password(String),
 }
 
+impl Credential {
+    /// Auth client correspondante : apiKey telle quelle (OpenSubsonic), sinon
+    /// token legacy calculé depuis le mot de passe de `user` (seule auth d'un
+    /// Subsonic pur).
+    pub fn auth(&self, user: &str) -> crate::client::auth::Auth {
+        use crate::client::auth::Auth;
+        match self {
+            Credential::ApiKey(k) => Auth::api_key(k),
+            Credential::Password(p) => Auth::token(user, p),
+        }
+    }
+}
+
 impl std::fmt::Debug for Credential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

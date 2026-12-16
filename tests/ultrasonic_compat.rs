@@ -8,7 +8,8 @@
 //!   (l'onglet « Titres » d'Ultrasonic appelle `getRandomSongs`, pas `search3`),
 //!   `getGenres` ;
 //! - lecture : **`stream.view?id=…&maxBitRate=…`** (Ultrasonic suffix `.view`),
-//!   `download.view`, `scrobble.view`, `getCoverArt.view`, avec `Range` en relais.
+//!   `download.view`, `getCoverArt.view`, avec `Range` en relais
+//!   (`scrobble` : bibliothèque de rattachement, `tests/d12_scrobble.rs`).
 //!
 //! En v1 tout le flux est **relayé via le Hub** (issue #58 / SEC-N5 : le
 //! mode `direct` / 302 est refusé au chargement du manifeste).
@@ -48,8 +49,9 @@ async fn demarrage_ultrasonic_sans_erreur() {
     assert!(!folders.is_empty(), "au moins un dossier racine : {body}");
     assert_eq!(folders[0]["id"], "0");
 
-    // Onglets Playlists et Genres : pas de fédération en v1 → liste vide
-    // **propre** (200 ok), pas une erreur 501.
+    // Onglets Playlists (utilisateur sans bibliothèque de rattachement,
+    // ADR 0005) et Genres (pas de fédération en v1) → liste vide **propre**
+    // (200 ok), pas une erreur 501.
     let body = get_json(&http, &rest(&hub, "getPlaylists", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert_eq!(
@@ -100,10 +102,9 @@ async fn demarrage_ultrasonic_sans_erreur() {
 
 /// Lecture d'un morceau via `stream.view?id=…&maxBitRate=…` (forme `.view`
 /// utilisée par Ultrasonic) : flux relayé via le Hub (v1, issue #58),
-/// `Range` → 206, `download.view` idem, et
-/// `scrobble.view` acquitté proprement (appelé par Ultrasonic à la lecture).
+/// `Range` → 206, `download.view` idem.
 #[tokio::test]
-async fn lecture_stream_view_direct_relais_range_scrobble() {
+async fn lecture_stream_view_direct_relais_range() {
     let (hub, state, stub_open, stub_pur) = common::hub_open_pur_scanned(
         "SUBNET_ULTRA_OPEN2_APIKEY",
         "SUBNET_ULTRA_PUR2_PASSWORD",
@@ -313,14 +314,6 @@ async fn lecture_stream_view_direct_relais_range_scrobble() {
         (status, bytes)
     };
     assert_eq!(status, 200);
-
-    // --- scrobble.view : acquitté localement (pas de fédération des stats) ---
-    let body = get_json(
-        &http,
-        &rest(&hub, "scrobble", &format!("id={song_open}&submission=true")),
-    )
-    .await;
-    assert_eq!(body["subsonic-response"]["status"], "ok");
 }
 
 /// `getCoverArt.view?id=<album>&size=…` : 302 signée (membre `direct`), puis
@@ -423,7 +416,7 @@ async fn endpoints_hors_perimetre_repondent_proprement() {
         "getShares",
         "getPodcasts",
         "jukeboxControl",
-        "getBookmarks",
+        "getInternetRadioStations",
     ] {
         let (status, body): (u16, Value) = get_json_status(&http, &rest(&hub, ep, "")).await;
         assert_eq!(status, 501, "{ep}");

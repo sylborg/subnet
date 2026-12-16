@@ -29,6 +29,7 @@ use crate::identity::HubUser;
 use crate::registry::member::Member;
 
 use super::from_index;
+use super::home::{self, HomeEndpoint, NoHome, Params};
 use super::proxy;
 use super::subsonic;
 
@@ -37,7 +38,7 @@ pub fn router(state: AppState) -> Router {
     // (issue #35) : aucun endpoint de la facade n'est servi sans credentials
     // valides. `/notify` (fédération inter-serveurs, issue #8) est hors de ce
     // périmètre mais a sa propre authentification (token du manifeste).
-    let api = Router::new()
+    let api = home_routes(Router::new())
         .route("/rest/ping", rest(ping))
         .route("/rest/ping.view", rest(ping))
         .route("/rest/getLicense", rest(get_license))
@@ -73,12 +74,10 @@ pub fn router(state: AppState) -> Router {
         // Onglet « Titres » d'Ultrasonic : getRandomSongs depuis l'index.
         .route("/rest/getRandomSongs", rest(get_random_songs))
         .route("/rest/getRandomSongs.view", rest(get_random_songs))
-        // Servis localement par le Hub (pas de fédération de dossiers/playlist/
+        // Servis localement par le Hub (pas de fédération de dossiers ni de
         // genre en v1) : réponses propres, pas d'erreur 501.
         .route("/rest/getMusicFolders", rest(get_music_folders))
         .route("/rest/getMusicFolders.view", rest(get_music_folders))
-        .route("/rest/getPlaylists", rest(get_playlists))
-        .route("/rest/getPlaylists.view", rest(get_playlists))
         .route("/rest/getGenres", rest(get_genres))
         .route("/rest/getGenres.view", rest(get_genres))
         // Appelé par les clients à la lecture : acquitté localement en v1.
@@ -750,29 +749,119 @@ async fn get_music_folders(State(state): State<AppState>) -> Json<Value> {
     })))
 }
 
-/// `getPlaylists` : pas de playlists fédérées en v1 → liste vide **propre**
-/// (un serveur sans playlists répond une liste vide, pas une erreur).
-async fn get_playlists() -> Json<Value> {
-    Json(subsonic::ok(json!({ "playlists": { "playlist": [] } })))
-}
-
 /// `getGenres` : le genre n'est pas indexé en v1 → liste vide propre.
 async fn get_genres() -> Json<Value> {
     Json(subsonic::ok(json!({ "genres": { "genre": [] } })))
 }
 
-/// `scrobble` (appelé par les clients à la lecture) : pas de statistiques
-/// fédérées en v1 → acquitté localement (`ok`), tracé en debug.
-async fn scrobble(Query(params): Query<HashMap<String, String>>) -> Result<Json<Value>> {
-    let id = params
-        .get("id")
-        .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
-    let submission = params
-        .get("submission")
-        .map(String::as_str)
-        .unwrap_or("true");
-    tracing::debug!(id, submission, "scrobble acquitté localement (v1)");
-    Ok(Json(subsonic::ok(json!({}))))
+/// `scrobble` : écoute enregistrée sur la bibliothèque de rattachement
+/// (ADR 0005, issue #77) ; contenu hors bibliothèque ignoré.
+async fn scrobble(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    let payload = home::scrobble(&state, &user, params).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// Endpoints servis par la bibliothèque de rattachement (ADR 0005).
+const HOME_ENDPOINTS: &[HomeEndpoint] = &[
+    // #77 : écoutes en cours.
+    HomeEndpoint {
+        endpoint: "getNowPlaying",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "nowPlaying": {} })),
+    },
+    // #78 : favoris et notes.
+    HomeEndpoint {
+        endpoint: "star",
+        id_keys: &["id", "albumId", "artistId"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "unstar",
+        id_keys: &["id", "albumId", "artistId"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "setRating",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "getStarred2",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "starred2": {} })),
+    },
+    // #79 : playlists (ids de playlist propres à la bibliothèque).
+    HomeEndpoint {
+        endpoint: "getPlaylists",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "playlists": { "playlist": [] } })),
+    },
+    HomeEndpoint {
+        endpoint: "getPlaylist",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "createPlaylist",
+        id_keys: &["playlistId", "songId"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "updatePlaylist",
+        id_keys: &["playlistId", "songIdToAdd"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "deletePlaylist",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    // #80 : file de lecture et signets.
+    HomeEndpoint {
+        endpoint: "savePlayQueue",
+        id_keys: &["id", "current"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "getPlayQueue",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({})),
+    },
+    HomeEndpoint {
+        endpoint: "createBookmark",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "getBookmarks",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "bookmarks": {} })),
+    },
+    HomeEndpoint {
+        endpoint: "deleteBookmark",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+];
+
+/// Routes `/rest/<endpoint>` et `.view` des [`HOME_ENDPOINTS`].
+fn home_routes(mut api: Router<AppState>) -> Router<AppState> {
+    for &spec in HOME_ENDPOINTS {
+        let handler = move |State(state): State<AppState>,
+                            AuthUser(user): AuthUser,
+                            Query(params): Query<Params>| async move {
+            let payload = home::forward(&state, &user, params, spec).await?;
+            Ok::<_, Error>(Json(subsonic::ok(payload)))
+        };
+        api = api
+            .route(&format!("/rest/{}", spec.endpoint), rest(handler))
+            .route(&format!("/rest/{}.view", spec.endpoint), rest(handler));
+    }
+    api
 }
 
 #[cfg(test)]
