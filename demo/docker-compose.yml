@@ -1,0 +1,115 @@
+# Démo de bout en bout (issue #24 / F3) : Hub Subnet + 2 Navidrome en une
+# commande.
+#
+#   cd demo && docker compose up --build -d
+#
+# Parcours de test : voir README.md dans ce dossier.
+# Arrêt : docker compose down   (down -v pour aussi supprimer les volumes)
+
+name: subnet-demo
+
+services:
+  # Génération de la bibliothèque de test (one-shot) — réutilise le générateur
+  # d'env/ (10 MP3 de 2 s, tags ID3v2.4 dont TXXX:MusicBrainz Track Id, avec
+  # doublons inter-membres volontaires dans library/shared/).
+  library-gen:
+    build:
+      context: ../env
+      dockerfile: tools.Dockerfile
+    volumes:
+      - ./library:/work/library
+    working_dir: /work
+    entrypoint: ["python3", "gen_library.py", "--out", "library"]
+
+  navidrome-1:
+    # Image épinglée pour la reproductibilité ; bump volontaire uniquement.
+    image: deluan/navidrome:0.64.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4533:4533"
+    environment:
+      ND_SCANSCHEDULE: "@every 1m"   # rescan fréquent pour la démo
+      ND_LOGLEVEL: "INFO"
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+    volumes:
+      # `shared/` est monté dans navidrome-1 ET navidrome-2 → doublons volontaires.
+      - ./library/shared:/music/shared:ro
+      - ./library/nd1:/music/nd1:ro
+      - nd1-data:/data
+    depends_on:
+      library-gen:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:4533/rest/ping.view?f=json"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  navidrome-2:
+    image: deluan/navidrome:0.64.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4534:4534"
+    environment:
+      ND_SCANSCHEDULE: "@every 1m"
+      ND_LOGLEVEL: "INFO"
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+    volumes:
+      - ./library/shared:/music/shared:ro
+      - ./library/nd2:/music/nd2:ro
+      - nd2-data:/data
+    depends_on:
+      library-gen:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:4534/rest/ping.view?f=json"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  # Provisionnement one-shot : comptes de service + apiKeys sur les 2 membres,
+  # manifeste de cluster signé (via `subnet manifest sign`) et config du Hub
+  # écrits dans ./config (gitignoré). Image = celle du Hub (binaire subnet dispo).
+  setup:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      navidrome-1:
+        condition: service_healthy
+      navidrome-2:
+        condition: service_healthy
+    volumes:
+      - ./:/work:ro
+      - ./config:/config
+    working_dir: /work
+    entrypoint: ["/bin/sh", "/work/setup.sh"]
+
+  # Le Hub : facade OpenSubsonic sur 127.0.0.1:4567, membres déclarés dans
+  # /config/manifest.json, credentials lus depuis /config/members.env.
+  hub:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:4567:4567"
+    env_file:
+      # Généré par le service `setup` avant le démarrage du hub (depends_on) ;
+      # `required: false` pour accepter le tout premier lancement.
+      - path: ./config/members.env
+        required: false
+    volumes:
+      - ./config:/config:ro
+      - hub-data:/data
+    command: ["--config", "/config/hub.config.toml"]
+
+volumes:
+  nd1-data:
+  nd2-data:
+  hub-data:

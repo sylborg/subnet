@@ -158,6 +158,14 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 
 <!-- source: src/main.rs (sous-commande `scan`), src/index/scan.rs -->
 
+### Démo docker compose en une commande (F3)
+
+**Hub + 2 Navidrome de démo, fonctionnels de bout en bout** :
+
+```bash
+cd demo && docker compose up --build -d     # parcours de test : demo/README.md
+```
+
 ## Qualité du code (CI + SonarCloud)
 
 Le dépôt est **public** : les mesures de qualité tournent gratuitement sur

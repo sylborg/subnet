@@ -26,3 +26,7 @@ __pycache__/
 *.old-*
 /manifest.unsigned.json
 COMMANDES.txt
+
+# Démo docker compose (générés au lancement ; config = secrets de démo locaux)
+demo/library/
+demo/config/
