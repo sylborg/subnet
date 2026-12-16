@@ -15,9 +15,18 @@ RUN cargo build --release --locked --bin subnet
 
 FROM debian:bookworm-slim
 # ca-certificates : appels https vers les membres ; curl/jq : setup de la démo.
+# User non-root dédié (sonar docker:S6471) : /data lui appartient pour que le
+# volume nommé `hub-data` (compose) soit initialisé avec les bons droits au
+# premier montage. Le service `setup` de la démo repasse en root côté compose
+# (user: "0:0") car il écrit dans le bind mount hôte ./config.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl jq \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 subnet \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin subnet \
+    && mkdir -p /data \
+    && chown subnet:subnet /data
 COPY --from=build /build/target/release/subnet /usr/local/bin/subnet
+USER subnet
 EXPOSE 4567
 ENTRYPOINT ["subnet"]

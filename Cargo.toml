@@ -49,7 +49,8 @@ sea-orm-migration = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tok
 # (issue #59 / F4, constat 19 de l'ADR 0003) : utilisé par les tests
 # d'intégration et les tests unitaires, jamais par le binaire livré.
 [dev-dependencies]
-subnet-stub = { path = "test-utils" }
+# version requise par cargo-deny (bans.wildcards = "deny") même sur un path.
+subnet-stub = { path = "test-utils", version = "0.1.0" }
 
 # SonarCloud (SonarScanner for Cargo, `cargo sonar-scanner`) : les clés en
 # kebab-case reçoivent le préfixe `sonar.` (ex. project-key → sonar.projectKey).

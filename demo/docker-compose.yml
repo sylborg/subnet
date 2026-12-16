@@ -84,6 +84,9 @@ services:
     volumes:
       - ./:/work:ro
       - ./config:/config
+    # L'image tourne en user non-root (subnet, uid 1000) ; le setup écrit dans
+    # le bind mount hôte ./config (créé root par Docker) : root requis ici.
+    user: "0:0"
     working_dir: /work
     entrypoint: ["/bin/sh", "/work/setup.sh"]
 

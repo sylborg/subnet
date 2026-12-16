@@ -140,7 +140,7 @@ create_service_user "$ND2_URL"
 
 ND1_KEY=$(create_api_key "$ND1_URL")
 ND2_KEY=$(create_api_key "$ND2_URL")
-[ -n "$ND1_KEY" ] && [ -n "$ND2_KEY" ] || { echo "ERREUR: apiKey non créée" >&2; exit 1; }
+[[ -n "$ND1_KEY" && -n "$ND2_KEY" ]] || { echo "ERREUR: apiKey non créée" >&2; exit 1; }
 
 echo "==> scan des bibliothèques"
 api "$ND1_URL" "$ADMIN_USER" "$ADMIN_PASS" startScan "fullScan=true" >/dev/null 2>&1 || true
