@@ -50,7 +50,14 @@ tags:
   - name: Facade Hub
     description: >-
       Endpoints exposés par le Hub aux applications clientes Subsonic/OpenSubsonic.
-      source: src/facade/router.rs:32-85
+      source: src/facade/router.rs:32-85.
+      Chaque route `/rest/*` de la facade, routes inconnues comprises, accepte
+      aussi `POST` avec un corps `application/x-www-form-urlencoded`
+      (extension OpenSubsonic `formPost`) : voir le corps partagé
+      [`FormPost`](#/components/requestBodies/FormPost) et l'erreur
+      [`FormPostRejected`](#/components/responses/FormPostRejected) ; les
+      opérations ne sont pas dupliquées en `post`.
+      source: src/facade/router.rs:106,113-121
   - name: Socle OpenSubsonic
     description: >-
       Endpoints OpenSubsonic consommés par le Hub sur chaque membre du cluster
@@ -874,7 +881,53 @@ components:
       required: false
       description: "Décalage. Facade : défaut 0. source: src/facade/router.rs:269-273"
       schema: { type: integer, format: int32 }
+  requestBodies:
+    FormPost:
+      description: >-
+        Extension OpenSubsonic `formPost`, acceptée par **toutes** les routes
+        `/rest/*` de la facade (méthode `POST`, même chemin que le `GET`
+        documenté). Les paramètres du corps sont ajoutés à ceux de la query
+        string, puis la requête est traitée exactement comme le `GET`
+        équivalent : authentification comprise (`apiKey`, `u`/`s`/`t` ou
+        `u`/`p` peuvent être dans le corps), valeurs répétées conservées
+        (`id`, `songIdToAdd`…). Corps limité à **64 Kio** (65 536 octets) ;
+        au-delà, ou si la query string combinée n'est pas une URI valide
+        (longueur maximale d'une URI : 65 534 octets), la requête est
+        rejetée par [`FormPostRejected`](#/components/responses/FormPostRejected).
+        Un `POST` d'un autre type de contenu est traité sans lire le corps
+        (seule la query string compte).
+        La facade n'annonce `formPost` dans `getOpenSubsonicExtensions` que si
+        un membre disponible l'annonce.
+        source: src/facade/router.rs:113-159 ; src/registry/mod.rs:142-163
+      # source: src/facade/router.rs:113-159 ; src/registry/mod.rs:142-163
+      x-source: "src/facade/router.rs:113-159 ; src/registry/mod.rs:142-163"
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            description: Paramètres Subsonic de l'opération (mêmes noms que la query string).
+            additionalProperties: true
+          example: "u=alice&s=abc123&t=<token>&v=1.16.1&c=client&f=json&id=m1.so-1&id=m1.so-2"
   responses:
+    FormPostRejected:
+      description: >-
+        HTTP 400, enveloppe `failed` code **10**. Message « corps formPost
+        illisible ou trop volumineux » (corps de plus de 64 Kio ou illisible)
+        ou « paramètres formPost invalides » (query string combinée qui n'est
+        pas une URI valide). Rejet avant authentification : aucun handler
+        n'est appelé.
+        source: src/facade/router.rs:125,145-157 ; src/error.rs:51
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SubsonicResponse"
+          example:
+            subsonic-response:
+              status: failed
+              version: "1.16.1"
+              error:
+                code: 10
+                message: corps formPost illisible ou trop volumineux
     SubsonicError:
       description: >-
         Enveloppe `failed` avec code d'erreur Subsonic. Correspondance de la
