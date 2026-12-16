@@ -26,6 +26,7 @@ use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
+use crate::index::model::{EntryKind, ScanStatus};
 use crate::registry::member::Member;
 
 use super::from_index;
@@ -78,6 +79,10 @@ pub fn router(state: AppState) -> Router {
         // genre en v1) : réponses propres, pas d'erreur 501.
         .route("/rest/getMusicFolders", rest(get_music_folders))
         .route("/rest/getMusicFolders.view", rest(get_music_folders))
+        .route("/rest/getUser", rest(get_user))
+        .route("/rest/getUser.view", rest(get_user))
+        .route("/rest/getScanStatus", rest(get_scan_status))
+        .route("/rest/getScanStatus.view", rest(get_scan_status))
         .route("/rest/getGenres", rest(get_genres))
         .route("/rest/getGenres.view", rest(get_genres))
         // Appelé par les clients à la lecture : acquitté localement en v1.
@@ -747,6 +752,62 @@ async fn get_music_folders(State(state): State<AppState>) -> Json<Value> {
     Json(subsonic::ok(json!({
         "musicFolders": { "musicFolder": [{ "id": "0", "name": name }] }
     })))
+}
+
+/// `getUser?username=` : servi **localement** depuis les utilisateurs du
+/// Hub. Un utilisateur ne peut lire que son propre compte (pas de rôle
+/// admin en v1) : autre `username` → code 50. Rôles : lecture et
+/// téléchargement pour tous ; playlists et scrobble seulement avec une
+/// bibliothèque de rattachement (ADR 0005 : sans elle, ces écritures sont
+/// refusées) ; aucun rôle d'administration ou d'envoi de contenu.
+async fn get_user(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let username = params
+        .get("username")
+        .ok_or_else(|| Error::BadRequest("paramètre 'username' requis".into()))?;
+    if *username != user.0 {
+        return Err(Error::Forbidden(
+            "lecture du compte d'un autre utilisateur".into(),
+        ));
+    }
+    let writes = state.identity.home_of(&user).is_some();
+    Ok(Json(subsonic::ok(json!({
+        "user": {
+            "username": user.0,
+            "scrobblingEnabled": writes,
+            "adminRole": false,
+            "settingsRole": false,
+            "downloadRole": true,
+            "uploadRole": false,
+            "playlistRole": writes,
+            "coverArtRole": false,
+            "commentRole": false,
+            "podcastRole": false,
+            "streamRole": true,
+            "jukeboxRole": false,
+            "shareRole": false,
+            "videoConversionRole": false,
+            "folder": [0],
+        }
+    }))))
+}
+
+/// `getScanStatus` : état du scan de l'**index du Hub** (et non des
+/// membres) — `scanning` tant qu'un scan de membre est en cours, `count` =
+/// morceaux indexés.
+async fn get_scan_status(State(state): State<AppState>) -> Result<Json<Value>> {
+    let scans = state.store.all_scans().await?;
+    let scanning = scans.iter().any(|s| s.status == ScanStatus::Running);
+    let mut count = 0;
+    for m in state.registry.members().await {
+        count += state.store.count_kind(&m.id, EntryKind::Track).await?;
+    }
+    Ok(Json(subsonic::ok(json!({
+        "scanStatus": { "scanning": scanning, "count": count }
+    }))))
 }
 
 /// `getGenres` : le genre n'est pas indexé en v1 → liste vide propre.
