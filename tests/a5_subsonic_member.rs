@@ -109,7 +109,7 @@ async fn hub_with_stub(transport: Transport) -> (String, Arc<subnet_stub::StubSt
 }
 
 /// Endpoints du noyau Subsonic 1.13+ (plus l'appel de découverte des extensions).
-const CORE_ENDPOINTS: [&str; 9] = [
+const CORE_ENDPOINTS: [&str; 11] = [
     "ping",
     "getOpenSubsonicExtensions",
     "getArtists",
@@ -119,6 +119,9 @@ const CORE_ENDPOINTS: [&str; 9] = [
     "getAlbumList2",
     "search3",
     "getCoverArt",
+    // Noyau 1.13+ aussi, acheminés par la facade (page artiste des clients).
+    "getArtistInfo2",
+    "getTopSongs",
 ];
 // `stream` est binaire : vérifié à part.
 
@@ -617,6 +620,48 @@ async fn facade_serves_get_album_list_legacy() {
     // Servi depuis l'index (issue #14), tri alphabeticalByName.
     assert_eq!(albums[0]["id"], "nas.al-2");
     assert_eq!(albums[1]["id"], "nas.al-1");
+}
+
+/// La facade achemine `getArtistInfo2` / `getTopSongs` (noyau Subsonic 1.13+)
+/// vers le membre Subsonic pur : la page artiste des clients fonctionne avec
+/// un serveur de base Subsonic, IDs composés en retour, et toujours aucun
+/// appel hors noyau vers le membre.
+#[tokio::test]
+async fn facade_achemine_artist_info2_et_top_songs_chez_membre_pur() {
+    let (_stub_url, stub, state) = hub_with_stub(Transport::Relay).await;
+    state.scan_now().await.unwrap();
+    let hub = spawn_hub(state).await;
+    let http = http_no_redirect();
+    let auth = auth_q("alice", ALICE_PASS);
+
+    let body = get_json(
+        &http,
+        &format!("{hub}/rest/getArtistInfo2.view?id=nas.ar-1&v=1.16.1&c=test&f=json&{auth}"),
+    )
+    .await;
+    assert_eq!(body["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        body["subsonic-response"]["artistInfo2"]["similarArtist"][0]["id"],
+        "nas.ar-2"
+    );
+
+    let body = get_json(
+        &http,
+        &format!(
+            "{hub}/rest/getTopSongs.view?artist=Artiste A&count=2&v=1.16.1&c=test&f=json&{auth}"
+        ),
+    )
+    .await;
+    let songs = body["subsonic-response"]["topSongs"]["song"]
+        .as_array()
+        .unwrap();
+    assert_eq!(songs.len(), 2);
+    assert!(songs
+        .iter()
+        .all(|s| s["id"].as_str().unwrap().starts_with("nas.")));
+
+    // Toujours aucun appel hors noyau 1.13+ vers le membre Subsonic pur.
+    assert_core_only(&stub.called_endpoints());
 }
 
 /// Issue #35 (C1) : la facade exige une authentification sur **tous** les

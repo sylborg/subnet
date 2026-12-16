@@ -95,6 +95,13 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/getLyrics.view", rest(get_lyrics))
         .route("/rest/getLyricsBySongId", rest(get_lyrics_by_song_id))
         .route("/rest/getLyricsBySongId.view", rest(get_lyrics_by_song_id))
+        // Noyau Subsonic 1.13+ acheminés vers les membres sains (comme
+        // `getLyrics`, issue #71 / D10) : page artiste des clients
+        // (getArtistInfo2 / getTopSongs étaient refusés 501 en v1).
+        .route("/rest/getArtistInfo2", rest(get_artist_info2))
+        .route("/rest/getArtistInfo2.view", rest(get_artist_info2))
+        .route("/rest/getTopSongs", rest(get_top_songs))
+        .route("/rest/getTopSongs.view", rest(get_top_songs))
         // Toute route `/rest/*` inconnue répond en JSON Subsonic propre
         // (erreur code 0) et non en 404 HTML illisible pour les clients.
         // NB axum 0.8 : route_layer ne couvre PAS le fallback -> le
@@ -631,6 +638,51 @@ async fn get_lyrics_by_song_id(
     forward.push(("id".to_string(), id.local.0));
     let (_target, payload) =
         fanout_first_ok(&candidates, "getLyricsBySongId.view", &forward).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// `getArtistInfo2?id=<id composé>` : endpoint **noyau Subsonic 1.13+**
+/// (biographie, artistes similaires — données du membre, non
+/// synthétisables par le Hub). Acheminé au **membre propriétaire** de l'id
+/// d'abord, puis aux autres membres sains (un membre en erreur est sauté,
+/// issue #49 / D6) ; l'id composé est réécrit en id local à l'aller et les
+/// ids de la réponse recomposés (invariant §1). Aucune extension requise :
+/// un membre Subsonic pur le sert (invariant §4).
+async fn get_artist_info2(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let id = requested_id(&params)?;
+    let members = state.registry.available_members().await;
+    if members.is_empty() {
+        return Err(Error::NoHealthyMember);
+    }
+    // Candidats ordonnés : le membre propriétaire de l'id d'abord.
+    let mut candidates = members;
+    candidates.sort_by_key(|m| m.id != id.member);
+    let mut forward = proxy::forward_params(&params);
+    forward.retain(|(k, _)| k != "id");
+    forward.push(("id".to_string(), id.local.0));
+    let (_target, payload) = fanout_first_ok(&candidates, "getArtistInfo2.view", &forward).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// `getTopSongs?artist=<nom>&count=` : endpoint **noyau Subsonic 1.13+**
+/// (paramètre = nom d'artiste, pas un id) : premier membre sain qui répond
+/// `ok` ; les ids des morceaux de la réponse sont recomposés (invariant §1).
+async fn get_top_songs(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    if !params.contains_key("artist") {
+        return Err(Error::BadRequest("paramètre 'artist' requis".into()));
+    }
+    let members = state.registry.available_members().await;
+    if members.is_empty() {
+        return Err(Error::NoHealthyMember);
+    }
+    let forward = proxy::forward_params(&params);
+    let (_target, payload) = fanout_first_ok(&members, "getTopSongs.view", &forward).await?;
     Ok(Json(subsonic::ok(payload)))
 }
 
