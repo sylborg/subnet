@@ -17,8 +17,6 @@
 //!   membre qui n'annonce aucune extension OpenSubsonic reste pleinement
 //!   servi.
 
-use std::collections::HashMap;
-
 use serde_json::Value;
 
 use crate::app::AppState;
@@ -35,9 +33,11 @@ const ID_KEYS: [&str; 5] = ["id", "parent", "artistId", "albumId", "coverArt"];
 const RESERVED_PARAMS: [&str; 9] = ["u", "s", "t", "p", "apiKey", "v", "c", "f", "subnetToken"];
 
 /// Paramètres du client final à forwarder tels quels vers le membre.
-pub fn forward_params(params: &HashMap<String, String>) -> Vec<(String, String)> {
+pub fn forward_params<'a>(
+    params: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Vec<(String, String)> {
     params
-        .iter()
+        .into_iter()
         .filter(|(k, _)| !RESERVED_PARAMS.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
@@ -121,6 +121,7 @@ pub async fn available_members(state: &AppState) -> Result<Vec<Member>> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::HashMap;
 
     #[test]
     fn rewrite_ids_compose_les_identifiants_connues() {

@@ -108,6 +108,8 @@ pub struct IdentityManager {
     /// service de chaque membre) ; un user avec bibliothèque de rattachement
     /// a en plus son compte délégué sur ce membre (issue #76 / E5).
     mappings: HashMap<HubUser, HashMap<MemberId, ServiceAccount>>,
+    /// Bibliothèque de rattachement de chaque utilisateur qui en a une.
+    homes: HashMap<HubUser, HomeAccount>,
 }
 
 impl IdentityManager {
@@ -169,7 +171,12 @@ impl IdentityManager {
                 .or_default()
                 .insert(h.member.clone(), account);
         }
-        Self { users, mappings }
+        let homes = homes.iter().map(|h| (h.user.clone(), h.clone())).collect();
+        Self {
+            users,
+            mappings,
+            homes,
+        }
     }
 
     /// Authentifie un client de la facade à partir des paramètres de la
@@ -208,6 +215,12 @@ impl IdentityManager {
         let password = auth.password.as_deref()?;
         let expected = md5_hex(format!("{password}{salt}"));
         ct_eq(&expected, token).then(|| HubUser(user.clone()))
+    }
+
+    /// Bibliothèque de rattachement de `user` et son compte délégué ; `None` :
+    /// utilisateur en lecture seule (ADR 0005 §7).
+    pub fn home_of(&self, user: &HubUser) -> Option<&HomeAccount> {
+        self.homes.get(user)
     }
 
     /// Compte de service à utiliser pour `user` sur `member`.

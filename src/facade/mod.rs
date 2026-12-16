@@ -5,6 +5,7 @@
 //! localement ou renvoyés à un membre par défaut.
 
 pub mod from_index;
+pub mod home;
 pub mod proxy;
 pub mod router;
 pub mod subsonic;

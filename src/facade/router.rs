@@ -29,6 +29,7 @@ use crate::identity::HubUser;
 use crate::registry::member::Member;
 
 use super::from_index;
+use super::home::{self, HomeEndpoint, NoHome, Params};
 use super::proxy;
 use super::subsonic;
 
@@ -37,7 +38,7 @@ pub fn router(state: AppState) -> Router {
     // (issue #35) : aucun endpoint de la facade n'est servi sans credentials
     // valides. `/notify` (fédération inter-serveurs, issue #8) est hors de ce
     // périmètre mais a sa propre authentification (token du manifeste).
-    let api = Router::new()
+    let api = home_routes(Router::new())
         .route("/rest/ping", rest(ping))
         .route("/rest/ping.view", rest(ping))
         .route("/rest/getLicense", rest(get_license))
@@ -761,18 +762,41 @@ async fn get_genres() -> Json<Value> {
     Json(subsonic::ok(json!({ "genres": { "genre": [] } })))
 }
 
-/// `scrobble` (appelé par les clients à la lecture) : pas de statistiques
-/// fédérées en v1 → acquitté localement (`ok`), tracé en debug.
-async fn scrobble(Query(params): Query<HashMap<String, String>>) -> Result<Json<Value>> {
-    let id = params
-        .get("id")
-        .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
-    let submission = params
-        .get("submission")
-        .map(String::as_str)
-        .unwrap_or("true");
-    tracing::debug!(id, submission, "scrobble acquitté localement (v1)");
-    Ok(Json(subsonic::ok(json!({}))))
+/// `scrobble` : écoute enregistrée sur la bibliothèque de rattachement
+/// (ADR 0005, issue #77) ; contenu hors bibliothèque ignoré.
+async fn scrobble(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    let payload = home::scrobble(&state, &user, params).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// Endpoints servis par la bibliothèque de rattachement (ADR 0005).
+const HOME_ENDPOINTS: &[HomeEndpoint] = &[
+    // #77 : écoutes en cours.
+    HomeEndpoint {
+        endpoint: "getNowPlaying",
+        id_keys: &[],
+        no_home: NoHome::Empty("nowPlaying"),
+    },
+];
+
+/// Routes `/rest/<endpoint>` et `.view` des [`HOME_ENDPOINTS`].
+fn home_routes(mut api: Router<AppState>) -> Router<AppState> {
+    for &spec in HOME_ENDPOINTS {
+        let handler = move |State(state): State<AppState>,
+                            AuthUser(user): AuthUser,
+                            Query(params): Query<Params>| async move {
+            let payload = home::forward(&state, &user, params, spec).await?;
+            Ok::<_, Error>(Json(subsonic::ok(payload)))
+        };
+        api = api
+            .route(&format!("/rest/{}", spec.endpoint), rest(handler))
+            .route(&format!("/rest/{}.view", spec.endpoint), rest(handler));
+    }
+    api
 }
 
 #[cfg(test)]
