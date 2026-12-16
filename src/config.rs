@@ -138,6 +138,11 @@ impl Config {
             ));
         }
         let mut user_names = std::collections::HashSet::new();
+        // ADR 0005 §2 : unicité du compte délégué par bibliothèque — la paire
+        // (home_member, home_user) identifie un compte sur un membre ; deux
+        // utilisateurs Hub ne peuvent pas la partager (leurs écritures seraient
+        // confondues sur le membre).
+        let mut home_accounts = std::collections::HashSet::new();
         for u in &self.users {
             // Le nom d'utilisateur entre dans le payload du jeton HMAC scopé
             // utilisateur (séparateur '.') : un '.' casserait le parsage (C5).
@@ -173,6 +178,13 @@ impl Config {
                 if u.home_credential.is_none() {
                     return Err(Error::Config(format!(
                         "utilisateur '{}' : home_member '{home}' exige home_credential (référence env, jamais de secret en clair)",
+                        u.name
+                    )));
+                }
+                let home_user = u.home_user.as_deref().unwrap_or(u.name.as_str());
+                if !home_accounts.insert((home.as_str(), home_user)) {
+                    return Err(Error::Config(format!(
+                        "utilisateur '{}' : le compte '{home_user}' sur la bibliothèque '{home}' est déjà la bibliothèque de rattachement d'un autre utilisateur (unicité du compte délégué par membre, ADR 0005 §2)",
                         u.name
                     )));
                 }
@@ -218,5 +230,83 @@ impl Config {
             .strip_prefix("hex:")
             .ok_or_else(|| Error::Config("stream_token_secret doit commencer par 'hex:'".into()))?;
         hex::decode(hex_str).map_err(|e| Error::Config(format!("secret de jeton invalide: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Écrit une config TOML temporaire (nom unique par test) et la charge.
+    fn load_tmp(tag: &str, body: &str) -> Result<Config> {
+        let path =
+            std::env::temp_dir().join(format!("subnet-cfg-{tag}-{}.toml", std::process::id()));
+        std::fs::write(&path, body).unwrap();
+        let res = Config::load(&path);
+        std::fs::remove_file(&path).ok();
+        res
+    }
+
+    const HEADER: &str = r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite://test.db?mode=rwc"
+manifest_path = "manifest.json"
+manifest_hmac_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
+stream_token_secret = "hex:1111111111111111111111111111111111111111111111111111111111111111"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+"#;
+
+    /// ADR 0005 §2 : unicité du compte délégué par bibliothèque — deux
+    /// utilisateurs Hub ne peuvent pas partager le même (home_member,
+    /// home_user) : leurs écritures (favoris, playlists, scrobbles) seraient
+    /// confondues sur le membre. Rejet au chargement, pas en silence.
+    #[test]
+    fn home_member_home_user_duplique_rejete() {
+        let body = format!(
+            r#"{HEADER}
+[[users]]
+name = "alice"
+password = "x"
+home_member = "nas"
+home_user = "alice"
+home_credential = {{ type = "api_key", env = "SUBNET_TEST_A_KEY" }}
+[[users]]
+name = "bob"
+password = "y"
+home_member = "nas"
+home_user = "alice"
+home_credential = {{ type = "api_key", env = "SUBNET_TEST_B_KEY" }}
+"#
+        );
+        let err = load_tmp("dup", &body).expect_err("doublon (nas, alice) → rejet");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("alice") && msg.contains("nas") && msg.contains("bob"),
+            "{msg}"
+        );
+    }
+
+    /// Même home_member mais comptes distincts sur le membre (home_user
+    /// différents, ou défaut = name distinct) → accepté : chaque
+    /// utilisateur a son propre compte délégué sur la bibliothèque.
+    #[test]
+    fn home_member_partage_comptes_distincts_accepte() {
+        let body = format!(
+            r#"{HEADER}
+[[users]]
+name = "alice"
+password = "x"
+home_member = "nas"
+home_credential = {{ type = "api_key", env = "SUBNET_TEST_A_KEY" }}
+[[users]]
+name = "bob"
+password = "y"
+home_member = "nas"
+home_user = "bobby"
+home_credential = {{ type = "api_key", env = "SUBNET_TEST_B_KEY" }}
+"#
+        );
+        load_tmp("distincts", &body).expect("comptes distincts sur le même membre → accepté");
     }
 }
