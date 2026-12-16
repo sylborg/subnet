@@ -384,6 +384,13 @@ impl HomesHub {
     pub fn url(&self, key: &str, endpoint: &str, query: &str) -> String {
         rest_as(&self.hub, endpoint, query, &format!("apiKey={key}"))
     }
+
+    /// Appel attendu `ok` ; retourne le corps.
+    pub async fn ok(&self, key: &str, endpoint: &str, query: &str) -> Value {
+        let body = get_json(&http_no_redirect(), &self.url(key, endpoint, query)).await;
+        assert_eq!(body["subsonic-response"]["status"], "ok", "{body}");
+        body
+    }
 }
 
 fn homes_user(name: &str, key: &str, home: Option<(&str, &str)>) -> UserConfig {

@@ -74,12 +74,10 @@ pub fn router(state: AppState) -> Router {
         // Onglet « Titres » d'Ultrasonic : getRandomSongs depuis l'index.
         .route("/rest/getRandomSongs", rest(get_random_songs))
         .route("/rest/getRandomSongs.view", rest(get_random_songs))
-        // Servis localement par le Hub (pas de fédération de dossiers/playlist/
+        // Servis localement par le Hub (pas de fédération de dossiers ni de
         // genre en v1) : réponses propres, pas d'erreur 501.
         .route("/rest/getMusicFolders", rest(get_music_folders))
         .route("/rest/getMusicFolders.view", rest(get_music_folders))
-        .route("/rest/getPlaylists", rest(get_playlists))
-        .route("/rest/getPlaylists.view", rest(get_playlists))
         .route("/rest/getGenres", rest(get_genres))
         .route("/rest/getGenres.view", rest(get_genres))
         // Appelé par les clients à la lecture : acquitté localement en v1.
@@ -751,12 +749,6 @@ async fn get_music_folders(State(state): State<AppState>) -> Json<Value> {
     })))
 }
 
-/// `getPlaylists` : pas de playlists fédérées en v1 → liste vide **propre**
-/// (un serveur sans playlists répond une liste vide, pas une erreur).
-async fn get_playlists() -> Json<Value> {
-    Json(subsonic::ok(json!({ "playlists": { "playlist": [] } })))
-}
-
 /// `getGenres` : le genre n'est pas indexé en v1 → liste vide propre.
 async fn get_genres() -> Json<Value> {
     Json(subsonic::ok(json!({ "genres": { "genre": [] } })))
@@ -779,7 +771,7 @@ const HOME_ENDPOINTS: &[HomeEndpoint] = &[
     HomeEndpoint {
         endpoint: "getNowPlaying",
         id_keys: &[],
-        no_home: NoHome::Empty("nowPlaying"),
+        no_home: NoHome::Empty(|| json!({ "nowPlaying": {} })),
     },
     // #78 : favoris et notes.
     HomeEndpoint {
@@ -800,7 +792,33 @@ const HOME_ENDPOINTS: &[HomeEndpoint] = &[
     HomeEndpoint {
         endpoint: "getStarred2",
         id_keys: &[],
-        no_home: NoHome::Empty("starred2"),
+        no_home: NoHome::Empty(|| json!({ "starred2": {} })),
+    },
+    // #79 : playlists (ids de playlist propres à la bibliothèque).
+    HomeEndpoint {
+        endpoint: "getPlaylists",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "playlists": { "playlist": [] } })),
+    },
+    HomeEndpoint {
+        endpoint: "getPlaylist",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "createPlaylist",
+        id_keys: &["playlistId", "songId"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "updatePlaylist",
+        id_keys: &["playlistId", "songIdToAdd"],
+        no_home: NoHome::Forbidden,
+    },
+    HomeEndpoint {
+        endpoint: "deletePlaylist",
+        id_keys: &["id"],
+        no_home: NoHome::Forbidden,
     },
 ];
 

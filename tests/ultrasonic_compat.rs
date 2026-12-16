@@ -49,8 +49,9 @@ async fn demarrage_ultrasonic_sans_erreur() {
     assert!(!folders.is_empty(), "au moins un dossier racine : {body}");
     assert_eq!(folders[0]["id"], "0");
 
-    // Onglets Playlists et Genres : pas de fédération en v1 → liste vide
-    // **propre** (200 ok), pas une erreur 501.
+    // Onglets Playlists (utilisateur sans bibliothèque de rattachement,
+    // ADR 0005) et Genres (pas de fédération en v1) → liste vide **propre**
+    // (200 ok), pas une erreur 501.
     let body = get_json(&http, &rest(&hub, "getPlaylists", "")).await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
     assert_eq!(

@@ -86,6 +86,25 @@ struct UserState {
     now_playing: Vec<String>,
     /// Favoris : (paramètre `id`/`albumId`/`artistId`, id local).
     starred: Vec<(String, String)>,
+    /// Playlists : (id `pl-<n>`, nom, ids des morceaux).
+    playlists: Vec<(String, String, Vec<String>)>,
+    /// Compteur d'ids de playlist.
+    next_playlist: usize,
+}
+
+impl UserState {
+    fn playlist_mut(&mut self, id: &str) -> Option<&mut (String, String, Vec<String>)> {
+        self.playlists.iter_mut().find(|p| p.0 == id)
+    }
+}
+
+/// Playlist (`Playlist`/`PlaylistWithSongs`) ; morceaux inclus si `entries`.
+fn playlist_json((id, name, songs): &(String, String, Vec<String>), entries: bool) -> Value {
+    let mut p = json!({ "id": id, "name": name, "songCount": songs.len() });
+    if entries {
+        p["entry"] = songs.iter().map(|s| user_entry(s)).collect();
+    }
+    p
 }
 
 /// Catalogue généré (gros membre, critère > 10k morceaux de l'issue #9).
@@ -1052,6 +1071,11 @@ const USER_ENDPOINTS: &[&str] = &[
     "unstar",
     "setRating",
     "getStarred2",
+    "getPlaylists",
+    "getPlaylist",
+    "createPlaylist",
+    "updatePlaylist",
+    "deletePlaylist",
 ];
 
 /// Clés des favoris : paramètre de `star` → clé de `starred2`.
@@ -1132,6 +1156,59 @@ async fn user_call(
                     .collect();
             }
             envelope_ok(json!({ "starred2": starred2 }))
+        }
+        "getPlaylists" => envelope_ok(json!({
+            "playlists": { "playlist": us.playlists.iter().map(|p| playlist_json(p, false)).collect::<Vec<_>>() }
+        })),
+        "getPlaylist" => match params.get("id").and_then(|id| us.playlist_mut(id)) {
+            Some(p) => envelope_ok(json!({ "playlist": playlist_json(p, true) })),
+            None => failed(70, "playlist introuvable"),
+        },
+        "createPlaylist" => {
+            let songs = values("songId");
+            let id = match params.get("playlistId") {
+                Some(id) => id.clone(),
+                None => {
+                    us.next_playlist += 1;
+                    let id = format!("pl-{}", us.next_playlist);
+                    let name = params.get("name").cloned().unwrap_or_default();
+                    us.playlists.push((id.clone(), name, Vec::new()));
+                    id
+                }
+            };
+            match us.playlist_mut(&id) {
+                Some(p) => {
+                    p.2 = songs;
+                    envelope_ok(json!({ "playlist": playlist_json(p, true) }))
+                }
+                None => failed(70, "playlist introuvable"),
+            }
+        }
+        "updatePlaylist" => {
+            let id = params.get("playlistId").cloned().unwrap_or_default();
+            let Some(p) = us.playlist_mut(&id) else {
+                return failed(70, "playlist introuvable");
+            };
+            if let Some(name) = params.get("name") {
+                p.1 = name.clone();
+            }
+            let mut remove: Vec<usize> = values("songIndexToRemove")
+                .iter()
+                .filter_map(|i| i.parse().ok())
+                .collect();
+            remove.sort_unstable_by(|a, b| b.cmp(a));
+            for i in remove {
+                if i < p.2.len() {
+                    p.2.remove(i);
+                }
+            }
+            p.2.extend(values("songIdToAdd"));
+            envelope_ok(json!({}))
+        }
+        "deletePlaylist" => {
+            let id = params.get("id").cloned().unwrap_or_default();
+            us.playlists.retain(|p| p.0 != id);
+            envelope_ok(json!({}))
         }
         "getNowPlaying" => envelope_ok(json!({
             "nowPlaying": { "entry": us.now_playing.iter().map(|id| user_entry(id)).collect::<Vec<_>>() }

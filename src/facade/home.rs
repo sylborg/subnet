@@ -124,8 +124,8 @@ fn read_only() -> Error {
 pub enum NoHome {
     /// Écriture : code 50.
     Forbidden,
-    /// Lecture d'état : `{ <clé>: {} }`, ou `{}` si la clé est vide.
-    Empty(&'static str),
+    /// Lecture d'état : réponse vide de l'endpoint.
+    Empty(fn() -> Value),
 }
 
 /// Endpoint servi par la bibliothèque de rattachement : `endpoint` appelé
@@ -148,8 +148,7 @@ pub async fn forward(
     let Some(home) = Home::of(state, user).await? else {
         return match spec.no_home {
             NoHome::Forbidden => Err(read_only()),
-            NoHome::Empty("") => Ok(json!({})),
-            NoHome::Empty(key) => Ok(json!({ key: {} })),
+            NoHome::Empty(empty) => Ok(empty()),
         };
     };
     let params = home.translate(state, &params, spec.id_keys).await?;
