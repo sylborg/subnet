@@ -108,6 +108,8 @@ impl QueryEngine {
         album_count: i64,
         song_count: i64,
     ) -> Result<SearchResults> {
+        // **Métrique query** (issue #22 / F1) : durée + volumétrie du résultat.
+        let started = std::time::Instant::now();
         // Sur-lecture : les doublons d'un même groupe peuvent occuper les
         // premières places du résultat LIKE.
         let max_count = artist_count.max(album_count).max(song_count).max(1);
@@ -136,6 +138,8 @@ impl QueryEngine {
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
         // songs : tri (artist, album, title) imposé par la requête store.
+        let results = artists.len() + albums.len() + songs.len();
+        tracing::info!(metric = "query.search3", query_len = %query.len(), results, duration_ms = started.elapsed().as_millis() as u64, "recherche dans l'index global");
         Ok(SearchResults {
             artists,
             albums,

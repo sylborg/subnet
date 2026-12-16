@@ -35,11 +35,15 @@ impl StreamToken {
         let mut mac = <HmacSha256 as Mac>::new_from_slice(secret)
             .expect("HMAC accepte toute longueur de clé");
         mac.update(self.payload().as_bytes());
-        format!(
+        let signed = format!(
             "{}.{}",
             self.payload(),
             hex::encode(mac.finalize().into_bytes())
-        )
+        );
+        // **Métrique stream** (issue #22 / F1) : jeton émis = oui, avec sa TTL
+        // et son scope — **jamais la valeur du jeton** (invariant §3).
+        tracing::info!(metric = "stream.token", member = %self.member, user = %self.user.0, exp_unix = self.exp.unix_timestamp(), token_issued = true, "jeton de flux signé émis");
+        signed
     }
 
     /// Vérifie la signature puis l'expiration. TTL bornée côté vérification.

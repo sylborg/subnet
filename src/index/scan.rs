@@ -149,6 +149,8 @@ impl Scanner {
     pub async fn scan_member(&self, member: &Member) -> Result<usize> {
         let lock = self.lock_for(&member.id);
         let _guard = lock.lock().await;
+        // **Métrique index** (issue #22 / F1) : durée + entrées du scan.
+        let started = std::time::Instant::now();
         tracing::info!(member = %member.id, "scan du membre démarré");
         let client = member.client();
 
@@ -189,13 +191,7 @@ impl Scanner {
                     .store
                     .complete_scan_tx(&member.id, &scan_id, total as i64)
                     .await?;
-                tracing::info!(
-                    member = %member.id,
-                    scan_id = %scan_id,
-                    entries = total,
-                    purged,
-                    "scan du membre terminé (purge par génération des entrées non revues)"
-                );
+                tracing::info!(metric = "index.scan", member = %member.id, scan_id = %scan_id, entries = total, purged, duration_ms = started.elapsed().as_millis() as u64, "scan du membre terminé (purge par génération des entrées non revues)");
                 Ok(total)
             }
             Err(e) => {

@@ -153,6 +153,33 @@ pub struct OpenSubsonicClient {
     api_version: String,
 }
 
+/// **Métrique client** (issue #22 / F1) : un événement `client.call` par
+/// appel membre (JSON ou binaire), avec sa latence et son statut HTTP —
+/// `target` = URL racine du membre, jamais la query (elle porte l'auth du
+/// compte de service). Factorisé ici : les deux sites d'appel (`call`,
+/// `binary`) partagent la même métrique.
+///
+/// NB : macros volontairement **mono-ligne** (avec sigil `%`) : en multi-ligne,
+/// llvm-cov attribue des compteurs nuls aux lignes d'arguments, que SonarCloud
+/// compte comme des lignes non couvertes (régression de couverture observed
+/// sur #97).
+fn log_call(
+    path: &str,
+    base_url: &str,
+    start: std::time::Instant,
+    outcome: std::result::Result<u16, &reqwest::Error>,
+) {
+    let latency_ms = start.elapsed().as_millis() as u64;
+    match outcome {
+        Ok(status) => {
+            tracing::info!(metric = "client.call", endpoint = path, target = %base_url, status, latency_ms, "appel membre")
+        }
+        Err(e) => {
+            tracing::warn!(metric = "client.call", endpoint = path, target = %base_url, latency_ms, error = %e, "appel membre en échec (transport)")
+        }
+    }
+}
+
 impl OpenSubsonicClient {
     pub fn new(base_url: impl Into<String>, auth: Auth) -> Self {
         Self::with_client(base_url, auth, Self::safe_http_client())
@@ -211,7 +238,16 @@ impl OpenSubsonicClient {
         let mut query = self.base_query();
         query.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
         let req = self.http.get(&url).query(&query);
-        let resp = req.send().await?;
+        // **Métrique client** (issue #22 / F1) : voir [`log_call`].
+        let start = std::time::Instant::now();
+        let resp = req.send().await;
+        log_call(
+            path,
+            &self.base_url,
+            start,
+            resp.as_ref().map(|r| r.status().as_u16()),
+        );
+        let resp = resp?;
         // Anti-SSRF (#37) : une redirection d'un membre n'est jamais suivie
         // ni transmise telle quelle — refus propre.
         if resp.status().is_redirection() {
@@ -278,7 +314,16 @@ impl OpenSubsonicClient {
         if let Some(range) = range {
             req = req.header(reqwest::header::RANGE, range);
         }
-        let resp = req.send().await?;
+        // Métrique client (issue #22) : idem `call`, pour les flux binaires.
+        let start = std::time::Instant::now();
+        let resp = req.send().await;
+        log_call(
+            path,
+            &self.base_url,
+            start,
+            resp.as_ref().map(|r| r.status().as_u16()),
+        );
+        let resp = resp?;
         let status = resp.status();
         // Anti-SSRF (#37) : idem, aucune redirection suivie.
         if status.is_redirection() {

@@ -108,11 +108,26 @@ pub fn router(state: AppState) -> Router {
         // formPost : appliqué après (donc autour de) require_auth, pour que
         // les credentials passés dans le corps soient vus par l'auth.
         .layer(middleware::from_fn(form_post_to_query))
+        .layer(middleware::from_fn(trace_requests))
         .layer(middleware::from_fn(log_refusals));
     Router::new()
         .merge(api)
         .route("/notify", post(notify))
         .with_state(state)
+}
+
+/// **Métrique facade** (issue #22 / F1) : chaque requête est tracée avec sa
+/// latence et son statut HTTP — champ `metric = "facade.request"`. Jamais la
+/// query string, qui porte les credentials du client.
+async fn trace_requests(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let start = std::time::Instant::now();
+    let resp = next.run(req).await;
+    // NB mono-ligne (sigil `%`) : un macro multi-ligne génère des lignes
+    // d'arguments à compteur nul en lcov, comptées non couvertes par SonarCloud.
+    tracing::info!(metric = "facade.request", method = %method, path, status = resp.status().as_u16(), latency_ms = start.elapsed().as_millis() as u64, "requête facade");
+    resp
 }
 
 /// Trace chaque requête `/rest/*` refusée (authentification, paramètre,

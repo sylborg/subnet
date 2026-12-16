@@ -540,17 +540,31 @@ password = "alice-pass"
 /// Lance `subnet --config <cfg> <args...>` (bloquant, timeout 30 s) et retourne
 /// (code, stdout, stderr) — tests CLI de bout en bout.
 pub async fn run_cli(config: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    run_cli_env(config, args, &[]).await
+}
+
+/// Idem [`run_cli`] avec des variables d'environnement supplémentaires
+/// passées au sous-processus (ex. `SUBNET_LOG_FORMAT`, `RUST_LOG`).
+pub async fn run_cli_env(
+    config: &std::path::Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> (Option<i32>, String, String) {
     let cfg = config.to_path_buf();
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let envs: Vec<(String, String)> = envs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         tokio::task::spawn_blocking(move || {
-            let out = std::process::Command::new(env!("CARGO_BIN_EXE_subnet"))
-                .arg("--config")
-                .arg(cfg)
-                .args(&args)
-                .output()
-                .expect("lancement du binaire subnet");
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_subnet"));
+            cmd.arg("--config").arg(cfg).args(&args);
+            for (k, v) in &envs {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("lancement du binaire subnet");
             (
                 out.status.code(),
                 String::from_utf8_lossy(&out.stdout).into_owned(),

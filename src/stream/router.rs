@@ -45,6 +45,10 @@ impl StreamRouter {
             .get(&id.member)
             .await
             .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
+        // **Métrique stream** (issue #22 / F1) : décision de route — en v1,
+        // toujours relais, aucun jeton émis (302 signée réservée à J3,
+        // issue #58 / SEC-N5).
+        tracing::info!(metric = "stream.route", member = %member.id, content = %id.local, mode = "relay", token_issued = false, "route de flux");
         let ex: Vec<(&str, String)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         self.relay.fetch(&member, &id.local, range, &ex).await
     }
