@@ -162,8 +162,7 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
 /// `scan_id` est aussi mise à jour : une entrée revue par le scan courant
 /// appartient à la génération courante (elle survivra à la purge par génération).
-const UPSERT_COLUMNS: [index_entry::Column; 17] = [
-    index_entry::Column::Kind,
+const UPSERT_COLUMNS: [index_entry::Column; 16] = [
     index_entry::Column::ParentLocalId,
     index_entry::Column::Mbid,
     index_entry::Column::Title,
@@ -288,6 +287,7 @@ impl IndexStore {
                     OnConflict::columns([
                         index_entry::Column::Member,
                         index_entry::Column::LocalId,
+                        index_entry::Column::Kind,
                     ])
                     .update_columns(UPSERT_COLUMNS)
                     .to_owned(),
@@ -300,6 +300,7 @@ impl IndexStore {
                 .col_expr(index_entry::Column::EntryKey, Expr::value(e.entry_key))
                 .filter(index_entry::Column::Member.eq(e.member.to_string()))
                 .filter(index_entry::Column::LocalId.eq(e.local_id.to_string()))
+                .filter(index_entry::Column::Kind.eq(kind_str(e.kind)))
                 .exec(&txn)
                 .await?;
         }
@@ -338,18 +339,6 @@ impl IndexStore {
         rows.into_iter().map(entry_from_model).collect()
     }
 
-    /// `entry_key` de l'occurrence désignée par son ID composé, si elle est
-    /// indexée — permet de requêter la provenance complète d'un contenu
-    /// (critère C2 « provenance requêtable »).
-    pub async fn entry_key_of(&self, id: &ComposedId) -> Result<Option<String>> {
-        let row = index_entry::Entity::find()
-            .filter(index_entry::Column::Member.eq(id.member.to_string()))
-            .filter(index_entry::Column::LocalId.eq(id.local.to_string()))
-            .one(&self.db)
-            .await?;
-        Ok(row.map(|m| m.entry_key))
-    }
-
     /// Candidats du fallback heuristique (issue #10) : entrées de même
     /// `(title_norm, artist_norm)`, via l'index composite
     /// `(title_norm, artist_norm, year)` (ADR 0002 option 2).
@@ -372,11 +361,13 @@ impl IndexStore {
         rows.into_iter().map(entry_from_model).collect()
     }
 
-    /// Occurrence exacte d'un ID composé.
+    /// Occurrences d'un ID composé : une par type d'entité qui porte cet id
+    /// local chez le membre, morceau d'abord.
     pub async fn find_by_composed(&self, id: &ComposedId) -> Result<Vec<IndexEntry>> {
         let rows = index_entry::Entity::find()
             .filter(index_entry::Column::Member.eq(id.member.to_string()))
             .filter(index_entry::Column::LocalId.eq(id.local.to_string()))
+            .order_by_desc(index_entry::Column::Kind)
             .all(&self.db)
             .await?;
         rows.into_iter().map(entry_from_model).collect()

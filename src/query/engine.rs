@@ -56,17 +56,6 @@ fn without_copies(tracks: Vec<IndexEntry>) -> Vec<IndexEntry> {
         .collect()
 }
 
-/// Facteur de sur-lecture de `search` : les doublons inter-membres d'un même
-/// groupe peuvent occuper les premières places du LIKE — on lit plus que
-/// `song_count` et on dédoublonne ensuite par groupe (cluster fermé de petite
-/// taille, v1 ; à paginer si un gros cluster sature).
-const SEARCH_OVERFETCH: i64 = 4;
-
-/// Borne de lecture des agrégats de browse (issue #14 / D2) : on lit tout un
-/// `kind` puis on dédoublonne par groupe — acceptable pour un cluster fermé
-/// de petite taille (v1).
-const BROWSE_OVERFETCH: i64 = 10_000;
-
 #[derive(Debug, Serialize)]
 pub struct SearchResults {
     /// Artistes matchant (occurrences représentatives, kind=artist).
@@ -142,36 +131,50 @@ impl QueryEngine {
         album_count: i64,
         song_count: i64,
     ) -> Result<SearchResults> {
+        let pages = [(0, artist_count), (0, album_count), (0, song_count)];
+        self.search3_page(query, pages).await
+    }
+
+    /// [`Self::search3`] paginé : `(offset, count)` pour les artistes, les
+    /// albums puis les morceaux. Une requête vide (ou `""`, envoyée par
+    /// certains clients) parcourt tout l'index : c'est ainsi qu'ils se
+    /// synchronisent.
+    pub async fn search3_page(&self, query: &str, pages: [(i64, i64); 3]) -> Result<SearchResults> {
         // **Métrique query** (issue #22 / F1) : durée + volumétrie du résultat.
         let started = std::time::Instant::now();
-        // Sur-lecture : les doublons d'un même groupe peuvent occuper les
-        // premières places du résultat LIKE.
-        let max_count = artist_count.max(album_count).max(song_count).max(1);
-        let overfetch = (max_count * SEARCH_OVERFETCH).max(50);
-        let raw = self.store.search(query, overfetch).await?;
-        let mut artists: Vec<IndexEntry> = Vec::new();
-        let mut albums: Vec<IndexEntry> = Vec::new();
-        let mut songs: Vec<IndexEntry> = Vec::new();
+        let query = if query == "\"\"" { "" } else { query };
+        // Tous les résultats sont lus : une page n'est stable que découpée
+        // dans la liste complète, dédoublonnée.
+        let raw = self.store.search(query, i64::MAX).await?;
+        let mut found: [Vec<IndexEntry>; 3] = Default::default();
         for g in group_by_entry_key(raw) {
             // Filtre dur : membres down exclus (un groupe all-down est sauté).
             let Some(rep) = self.pick_source(g.occurrences).await else {
                 continue;
             };
-            match rep.kind {
-                EntryKind::Artist if (artists.len() as i64) < artist_count => artists.push(rep),
-                EntryKind::Album if (albums.len() as i64) < album_count => albums.push(rep),
-                EntryKind::Track if (songs.len() as i64) < song_count => songs.push(rep),
-                _ => {}
-            }
+            let slot = match rep.kind {
+                EntryKind::Artist => 0,
+                EntryKind::Album => 1,
+                EntryKind::Track => 2,
+            };
+            found[slot].push(rep);
         }
-        artists.sort_by_key(|a| a.title.to_lowercase());
-        albums.sort_by(|a, b| {
-            a.artist
-                .to_lowercase()
-                .cmp(&b.artist.to_lowercase())
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
-        // songs : tri (artist, album, title) imposé par la requête store.
+        for (list, (offset, count)) in found.iter_mut().zip(pages) {
+            list.sort_by_cached_key(|e| {
+                (
+                    e.artist.to_lowercase(),
+                    e.album.to_lowercase(),
+                    e.title.to_lowercase(),
+                    e.composed_id().to_string(),
+                )
+            });
+            *list = std::mem::take(list)
+                .into_iter()
+                .skip(offset.max(0) as usize)
+                .take(count.max(0) as usize)
+                .collect();
+        }
+        let [artists, albums, songs] = found;
         let results = artists.len() + albums.len() + songs.len();
         tracing::info!(metric = "query.search3", query_len = %query.len(), results, duration_ms = started.elapsed().as_millis() as u64, "recherche dans l'index global");
         Ok(SearchResults {
@@ -187,9 +190,16 @@ impl QueryEngine {
     }
 
     /// Occurrences du groupe de réconciliation de `id` (via son `entry_key`),
-    /// ou `None` si l'id est inconnu de l'index.
-    async fn occurrences_of_key(&self, id: &ComposedId) -> Result<Option<Vec<IndexEntry>>> {
-        let Some(own) = self.store.find_by_composed(id).await?.pop() else {
+    /// ou `None` si l'id est inconnu de l'index. Si le membre porte cet id
+    /// pour plusieurs types, `prefer` départage.
+    async fn occurrences_of_key(
+        &self,
+        id: &ComposedId,
+        prefer: EntryKind,
+    ) -> Result<Option<Vec<IndexEntry>>> {
+        let mut own = self.store.find_by_composed(id).await?;
+        own.sort_by_key(|e| e.kind != prefer);
+        let Some(own) = own.into_iter().next() else {
             return Ok(None);
         };
         let mut occurrences = self.store.find_by_entry_key(&own.entry_key).await?;
@@ -240,7 +250,7 @@ impl QueryEngine {
     /// Occurrences représentatives d'un `kind` entier, dédoublonnées par
     /// groupe de réconciliation (`entry_key`).
     async fn representatives_of_kind(&self, kind: EntryKind) -> Result<Vec<IndexEntry>> {
-        let raw = self.store.find_by_kind(kind, BROWSE_OVERFETCH).await?;
+        let raw = self.store.find_by_kind(kind, i64::MAX).await?;
         let mut out = Vec::new();
         for g in group_by_entry_key(raw) {
             if let Some(rep) = self.display_source(g.occurrences).await {
@@ -331,7 +341,7 @@ impl QueryEngine {
         parent_kind: EntryKind,
         child_kind: EntryKind,
     ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
-        let Some(occurrences) = self.occurrences_of_key(id).await? else {
+        let Some(occurrences) = self.occurrences_of_key(id, parent_kind).await? else {
             return Ok(None);
         };
         if occurrences.first().is_none_or(|e| e.kind != parent_kind) {
@@ -438,8 +448,12 @@ impl QueryEngine {
     /// toutes les occurrences du même contenu que l'occurrence `id` —
     /// résolu via son `entry_key` (MBID ou clé heuristique), chaque occurrence
     /// avec sa provenance `(member, local_id)` intacte.
-    pub async fn occurrences_of(&self, id: &ComposedId) -> Result<Vec<IndexEntry>> {
-        self.occurrences_of_key(id)
+    pub async fn occurrences_of(
+        &self,
+        id: &ComposedId,
+        prefer: EntryKind,
+    ) -> Result<Vec<IndexEntry>> {
+        self.occurrences_of_key(id, prefer)
             .await?
             .ok_or_else(|| Error::BadRequest(format!("id inconnu de l'index : {id}")))
     }
@@ -447,8 +461,12 @@ impl QueryEngine {
     /// Groupe de réconciliation complet d'une occurrence : statut, score et
     /// toutes les occurrences (provenances). `None` si l'occurrence est
     /// inconnue de l'index.
-    pub async fn content_group(&self, id: &ComposedId) -> Result<Option<ContentGroup>> {
-        let Some(occurrences) = self.occurrences_of_key(id).await? else {
+    pub async fn content_group(
+        &self,
+        id: &ComposedId,
+        prefer: EntryKind,
+    ) -> Result<Option<ContentGroup>> {
+        let Some(occurrences) = self.occurrences_of_key(id, prefer).await? else {
             return Ok(None);
         };
         Ok(group_by_entry_key(occurrences).into_iter().next())
@@ -470,10 +488,7 @@ impl QueryEngine {
         to_year: Option<i64>,
         seed: u64,
     ) -> Result<Vec<IndexEntry>> {
-        let raw = self
-            .store
-            .find_by_kind(EntryKind::Track, BROWSE_OVERFETCH)
-            .await?;
+        let raw = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
         let mut out: Vec<IndexEntry> = Vec::new();
         for g in group_by_entry_key(raw) {
             let Some(rep) = self.display_source(g.occurrences).await else {

@@ -86,7 +86,7 @@ async fn doublon_indexe_sur_les_deux_membres() {
     let (_hub, state, _stubs) = hub_two_stubs("e4a").await;
     let occ = state
         .query
-        .occurrences_of(&"m1.so-1".parse().unwrap())
+        .occurrences_of(&"m1.so-1".parse().unwrap(), subnet::index::EntryKind::Track)
         .await
         .expect("so-1 connu de l'index");
     assert_eq!(occ.len(), 2, "so-1 présent sur m1 et m2");
