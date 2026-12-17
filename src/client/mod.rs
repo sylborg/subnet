@@ -159,6 +159,10 @@ pub struct OpenSubsonicClient {
 /// compte de service). Factorisé ici : les deux sites d'appel (`call`,
 /// `binary`) partagent la même métrique.
 ///
+/// Niveaux : un appel **réussi** (HTTP 2xx) est tracé en `debug` — à INFO, le
+/// scan d'un gros membre noierait le journal ; un échec (HTTP non 2xx ou
+/// transport) est tracé en `warn`.
+///
 /// NB : macros volontairement **mono-ligne** (avec sigil `%`) : en multi-ligne,
 /// llvm-cov attribue des compteurs nuls aux lignes d'arguments, que SonarCloud
 /// compte comme des lignes non couvertes (régression de couverture observed
@@ -171,13 +175,25 @@ fn log_call(
 ) {
     let latency_ms = start.elapsed().as_millis() as u64;
     match outcome {
+        Ok(status) if (200..300).contains(&status) => {
+            tracing::debug!(metric = "client.call", endpoint = path, target = %base_url, status, latency_ms, "appel membre")
+        }
         Ok(status) => {
-            tracing::info!(metric = "client.call", endpoint = path, target = %base_url, status, latency_ms, "appel membre")
+            tracing::warn!(metric = "client.call", endpoint = path, target = %base_url, status, latency_ms, "appel membre en échec (HTTP)")
         }
         Err(e) => {
             tracing::warn!(metric = "client.call", endpoint = path, target = %base_url, latency_ms, error = %e, "appel membre en échec (transport)")
         }
     }
+}
+
+/// Erreur Subsonic (`status: "failed"`) renvoyée par un membre : tracée en
+/// `warn` avec le code et le message — ces erreurs (ex. code 40, 70, endpoint
+/// inconnu d'un Subsonic pur) arrivaient sinon en silence, noyées dans les
+/// `client.call` de succès. Jamais la query : elle porte l'auth du compte de
+/// service (invariant §3).
+fn log_subsonic_error(path: &str, base_url: &str, code: i64, message: &str) {
+    tracing::warn!(metric = "client.call", endpoint = path, target = %base_url, code, error_message = %message, "erreur Subsonic renvoyée par le membre")
 }
 
 impl OpenSubsonicClient {
@@ -268,6 +284,7 @@ impl OpenSubsonicClient {
                     code: error_codes::GENERIC,
                     message: "erreur inconnue".into(),
                 });
+                log_subsonic_error(path, &self.base_url, e.code, &e.message);
                 Err(ClientError::Subsonic {
                     code: e.code,
                     message: e.message,
@@ -344,6 +361,7 @@ impl OpenSubsonicClient {
                         code: error_codes::GENERIC,
                         message: "erreur inconnue".into(),
                     });
+                    log_subsonic_error(path, &self.base_url, e.code, &e.message);
                     Err(ClientError::Subsonic {
                         code: e.code,
                         message: e.message,

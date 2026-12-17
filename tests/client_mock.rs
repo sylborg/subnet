@@ -438,3 +438,109 @@ async fn redirect_from_member_is_refused_and_not_followed() {
         "la cible de la redirection ne doit jamais être contactée"
     );
 }
+
+// --- Niveaux de log des appels membres (issue #22 / F1) ---
+//
+// Un appel membre réussi n'encombre plus les logs INFO : la métrique
+// `client.call` passe en DEBUG. Une réponse `status: failed` d'un membre
+// (erreur Subsonic) est loguée en WARN avec code et message — jamais la query
+// (elle porte l'auth du compte de service).
+
+/// Buffer partagé écrivable, utilisé comme `MakeWriter` du subscriber de test.
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Événements `client.call` capturés, sous forme d'objets JSON aplatis.
+fn client_call_events(buf: &LogBuf) -> Vec<Value> {
+    let raw = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    raw.lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str(l).expect("ligne de log JSON"))
+        .filter(|v: &Value| v["metric"] == "client.call")
+        .collect()
+}
+
+/// Appel réussi → DEBUG (plus INFO) ; erreur Subsonic du membre → WARN avec
+/// code et message, sur endpoint JSON (`call`) comme binaire (`binary`).
+#[tokio::test]
+async fn appel_membre_ok_en_debug_erreur_subsonic_en_warn() {
+    let buf = LogBuf::default();
+    // Subscriber JSON global vers le buffer (une seule init par process de test).
+    let _ = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .json()
+        .flatten_event(true)
+        .with_max_level(tracing::Level::TRACE)
+        .try_init();
+
+    let (base, _mock) = spawn_mock().await;
+    let client = OpenSubsonicClient::new(&base, Auth::token_with_salt("alice", "secret", "abc123"));
+
+    // Succès (HTTP 200 + status ok) : ping.
+    client.ping().await.expect("ping ok");
+    // Erreur Subsonic code 70 sur un endpoint binaire (stream?id=err).
+    let err = client.stream("err", None).await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Subsonic { code: 70, .. }),
+        "{err:?}"
+    );
+    // Erreur Subsonic code 40 sur un endpoint JSON (mauvais credentials).
+    let bad = OpenSubsonicClient::new(&base, Auth::token_with_salt("alice", "wrong", "abc123"));
+    let err = bad.ping().await.unwrap_err();
+    assert!(
+        matches!(err, ClientError::Subsonic { code: 40, .. }),
+        "{err:?}"
+    );
+
+    let calls = client_call_events(&buf);
+    // Succès : métrique client.call en DEBUG, jamais en INFO.
+    assert!(
+        calls
+            .iter()
+            .any(|v| v["level"] == "DEBUG" && v["endpoint"] == "ping.view"),
+        "appel ok tracé en DEBUG : {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|v| v["level"] == "INFO"),
+        "aucun appel membre ne doit plus être tracé en INFO : {calls:?}"
+    );
+    // Erreurs Subsonic : WARN avec code, sur les deux familles d'appels.
+    assert!(
+        calls
+            .iter()
+            .any(|v| v["level"] == "WARN" && v["code"] == 70 && v["endpoint"] == "stream"),
+        "erreur Subsonic 70 (binaire) tracée en WARN avec le code : {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|v| v["level"] == "WARN" && v["code"] == 40 && v["endpoint"] == "ping.view"),
+        "erreur Subsonic 40 (JSON) tracée en WARN avec le code : {calls:?}"
+    );
+    // Le message de l'erreur est tracé sous `error_message` : le champ `message`
+    // est réservé par l'event tracing (règle SonarCloud rust:S6677).
+    assert!(
+        calls.iter().any(|v| v["level"] == "WARN"
+            && v["code"] == 70
+            && v["error_message"] == "Données introuvables"),
+        "message de l'erreur Subsonic tracé sous error_message : {calls:?}"
+    );
+}

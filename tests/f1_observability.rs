@@ -45,12 +45,14 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuf {
 async fn une_metrique_structuree_par_brique() {
     let buf = SharedBuf::default();
     // Subscriber JSON global vers le buffer (une seule init par process de test).
+    // Niveau DEBUG : la métrique client.call des appels membres réussis est
+    // émise en debug (les succès n'encombrent plus les logs INFO).
     let _ = tracing_subscriber::fmt()
         .with_writer(buf.clone())
         .with_ansi(false)
         .json()
         .flatten_event(true)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(tracing::Level::DEBUG)
         .try_init();
 
     // Hub à 2 stubs, index rempli : build (identity.resolve), santé
