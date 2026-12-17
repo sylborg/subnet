@@ -333,3 +333,68 @@ async fn search3_limite_song_count_et_groupe_all_down_saute() {
     assert_eq!(res.songs.len(), 1, "groupe avec m1 up toujours servi");
     assert_eq!(res.songs[0].member, MemberId("m1".into()));
 }
+
+fn occurrence(
+    kind: subnet::index::EntryKind,
+    member: &str,
+    local: &str,
+    parent: Option<&str>,
+    year: Option<i64>,
+    mbid: Option<&str>,
+) -> IndexEntry {
+    IndexEntry {
+        kind,
+        mbid: mbid.map(|m| MusicBrainzId(m.into())),
+        member: MemberId(member.into()),
+        local_id: LocalId(local.into()),
+        parent_local_id: parent.map(|p| LocalId(p.into())),
+        title: "Dreamtime".into(),
+        artist: "The Stranglers".into(),
+        album: "Dreamtime".into(),
+        year,
+        match_status: MatchStatus::Heuristic,
+        entry_key: String::new(),
+        score: None,
+        media: Default::default(),
+    }
+}
+
+/// Doublon observé en production : un membre a MBID et année, l'autre ni
+/// l'un ni l'autre. Un seul album, quel que soit le membre écrit en premier.
+#[tokio::test]
+async fn album_sans_mbid_ni_annee_fusionne_quel_que_soit_l_ordre_d_ecriture() {
+    use subnet::index::EntryKind::Album;
+    let rich = occurrence(Album, "m1", "a", None, Some(1986), Some("x"));
+    let poor = occurrence(Album, "m2", "b", None, None, None);
+    for order in [[&rich, &poor], [&poor, &rich]] {
+        let (state, _a, _b) = hub_2_instances().await;
+        for e in order {
+            state.store.upsert(e, "scan").await.unwrap();
+        }
+        let occ = state.query.occurrences_of(&id("m2", "b")).await.unwrap();
+        assert_eq!(occ.len(), 2);
+    }
+}
+
+/// La source préférée d'un morceau est rangée sur un autre album : l'album
+/// demandé garde tout de même son morceau, servi par l'autre membre.
+#[tokio::test]
+async fn morceau_dont_la_source_preferee_est_ailleurs_reste_dans_l_album() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    for e in [
+        occurrence(Album, "m2", "al", None, None, None),
+        occurrence(Track, "m2", "t2", Some("al"), None, None),
+        occurrence(Track, "m1", "t1", Some("compil"), None, None),
+    ] {
+        state.store.upsert(&e, "scan").await.unwrap();
+    }
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m2", "al"))
+        .await
+        .unwrap()
+        .expect("album");
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].local_id, LocalId("t2".into()));
+}

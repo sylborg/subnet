@@ -330,13 +330,17 @@ impl QueryEngine {
         // titre/artiste/année) et restent toutes exposées.
         let mut reps = Vec::new();
         for g in group_by_entry_key(children) {
-            if let Some(rep) = self.display_source(g.occurrences.clone()).await {
-                reps.extend(g.occurrences.into_iter().filter(|e| {
-                    e.member == rep.member
-                        && e.parent_local_id
-                            .as_ref()
-                            .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
-                }));
+            // Le représentant est choisi parmi les seules occurrences rangées
+            // sous un parent légitime : sinon un contenu dont la source
+            // préférée est sur un autre album disparaîtrait de celui-ci.
+            let mut occ = g.occurrences;
+            occ.retain(|e| {
+                e.parent_local_id
+                    .as_ref()
+                    .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
+            });
+            if let Some(rep) = self.display_source(occ.clone()).await {
+                reps.extend(occ.into_iter().filter(|e| e.member == rep.member));
             }
         }
         Ok(Some((parent, reps)))

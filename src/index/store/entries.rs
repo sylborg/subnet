@@ -7,10 +7,9 @@
 //! et pour les entrées sans MBID le **score** du meilleur candidat heuristique
 //! (titre/artiste/année normalisés) + le statut (`heuristic` / `weak_match`).
 
-use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use sea_orm::sea_query::{ExprTrait, LikeExpr, OnConflict};
+use sea_orm::sea_query::{Expr, ExprTrait, LikeExpr, OnConflict};
 use sea_orm::{
     ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
     TransactionTrait,
@@ -23,6 +22,9 @@ use super::super::model::{EntryKind, IndexEntry, MatchStatus, MediaInfo};
 use super::super::reconcile;
 use super::entity::index_entry;
 use super::IndexStore;
+
+/// Borne des occurrences de même titre/artiste relues à la réconciliation.
+const HEURISTIC_CANDIDATES: i64 = 1_000;
 
 /// Sérialisation du type d'entité en base (ADR 0002 : `artist | album | track`).
 fn kind_str(k: EntryKind) -> &'static str {
@@ -186,78 +188,70 @@ impl IndexStore {
     }
 
     /// Réconciliation d'un lot avant écriture (issue #10 / C2) : calcule
-    /// `entry_key`, et pour les entrées **sans MBID** le `score` du meilleur
-    /// candidat heuristique (titre/artiste/année normalisés) + le statut
-    /// (`heuristic`, ou `weak_match` sous le seuil). Candidats = entrées déjà
-    /// en base de même `(title_norm, artist_norm)` (lookup indexé, mis en
-    /// cache par clé pour le lot) + entrées du lot courant. L'entrée elle-même
-    /// est exclue des candidats.
-    async fn reconcile_batch(&self, entries: &mut [IndexEntry]) -> Result<()> {
-        // 1. Clé de regroupement déterministe ; index du lot par clé normalisée
-        //    (kind en tête : un album n'est jamais candidat d'un morceau, ADR 0002).
-        let mut lot_by_key: HashMap<(EntryKind, String, String), Vec<IndexEntry>> = HashMap::new();
-        for e in entries.iter_mut() {
-            if let Some(mbid) = &e.mbid {
-                e.entry_key = reconcile::mbid_entry_key(mbid);
+    /// `entry_key` sur l'ensemble des occurrences de même
+    /// `(kind, title_norm, artist_norm)`, en base et dans le lot
+    /// ([`reconcile::assign_entry_keys`]), et pour les entrées **sans MBID** le
+    /// `score` du meilleur candidat et le statut (`heuristic`, ou `weak_match`
+    /// sous le seuil). Retourne les entrées déjà en base, hors lot, dont la
+    /// clé de regroupement change.
+    async fn reconcile_batch(&self, entries: &mut [IndexEntry]) -> Result<Vec<IndexEntry>> {
+        // `kind` en tête : un album n'est jamais candidat d'un morceau.
+        let mut lot: HashMap<(EntryKind, String, String), Vec<usize>> = HashMap::new();
+        for (i, e) in entries.iter_mut().enumerate() {
+            if e.mbid.is_some() {
                 e.score = None;
                 e.match_status = MatchStatus::ExactMbid;
-            } else {
-                e.entry_key = reconcile::heuristic_entry_key(&e.title, &e.artist, e.year);
             }
             let key = (
                 e.kind,
                 reconcile::normalize_text(&e.title),
                 reconcile::normalize_text(&e.artist),
             );
-            lot_by_key.entry(key).or_default().push(e.clone());
+            lot.entry(key).or_default().push(i);
         }
-        // 2. Entrées sans MBID : meilleur score contre les candidats.
-        let mut base_cache: HashMap<(EntryKind, String, String), Vec<IndexEntry>> = HashMap::new();
-        for e in entries.iter_mut() {
-            if e.mbid.is_some() {
-                continue;
-            }
-            let key = (
-                e.kind,
-                reconcile::normalize_text(&e.title),
-                reconcile::normalize_text(&e.artist),
-            );
-            let base_cands = match base_cache.entry(key.clone()) {
-                Entry::Occupied(o) => o.get().clone(),
-                Entry::Vacant(v) => {
-                    let c = self
-                        .find_heuristic_candidates(key.0, &key.1, &key.2, 50)
-                        .await?;
-                    v.insert(c).clone()
-                }
-            };
-            let is_self = |c: &IndexEntry| c.member == e.member && c.local_id == e.local_id;
-            let mut cands: Vec<&IndexEntry> = base_cands
+        let mut rekeyed = Vec::new();
+        for ((kind, title, artist), indices) in lot {
+            let mut set: Vec<IndexEntry> = indices.iter().map(|&i| entries[i].clone()).collect();
+            let in_lot: HashSet<(MemberId, LocalId)> = set
                 .iter()
-                .chain(lot_by_key.get(&key).into_iter().flatten())
-                .filter(|c| !is_self(c))
+                .map(|e| (e.member.clone(), e.local_id.clone()))
                 .collect();
-            cands.dedup_by(|a, b| a.member == b.member && a.local_id == b.local_id);
-            let best = cands
-                .iter()
-                .map(|c| reconcile::similarity(e, c))
-                .fold(0.0_f64, f64::max);
-            if cands.is_empty() {
-                // Aucune occurrence similaire connue : entrée isolée, mode
-                // dégradé nominal (pas de MBID).
-                e.score = None;
-                e.match_status = MatchStatus::Heuristic;
-            } else if best >= reconcile::WEAK_MATCH_THRESHOLD {
-                e.score = Some(best);
-                e.match_status = MatchStatus::Heuristic;
-            } else {
-                // Match heuristique trouvé mais score sous le seuil :
-                // « match faible » tracé, à confirmer (critère C2).
-                e.score = Some(best);
-                e.match_status = MatchStatus::WeakMatch;
+            let base = self
+                .find_heuristic_candidates(kind, &title, &artist, HEURISTIC_CANDIDATES)
+                .await?;
+            set.extend(
+                base.into_iter()
+                    .filter(|c| !in_lot.contains(&(c.member.clone(), c.local_id.clone()))),
+            );
+            let before: Vec<String> = set.iter().map(|e| e.entry_key.clone()).collect();
+            reconcile::assign_entry_keys(&mut set);
+            for (n, &i) in indices.iter().enumerate() {
+                let e = &mut entries[i];
+                e.entry_key.clone_from(&set[n].entry_key);
+                if e.mbid.is_some() {
+                    continue;
+                }
+                let best = set
+                    .iter()
+                    .filter(|c| c.member != e.member || c.local_id != e.local_id)
+                    .map(|c| reconcile::similarity(e, c))
+                    .reduce(f64::max);
+                e.score = best;
+                // Sans candidat : entrée isolée, mode dégradé nominal.
+                e.match_status = match best {
+                    Some(s) if s < reconcile::WEAK_MATCH_THRESHOLD => MatchStatus::WeakMatch,
+                    _ => MatchStatus::Heuristic,
+                };
             }
+            rekeyed.extend(
+                set.into_iter()
+                    .zip(before)
+                    .skip(indices.len())
+                    .filter(|(e, old)| e.entry_key != *old)
+                    .map(|(e, _)| e),
+            );
         }
-        Ok(())
+        Ok(rekeyed)
     }
 
     /// Upsert d'un lot d'entrées dans **une seule transaction** (un commit
@@ -282,7 +276,7 @@ impl IndexStore {
             }
         }
         let mut reconciled = entries.to_vec();
-        self.reconcile_batch(&mut reconciled).await?;
+        let rekeyed = self.reconcile_batch(&mut reconciled).await?;
         let models: Vec<index_entry::ActiveModel> = reconciled
             .iter()
             .map(|e| to_active_model(e, scan_id))
@@ -298,6 +292,14 @@ impl IndexStore {
                     .update_columns(UPSERT_COLUMNS)
                     .to_owned(),
                 )
+                .exec(&txn)
+                .await?;
+        }
+        for e in rekeyed {
+            index_entry::Entity::update_many()
+                .col_expr(index_entry::Column::EntryKey, Expr::value(e.entry_key))
+                .filter(index_entry::Column::Member.eq(e.member.to_string()))
+                .filter(index_entry::Column::LocalId.eq(e.local_id.to_string()))
                 .exec(&txn)
                 .await?;
         }

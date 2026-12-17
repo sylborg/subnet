@@ -22,13 +22,13 @@
 //! requêtable occurrence par occurrence ([`crate::index::store::IndexStore::find_by_composed`],
 //! [`crate::index::store::IndexStore::find_by_entry_key`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 
 use crate::domain::MusicBrainzId;
 
-use super::model::{IndexEntry, MatchStatus};
+use super::model::{EntryKind, IndexEntry, MatchStatus};
 
 /// Seuil du score heuristique : en dessous, le match est « faible »
 /// ([`MatchStatus::WeakMatch`], à confirmer). Avec titre et artiste égaux
@@ -178,6 +178,72 @@ pub fn heuristic_entry_key(title: &str, artist: &str, year: Option<i64>) -> Stri
     )
 }
 
+/// Affecte les clés de regroupement d'un ensemble d'occurrences de même
+/// `(kind, titre, artiste)` normalisés (ADR 0002 option 2 : une occurrence
+/// sans MBID prend la clé du groupe auquel l'heuristique la rattache). Le
+/// résultat ne dépend pas de l'ordre de scan.
+///
+/// Une occurrence sans MBID rejoint, **d'un autre membre** seulement :
+/// - le groupe MBID d'année compatible (égale, sinon absente d'un côté), le
+///   même album départageant plusieurs candidats ; s'il en reste plusieurs
+///   sans album commun (ou des artistes homonymes), aucun n'est choisi ;
+/// - à défaut, et si son année est absente, le seul millésime connu.
+///
+/// Deux années différentes ne sont jamais rapprochées.
+pub fn assign_entry_keys(set: &mut [IndexEntry]) {
+    let keys: Vec<String> = set.iter().map(|e| entry_key_within(e, set)).collect();
+    for (e, key) in set.iter_mut().zip(keys) {
+        e.entry_key = key;
+    }
+}
+
+fn entry_key_within(e: &IndexEntry, set: &[IndexEntry]) -> String {
+    if let Some(mbid) = &e.mbid {
+        return mbid_entry_key(mbid);
+    }
+    let own = heuristic_entry_key(&e.title, &e.artist, e.year);
+    // Titre sans aucun caractère alphanumérique (« !!! ») : rien à comparer.
+    if normalize_text(&e.title).is_empty() {
+        return own;
+    }
+    let others = || set.iter().filter(|c| c.member != e.member);
+    let with_mbid = |year_ok: &dyn Fn(Option<i64>) -> bool| -> Vec<&IndexEntry> {
+        others()
+            .filter(|c| c.mbid.is_some() && year_ok(c.year))
+            .collect()
+    };
+    let mut cands = with_mbid(&|y| y == e.year);
+    if cands.is_empty() {
+        cands = with_mbid(&|y| y.is_none() || e.year.is_none());
+    }
+    let album = normalize_text(&e.album);
+    let same_album: Vec<&IndexEntry> = cands
+        .iter()
+        .copied()
+        .filter(|c| normalize_text(&c.album) == album)
+        .collect();
+    let album_decides = e.kind != EntryKind::Artist && !same_album.is_empty();
+    if album_decides {
+        cands = same_album;
+    }
+    let mbid_keys: BTreeSet<String> = cands
+        .iter()
+        .filter_map(|c| c.mbid.as_ref().map(mbid_entry_key))
+        .collect();
+    if mbid_keys.len() == 1 || album_decides {
+        if let Some(key) = mbid_keys.into_iter().next() {
+            return key;
+        }
+    }
+    if e.year.is_none() {
+        let years: BTreeSet<i64> = others().filter_map(|c| c.year).collect();
+        if let (1, Some(year)) = (years.len(), years.first()) {
+            return heuristic_entry_key(&e.title, &e.artist, Some(*year));
+        }
+    }
+    own
+}
+
 /// Coefficient de Sørensen–Dice sur les bigrammes de deux textes normalisés :
 /// 1.0 si identiques, 0.0 si aucun bigramme commun. Pas de dépendance
 /// externe (levenshtein non dispo sans toucher au Cargo.lock).
@@ -301,7 +367,6 @@ pub fn group_by_entry_key(entries: Vec<IndexEntry>) -> Vec<ContentGroup> {
 mod tests {
     use super::*;
     use crate::domain::{LocalId, MemberId};
-    use crate::index::model::EntryKind;
 
     fn entry(
         member: &str,
@@ -418,6 +483,71 @@ mod tests {
             (s - (W_ARTIST + W_YEAR)).abs() < 1e-9,
             "dice titre = 0.0, score {s}"
         );
+    }
+
+    fn keys(mut set: Vec<IndexEntry>) -> Vec<String> {
+        assign_entry_keys(&mut set);
+        set.into_iter().map(|e| e.entry_key).collect()
+    }
+
+    #[test]
+    fn sans_mbid_rejoint_le_groupe_mbid_d_un_autre_membre() {
+        let k = keys(vec![
+            entry("m1", "1", "T", "A", Some(2020), Some("x")),
+            entry("m2", "2", "T", "A", Some(2020), None),
+            entry("m2", "3", "T", "A", None, None),
+        ]);
+        assert_eq!(k, ["mbid:x", "mbid:x", "mbid:x"]);
+    }
+
+    #[test]
+    fn annee_absente_rejoint_l_unique_millesime_connu() {
+        let k = keys(vec![
+            entry("m1", "1", "T", "A", Some(1992), None),
+            entry("m2", "2", "T", "A", None, None),
+        ]);
+        assert_eq!(k[0], k[1]);
+    }
+
+    #[test]
+    fn annees_differentes_ou_ambigues_restent_separees() {
+        let k = keys(vec![
+            entry("m1", "1", "T", "A", Some(1994), Some("x")),
+            entry("m2", "2", "T", "A", Some(2011), None),
+        ]);
+        assert_ne!(k[0], k[1]);
+        let k = keys(vec![
+            entry("m1", "1", "T", "A", Some(1994), None),
+            entry("m1", "2", "T", "A", Some(2011), None),
+            entry("m2", "3", "T", "A", None, None),
+        ]);
+        assert_eq!(k[2], "heur:t|a|-");
+    }
+
+    #[test]
+    fn sur_un_meme_membre_rien_n_est_rapproche() {
+        let k = keys(vec![
+            entry("m1", "1", "T", "A", Some(2020), Some("x")),
+            entry("m1", "2", "T", "A", Some(2020), None),
+        ]);
+        assert_ne!(k[0], k[1]);
+    }
+
+    #[test]
+    fn l_album_departage_plusieurs_mbid() {
+        let on = |mut e: IndexEntry, album: &str| {
+            e.album = album.into();
+            e
+        };
+        let set = |album: &str| {
+            vec![
+                on(entry("m1", "1", "T", "A", None, Some("x")), "Original"),
+                on(entry("m1", "2", "T", "A", None, Some("y")), "Compil"),
+                on(entry("m2", "3", "T", "A", None, None), album),
+            ]
+        };
+        assert_eq!(keys(set("Compil"))[2], "mbid:y");
+        assert_eq!(keys(set("Autre"))[2], "heur:t|a|-");
     }
 
     #[test]
