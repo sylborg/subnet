@@ -22,6 +22,40 @@ use crate::registry::Registry;
 
 use super::policy::{select_source, MemberView, SourcePolicy};
 
+/// Écart de durée (secondes) toléré entre deux copies d'une même piste (deux
+/// encodages d'un même fichier s'arrondissent différemment).
+const COPY_DURATION_TOLERANCE: i64 = 2;
+
+/// Masque les copies d'une piste dans un album (le membre en déclare deux
+/// fichiers) : même disque, même numéro, mêmes titre et artiste, même durée.
+/// Sans numéro ni durée, rien n'est masqué. La première occurrence est gardée ;
+/// l'index conserve toutes les lignes.
+fn without_copies(tracks: Vec<IndexEntry>) -> Vec<IndexEntry> {
+    let mut seen: HashMap<(i64, i64, String, String), Vec<i64>> = HashMap::new();
+    tracks
+        .into_iter()
+        .filter(|t| {
+            let (Some(track), Some(duration)) = (t.media.track, t.media.duration) else {
+                return true;
+            };
+            let key = (
+                t.media.disc.unwrap_or(1),
+                track,
+                t.title.to_lowercase(),
+                t.artist.to_lowercase(),
+            );
+            let durations = seen.entry(key).or_default();
+            let copy = durations
+                .iter()
+                .any(|d| (d - duration).abs() <= COPY_DURATION_TOLERANCE);
+            if !copy {
+                durations.push(duration);
+            }
+            !copy
+        })
+        .collect()
+}
+
 /// Facteur de sur-lecture de `search` : les doublons inter-membres d'un même
 /// groupe peuvent occuper les premières places du LIKE — on lit plus que
 /// `song_count` et on dédoublonne ensuite par groupe (cluster fermé de petite
@@ -187,13 +221,17 @@ impl QueryEngine {
     /// `search3`) comme `getAlbum` le fait pour son album.
     pub async fn track_counts_by_parent(&self) -> Result<HashMap<(MemberId, LocalId), i64>> {
         let tracks = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
-        let mut counts: HashMap<(MemberId, LocalId), i64> = HashMap::new();
+        let mut by_album: HashMap<(MemberId, LocalId), Vec<IndexEntry>> = HashMap::new();
         for t in tracks {
-            if let Some(p) = &t.parent_local_id {
-                *counts.entry((t.member.clone(), p.clone())).or_default() += 1;
+            if let Some(p) = t.parent_local_id.clone() {
+                let album = (t.member.clone(), p);
+                by_album.entry(album).or_default().push(t);
             }
         }
-        Ok(counts)
+        Ok(by_album
+            .into_iter()
+            .map(|(album, tracks)| (album, without_copies(tracks).len() as i64))
+            .collect())
     }
 
     /// Occurrences représentatives d'un `kind` entier, dédoublonnées par
@@ -390,7 +428,7 @@ impl QueryEngine {
                 e.title.to_lowercase(),
             )
         });
-        Ok(Some((album, songs)))
+        Ok(Some((album, without_copies(songs))))
     }
 
     /// **Provenance requêtable** (critère C2 « aucune fusion destructive ») :

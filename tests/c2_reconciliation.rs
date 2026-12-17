@@ -398,3 +398,31 @@ async fn morceau_dont_la_source_preferee_est_ailleurs_reste_dans_l_album() {
     assert_eq!(songs.len(), 1);
     assert_eq!(songs[0].local_id, LocalId("t2".into()));
 }
+
+/// Deux fichiers d'une même piste dans le même album (cas réel : « A Moon
+/// Shaped Pool ») : une seule est servie et comptée. Une durée nettement
+/// différente désigne une autre version, qui reste.
+#[tokio::test]
+async fn copies_d_une_piste_dans_un_album_masquees() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let mut entries = vec![occurrence(Album, "m1", "al", None, None, None)];
+    for (local, duration) in [("t1", 220), ("t2", 221), ("t3", 300)] {
+        let mut e = occurrence(Track, "m1", local, Some("al"), None, None);
+        e.media.track = Some(1);
+        e.media.duration = Some(duration);
+        entries.push(e);
+    }
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m1", "al"))
+        .await
+        .unwrap()
+        .expect("album");
+    let served: Vec<&str> = songs.iter().map(|s| s.local_id.0.as_str()).collect();
+    assert_eq!(served, ["t1", "t3"]);
+    let counts = state.query.track_counts_by_parent().await.unwrap();
+    assert_eq!(counts[&(MemberId("m1".into()), LocalId("al".into()))], 2);
+}
