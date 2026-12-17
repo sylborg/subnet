@@ -193,7 +193,7 @@ fn log_call(
 /// `client.call` de succès. Jamais la query : elle porte l'auth du compte de
 /// service (invariant §3).
 fn log_subsonic_error(path: &str, base_url: &str, code: i64, message: &str) {
-    tracing::warn!(metric = "client.call", endpoint = path, target = %base_url, code, message = %message, "erreur Subsonic renvoyée par le membre")
+    tracing::warn!(metric = "client.call", endpoint = path, target = %base_url, code, error_message = %message, "erreur Subsonic renvoyée par le membre")
 }
 
 impl OpenSubsonicClient {

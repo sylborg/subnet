@@ -535,4 +535,12 @@ async fn appel_membre_ok_en_debug_erreur_subsonic_en_warn() {
             .any(|v| v["level"] == "WARN" && v["code"] == 40 && v["endpoint"] == "ping.view"),
         "erreur Subsonic 40 (JSON) tracée en WARN avec le code : {calls:?}"
     );
+    // Le message de l'erreur est tracé sous `error_message` : le champ `message`
+    // est réservé par l'event tracing (règle SonarCloud rust:S6677).
+    assert!(
+        calls.iter().any(|v| v["level"] == "WARN"
+            && v["code"] == 70
+            && v["error_message"] == "Données introuvables"),
+        "message de l'erreur Subsonic tracé sous error_message : {calls:?}"
+    );
 }
