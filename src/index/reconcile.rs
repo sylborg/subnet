@@ -318,13 +318,15 @@ pub struct ContentGroup {
 /// C2). Tri déterministe par `entry_key` ; `occurrences` triées par
 /// `(member, local_id)`.
 pub fn group_by_entry_key(entries: Vec<IndexEntry>) -> Vec<ContentGroup> {
-    let mut by_key: HashMap<String, Vec<IndexEntry>> = HashMap::new();
+    // `kind` dans la clé : un album et un morceau homonymes sont deux contenus.
+    let mut by_key: HashMap<(EntryKind, String), Vec<IndexEntry>> = HashMap::new();
     for e in entries {
-        by_key.entry(e.entry_key.clone()).or_default().push(e);
+        let key = (e.kind, e.entry_key.clone());
+        by_key.entry(key).or_default().push(e);
     }
     let mut groups: Vec<ContentGroup> = by_key
         .into_iter()
-        .map(|(entry_key, mut occurrences)| {
+        .map(|((_, entry_key), mut occurrences)| {
             occurrences.sort_by(|a, b| {
                 a.member
                     .0

@@ -426,3 +426,26 @@ async fn copies_d_une_piste_dans_un_album_masquees() {
     let counts = state.query.track_counts_by_parent().await.unwrap();
     assert_eq!(counts[&(MemberId("m1".into()), LocalId("al".into()))], 2);
 }
+
+/// Album et piste de même titre et même année (« Creep ») : deux contenus.
+/// L'album s'ouvre et la recherche renvoie les deux.
+#[tokio::test]
+async fn album_et_piste_homonymes_restent_deux_contenus() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let entries = [
+        occurrence(Track, "m1", "a-piste", Some("z-album"), None, None),
+        occurrence(Album, "m1", "z-album", None, None, None),
+    ];
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m1", "z-album"))
+        .await
+        .unwrap()
+        .expect("album");
+    assert_eq!(songs.len(), 1);
+    let res = state.query.search3("Dreamtime", 10, 10, 10).await.unwrap();
+    assert_eq!((res.albums.len(), res.songs.len()), (1, 1));
+}

@@ -351,7 +351,9 @@ impl Scanner {
                         mbid,
                         member: member_id.clone(),
                         local_id: LocalId(song.id.clone()),
-                        parent_local_id: song.parent.clone().map(LocalId),
+                        // L'album interrogé, et non `parent` : celui-ci désigne le
+                        // dossier du fichier sur les serveurs à arborescence.
+                        parent_local_id: Some(LocalId(album.id.clone())),
                         title: song.title.clone(),
                         artist: song
                             .artist
@@ -486,6 +488,24 @@ mod tests {
         assert_eq!(scan.entries, 9);
         // Toutes les entrées portent le scan_id du scan terminé.
         assert_eq!(store.count_by_scan(&m.id, &scan.scan_id).await.unwrap(), 9);
+    }
+
+    /// `parent` désigne un dossier sur certains serveurs : les morceaux sont
+    /// tout de même rangés sous leur album.
+    #[tokio::test]
+    async fn morceaux_ranges_sous_leur_album_meme_si_parent_est_un_dossier() {
+        let (url, stub) = spawn_stub(0).await;
+        stub.folder_parents.store(true, Ordering::SeqCst);
+        let store = memory_store().await;
+        let m = member("nas", &url);
+
+        Scanner::new(store.clone()).scan_member(&m).await.unwrap();
+
+        let songs = store
+            .find_children(&m.id, &LocalId("al-1".into()), EntryKind::Track)
+            .await
+            .unwrap();
+        assert_eq!(songs.len(), 3);
     }
 
     /// Rescan sans changement côté membre : scan incrémental (nouveau scan_id),

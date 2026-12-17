@@ -38,6 +38,9 @@ pub struct StubState {
     /// que le Hub forward réellement au membre (ex. jamais `p`, issue #70).
     pub received: Mutex<Vec<(String, HashMap<String, String>)>>,
     pub fail_ping: AtomicBool,
+    /// `getAlbum` annonce pour `parent` un dossier et non l'album, comme un
+    /// serveur Subsonic à arborescence de fichiers (`albumId` reste juste).
+    pub folder_parents: AtomicBool,
     /// Mode OpenSubsonic : `getOpenSubsonicExtensions` répond une liste
     /// d'extensions et l'auth `apiKey` est acceptée (issue #6, B2).
     /// `false` = Subsonic pur : endpoint inconnu (erreur code 0), auth
@@ -128,6 +131,7 @@ impl StubState {
             called: Mutex::new(Vec::new()),
             received: Mutex::new(Vec::new()),
             fail_ping: AtomicBool::new(false),
+            folder_parents: AtomicBool::new(false),
             open_subsonic: AtomicBool::new(false),
             fail_first_n: AtomicUsize::new(0),
             latency_ms: AtomicU64::new(0),
@@ -701,7 +705,12 @@ async fn get_album(
         return e;
     }
     let id = params.get("id").cloned().unwrap_or_default();
-    let songs = state.songs_of(&id);
+    let mut songs = state.songs_of(&id);
+    if state.folder_parents.load(Ordering::SeqCst) {
+        for song in &mut songs {
+            song["parent"] = json!("dir-1");
+        }
+    }
     let Some(mut base) = state.albums().into_iter().find(|a| a["id"] == id) else {
         return failed(70, "album introuvable");
     };

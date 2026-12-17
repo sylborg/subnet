@@ -189,10 +189,13 @@ impl QueryEngine {
     /// Occurrences du groupe de réconciliation de `id` (via son `entry_key`),
     /// ou `None` si l'id est inconnu de l'index.
     async fn occurrences_of_key(&self, id: &ComposedId) -> Result<Option<Vec<IndexEntry>>> {
-        let Some(key) = self.store.entry_key_of(id).await? else {
+        let Some(own) = self.store.find_by_composed(id).await?.pop() else {
             return Ok(None);
         };
-        Ok(Some(self.store.find_by_entry_key(&key).await?))
+        let mut occurrences = self.store.find_by_entry_key(&own.entry_key).await?;
+        // Un album et un morceau homonymes partagent la clé heuristique.
+        occurrences.retain(|e| e.kind == own.kind);
+        Ok(Some(occurrences))
     }
 
     /// Occurrence à **exposer** pour un groupe (browse, issue #14 / D2) :
