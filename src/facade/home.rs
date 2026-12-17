@@ -19,6 +19,7 @@ use crate::client::OpenSubsonicClient;
 use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, Result};
 use crate::identity::HubUser;
+use crate::index::model::EntryKind;
 
 use super::proxy;
 
@@ -63,14 +64,19 @@ impl Home {
     /// si l'id est déjà de la bibliothèque ; sinon l'occurrence de la
     /// bibliothèque dans son groupe de réconciliation (la plus petite par id
     /// local) ; `None` si hors bibliothèque.
-    pub async fn local_id(&self, state: &AppState, raw: &str) -> Result<Option<String>> {
+    pub async fn local_id(
+        &self,
+        state: &AppState,
+        raw: &str,
+        kind: EntryKind,
+    ) -> Result<Option<String>> {
         let id: ComposedId = raw
             .parse()
             .map_err(|e| Error::BadRequest(format!("id invalide '{raw}': {e}")))?;
         if id.member == self.member {
             return Ok(Some(id.local.0));
         }
-        let Some(group) = state.query.content_group(&id).await? else {
+        let Some(group) = state.query.content_group(&id, kind).await? else {
             return Ok(None);
         };
         Ok(group
@@ -104,7 +110,12 @@ impl Home {
                 out.push((k, v));
                 continue;
             }
-            let local = self.local_id(state, &v).await?.ok_or_else(|| {
+            let kind = match k.as_str() {
+                "albumId" => EntryKind::Album,
+                "artistId" => EntryKind::Artist,
+                _ => EntryKind::Track,
+            };
+            let local = self.local_id(state, &v, kind).await?.ok_or_else(|| {
                 Error::DataNotFound(format!("contenu hors bibliothèque de rattachement : {v}"))
             })?;
             out.push((k, local));
@@ -178,7 +189,7 @@ pub async fn scrobble(state: &AppState, user: &HubUser, params: Params) -> Resul
         .collect();
     let mut kept = 0;
     for (i, id) in ids.iter().enumerate() {
-        let Some(local) = home.local_id(state, id).await? else {
+        let Some(local) = home.local_id(state, id, EntryKind::Track).await? else {
             tracing::debug!(id, "scrobble hors bibliothèque de rattachement ignoré");
             continue;
         };

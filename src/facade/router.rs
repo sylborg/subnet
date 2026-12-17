@@ -448,16 +448,24 @@ async fn search3(
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(20)
     };
-    let res = state
-        .query
-        .search3(
-            &query,
-            count("artistCount"),
-            count("albumCount"),
-            count("songCount"),
-        )
-        .await?;
-    let counts = state.query.track_counts_by_parent().await?;
+    let offset = |key: &str| {
+        params
+            .get(key)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let pages = [
+        (offset("artistOffset"), count("artistCount")),
+        (offset("albumOffset"), count("albumCount")),
+        (offset("songOffset"), count("songCount")),
+    ];
+    let res = state.query.search3_page(&query, pages).await?;
+    // Les comptes ne servent qu'aux albums.
+    let counts = if res.albums.is_empty() {
+        Default::default()
+    } else {
+        state.query.track_counts_by_parent().await?
+    };
     Ok(Json(subsonic::ok(json!({
         "searchResult3": {
             "artist": res.artists.iter().map(|e| from_index::artist_json(e, None)).collect::<Vec<_>>(),
@@ -523,7 +531,7 @@ async fn stream_id(
     // propriétaire si l'id est hors index ou tous les membres sont down.
     // La sémantique de la requête (contenu, utilisateur, paramètres de
     // lecture) est inchangée quel que soit le membre retenu (invariant §6).
-    let target = pick_target(&state, &composed).await;
+    let target = pick_target(&state, &composed, EntryKind::Track).await;
     // v1 : **relais uniquement** (issue #58 / SEC-N5) — aucune 302 signée
     // n'est émise tant qu'aucun membre ne vérifie le jeton HMAC côté membre :
     // une URL de redirection embarquerait le credential du compte de service.
@@ -576,7 +584,7 @@ async fn cover_art_id(
     // le membre propriétaire si l'id est hors index ou si tous les membres
     // du groupe sont down. La disponibilité finale est du ressort du routeur
     // de flux : un membre down n'est pas rejeté ici (503), le relais est tenté.
-    let target = pick_target(&state, &composed).await;
+    let target = pick_target(&state, &composed, EntryKind::Album).await;
     // v1 : relais uniquement (issue #58 / SEC-N5), comme pour le flux.
     // L'utilisateur authentifié (`auth`) n'est pas transmis au membre : le
     // relais s'authentifie avec le compte de service.
@@ -750,8 +758,8 @@ async fn notify(
 /// propriétaire** de l'id si l'id est hors index ou si tous les membres du
 /// groupe sont down. Un membre down n'est pas rejeté ici : le relais est
 /// tenté (la sonde peut être en panne fausse, issue #19 / E2).
-async fn pick_target(state: &AppState, composed: &ComposedId) -> ComposedId {
-    match state.query.occurrences_of(composed).await {
+async fn pick_target(state: &AppState, composed: &ComposedId, kind: EntryKind) -> ComposedId {
+    match state.query.occurrences_of(composed, kind).await {
         Ok(occ) => state
             .query
             .pick_source(occ)

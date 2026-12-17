@@ -22,16 +22,39 @@ use crate::registry::Registry;
 
 use super::policy::{select_source, MemberView, SourcePolicy};
 
-/// Facteur de sur-lecture de `search` : les doublons inter-membres d'un même
-/// groupe peuvent occuper les premières places du LIKE — on lit plus que
-/// `song_count` et on dédoublonne ensuite par groupe (cluster fermé de petite
-/// taille, v1 ; à paginer si un gros cluster sature).
-const SEARCH_OVERFETCH: i64 = 4;
+/// Écart de durée (secondes) toléré entre deux copies d'une même piste (deux
+/// encodages d'un même fichier s'arrondissent différemment).
+const COPY_DURATION_TOLERANCE: i64 = 2;
 
-/// Borne de lecture des agrégats de browse (issue #14 / D2) : on lit tout un
-/// `kind` puis on dédoublonne par groupe — acceptable pour un cluster fermé
-/// de petite taille (v1).
-const BROWSE_OVERFETCH: i64 = 10_000;
+/// Masque les copies d'une piste dans un album (le membre en déclare deux
+/// fichiers) : même disque, même numéro, mêmes titre et artiste, même durée.
+/// Sans numéro ni durée, rien n'est masqué. La première occurrence est gardée ;
+/// l'index conserve toutes les lignes.
+fn without_copies(tracks: Vec<IndexEntry>) -> Vec<IndexEntry> {
+    let mut seen: HashMap<(i64, i64, String, String), Vec<i64>> = HashMap::new();
+    tracks
+        .into_iter()
+        .filter(|t| {
+            let (Some(track), Some(duration)) = (t.media.track, t.media.duration) else {
+                return true;
+            };
+            let key = (
+                t.media.disc.unwrap_or(1),
+                track,
+                t.title.to_lowercase(),
+                t.artist.to_lowercase(),
+            );
+            let durations = seen.entry(key).or_default();
+            let copy = durations
+                .iter()
+                .any(|d| (d - duration).abs() <= COPY_DURATION_TOLERANCE);
+            if !copy {
+                durations.push(duration);
+            }
+            !copy
+        })
+        .collect()
+}
 
 #[derive(Debug, Serialize)]
 pub struct SearchResults {
@@ -108,36 +131,50 @@ impl QueryEngine {
         album_count: i64,
         song_count: i64,
     ) -> Result<SearchResults> {
+        let pages = [(0, artist_count), (0, album_count), (0, song_count)];
+        self.search3_page(query, pages).await
+    }
+
+    /// [`Self::search3`] paginé : `(offset, count)` pour les artistes, les
+    /// albums puis les morceaux. Une requête vide (ou `""`, envoyée par
+    /// certains clients) parcourt tout l'index : c'est ainsi qu'ils se
+    /// synchronisent.
+    pub async fn search3_page(&self, query: &str, pages: [(i64, i64); 3]) -> Result<SearchResults> {
         // **Métrique query** (issue #22 / F1) : durée + volumétrie du résultat.
         let started = std::time::Instant::now();
-        // Sur-lecture : les doublons d'un même groupe peuvent occuper les
-        // premières places du résultat LIKE.
-        let max_count = artist_count.max(album_count).max(song_count).max(1);
-        let overfetch = (max_count * SEARCH_OVERFETCH).max(50);
-        let raw = self.store.search(query, overfetch).await?;
-        let mut artists: Vec<IndexEntry> = Vec::new();
-        let mut albums: Vec<IndexEntry> = Vec::new();
-        let mut songs: Vec<IndexEntry> = Vec::new();
+        let query = if query == "\"\"" { "" } else { query };
+        // Tous les résultats sont lus : une page n'est stable que découpée
+        // dans la liste complète, dédoublonnée.
+        let raw = self.store.search(query, i64::MAX).await?;
+        let mut found: [Vec<IndexEntry>; 3] = Default::default();
         for g in group_by_entry_key(raw) {
             // Filtre dur : membres down exclus (un groupe all-down est sauté).
             let Some(rep) = self.pick_source(g.occurrences).await else {
                 continue;
             };
-            match rep.kind {
-                EntryKind::Artist if (artists.len() as i64) < artist_count => artists.push(rep),
-                EntryKind::Album if (albums.len() as i64) < album_count => albums.push(rep),
-                EntryKind::Track if (songs.len() as i64) < song_count => songs.push(rep),
-                _ => {}
-            }
+            let slot = match rep.kind {
+                EntryKind::Artist => 0,
+                EntryKind::Album => 1,
+                EntryKind::Track => 2,
+            };
+            found[slot].push(rep);
         }
-        artists.sort_by_key(|a| a.title.to_lowercase());
-        albums.sort_by(|a, b| {
-            a.artist
-                .to_lowercase()
-                .cmp(&b.artist.to_lowercase())
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
-        // songs : tri (artist, album, title) imposé par la requête store.
+        for (list, (offset, count)) in found.iter_mut().zip(pages) {
+            list.sort_by_cached_key(|e| {
+                (
+                    e.artist.to_lowercase(),
+                    e.album.to_lowercase(),
+                    e.title.to_lowercase(),
+                    e.composed_id().to_string(),
+                )
+            });
+            *list = std::mem::take(list)
+                .into_iter()
+                .skip(offset.max(0) as usize)
+                .take(count.max(0) as usize)
+                .collect();
+        }
+        let [artists, albums, songs] = found;
         let results = artists.len() + albums.len() + songs.len();
         tracing::info!(metric = "query.search3", query_len = %query.len(), results, duration_ms = started.elapsed().as_millis() as u64, "recherche dans l'index global");
         Ok(SearchResults {
@@ -153,12 +190,22 @@ impl QueryEngine {
     }
 
     /// Occurrences du groupe de réconciliation de `id` (via son `entry_key`),
-    /// ou `None` si l'id est inconnu de l'index.
-    async fn occurrences_of_key(&self, id: &ComposedId) -> Result<Option<Vec<IndexEntry>>> {
-        let Some(key) = self.store.entry_key_of(id).await? else {
+    /// ou `None` si l'id est inconnu de l'index. Si le membre porte cet id
+    /// pour plusieurs types, `prefer` départage.
+    async fn occurrences_of_key(
+        &self,
+        id: &ComposedId,
+        prefer: EntryKind,
+    ) -> Result<Option<Vec<IndexEntry>>> {
+        let mut own = self.store.find_by_composed(id).await?;
+        own.sort_by_key(|e| e.kind != prefer);
+        let Some(own) = own.into_iter().next() else {
             return Ok(None);
         };
-        Ok(Some(self.store.find_by_entry_key(&key).await?))
+        let mut occurrences = self.store.find_by_entry_key(&own.entry_key).await?;
+        // Un album et un morceau homonymes partagent la clé heuristique.
+        occurrences.retain(|e| e.kind == own.kind);
+        Ok(Some(occurrences))
     }
 
     /// Occurrence à **exposer** pour un groupe (browse, issue #14 / D2) :
@@ -187,19 +234,23 @@ impl QueryEngine {
     /// `search3`) comme `getAlbum` le fait pour son album.
     pub async fn track_counts_by_parent(&self) -> Result<HashMap<(MemberId, LocalId), i64>> {
         let tracks = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
-        let mut counts: HashMap<(MemberId, LocalId), i64> = HashMap::new();
+        let mut by_album: HashMap<(MemberId, LocalId), Vec<IndexEntry>> = HashMap::new();
         for t in tracks {
-            if let Some(p) = &t.parent_local_id {
-                *counts.entry((t.member.clone(), p.clone())).or_default() += 1;
+            if let Some(p) = t.parent_local_id.clone() {
+                let album = (t.member.clone(), p);
+                by_album.entry(album).or_default().push(t);
             }
         }
-        Ok(counts)
+        Ok(by_album
+            .into_iter()
+            .map(|(album, tracks)| (album, without_copies(tracks).len() as i64))
+            .collect())
     }
 
     /// Occurrences représentatives d'un `kind` entier, dédoublonnées par
     /// groupe de réconciliation (`entry_key`).
     async fn representatives_of_kind(&self, kind: EntryKind) -> Result<Vec<IndexEntry>> {
-        let raw = self.store.find_by_kind(kind, BROWSE_OVERFETCH).await?;
+        let raw = self.store.find_by_kind(kind, i64::MAX).await?;
         let mut out = Vec::new();
         for g in group_by_entry_key(raw) {
             if let Some(rep) = self.display_source(g.occurrences).await {
@@ -290,7 +341,7 @@ impl QueryEngine {
         parent_kind: EntryKind,
         child_kind: EntryKind,
     ) -> Result<Option<(IndexEntry, Vec<IndexEntry>)>> {
-        let Some(occurrences) = self.occurrences_of_key(id).await? else {
+        let Some(occurrences) = self.occurrences_of_key(id, parent_kind).await? else {
             return Ok(None);
         };
         if occurrences.first().is_none_or(|e| e.kind != parent_kind) {
@@ -330,13 +381,17 @@ impl QueryEngine {
         // titre/artiste/année) et restent toutes exposées.
         let mut reps = Vec::new();
         for g in group_by_entry_key(children) {
-            if let Some(rep) = self.display_source(g.occurrences.clone()).await {
-                reps.extend(g.occurrences.into_iter().filter(|e| {
-                    e.member == rep.member
-                        && e.parent_local_id
-                            .as_ref()
-                            .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
-                }));
+            // Le représentant est choisi parmi les seules occurrences rangées
+            // sous un parent légitime : sinon un contenu dont la source
+            // préférée est sur un autre album disparaîtrait de celui-ci.
+            let mut occ = g.occurrences;
+            occ.retain(|e| {
+                e.parent_local_id
+                    .as_ref()
+                    .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
+            });
+            if let Some(rep) = self.display_source(occ.clone()).await {
+                reps.extend(occ.into_iter().filter(|e| e.member == rep.member));
             }
         }
         Ok(Some((parent, reps)))
@@ -386,15 +441,19 @@ impl QueryEngine {
                 e.title.to_lowercase(),
             )
         });
-        Ok(Some((album, songs)))
+        Ok(Some((album, without_copies(songs))))
     }
 
     /// **Provenance requêtable** (critère C2 « aucune fusion destructive ») :
     /// toutes les occurrences du même contenu que l'occurrence `id` —
     /// résolu via son `entry_key` (MBID ou clé heuristique), chaque occurrence
     /// avec sa provenance `(member, local_id)` intacte.
-    pub async fn occurrences_of(&self, id: &ComposedId) -> Result<Vec<IndexEntry>> {
-        self.occurrences_of_key(id)
+    pub async fn occurrences_of(
+        &self,
+        id: &ComposedId,
+        prefer: EntryKind,
+    ) -> Result<Vec<IndexEntry>> {
+        self.occurrences_of_key(id, prefer)
             .await?
             .ok_or_else(|| Error::BadRequest(format!("id inconnu de l'index : {id}")))
     }
@@ -402,8 +461,12 @@ impl QueryEngine {
     /// Groupe de réconciliation complet d'une occurrence : statut, score et
     /// toutes les occurrences (provenances). `None` si l'occurrence est
     /// inconnue de l'index.
-    pub async fn content_group(&self, id: &ComposedId) -> Result<Option<ContentGroup>> {
-        let Some(occurrences) = self.occurrences_of_key(id).await? else {
+    pub async fn content_group(
+        &self,
+        id: &ComposedId,
+        prefer: EntryKind,
+    ) -> Result<Option<ContentGroup>> {
+        let Some(occurrences) = self.occurrences_of_key(id, prefer).await? else {
             return Ok(None);
         };
         Ok(group_by_entry_key(occurrences).into_iter().next())
@@ -425,10 +488,7 @@ impl QueryEngine {
         to_year: Option<i64>,
         seed: u64,
     ) -> Result<Vec<IndexEntry>> {
-        let raw = self
-            .store
-            .find_by_kind(EntryKind::Track, BROWSE_OVERFETCH)
-            .await?;
+        let raw = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
         let mut out: Vec<IndexEntry> = Vec::new();
         for g in group_by_entry_key(raw) {
             let Some(rep) = self.display_source(g.occurrences).await else {

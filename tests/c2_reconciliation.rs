@@ -230,7 +230,11 @@ async fn aucune_fusion_destructive_provenance_requetable() {
     assert_eq!(state.store.count().await.unwrap(), 18); // 2 membres x (5 morceaux + 2 albums + 2 artistes)
 
     // Provenance requêtable : toutes les occurrences du contenu de m1.so-1.
-    let occ = state.query.occurrences_of(&id("m1", "so-1")).await.unwrap();
+    let occ = state
+        .query
+        .occurrences_of(&id("m1", "so-1"), subnet::index::EntryKind::Track)
+        .await
+        .unwrap();
     assert_eq!(occ.len(), 2, "m1.so-1 et m2.so-1, même MBID");
     assert!(occ
         .iter()
@@ -242,7 +246,7 @@ async fn aucune_fusion_destructive_provenance_requetable() {
     // Groupe complet : statut exact_mbid, score None, 2 occurrences.
     let group = state
         .query
-        .content_group(&id("m1", "so-1"))
+        .content_group(&id("m1", "so-1"), subnet::index::EntryKind::Track)
         .await
         .unwrap()
         .expect("groupe présent");
@@ -262,18 +266,22 @@ async fn aucune_fusion_destructive_provenance_requetable() {
             .len(),
         1
     );
-    let occ_h = state.query.occurrences_of(&id("m2", "so-2")).await.unwrap();
+    let occ_h = state
+        .query
+        .occurrences_of(&id("m2", "so-2"), subnet::index::EntryKind::Track)
+        .await
+        .unwrap();
     assert_eq!(occ_h.len(), 2, "groupe heuristique des deux membres");
 
     // ID inconnu de l'index : erreur typée, pas de panic.
     assert!(state
         .query
-        .occurrences_of(&id("m1", "inconnu"))
+        .occurrences_of(&id("m1", "inconnu"), subnet::index::EntryKind::Track)
         .await
         .is_err());
     assert!(state
         .query
-        .content_group(&id("m1", "inconnu"))
+        .content_group(&id("m1", "inconnu"), subnet::index::EntryKind::Track)
         .await
         .unwrap()
         .is_none());
@@ -332,4 +340,173 @@ async fn search3_limite_song_count_et_groupe_all_down_saute() {
     let res = state.query.search3("Love", 10, 10, 10).await.unwrap();
     assert_eq!(res.songs.len(), 1, "groupe avec m1 up toujours servi");
     assert_eq!(res.songs[0].member, MemberId("m1".into()));
+}
+
+fn occurrence(
+    kind: subnet::index::EntryKind,
+    member: &str,
+    local: &str,
+    parent: Option<&str>,
+    year: Option<i64>,
+    mbid: Option<&str>,
+) -> IndexEntry {
+    IndexEntry {
+        kind,
+        mbid: mbid.map(|m| MusicBrainzId(m.into())),
+        member: MemberId(member.into()),
+        local_id: LocalId(local.into()),
+        parent_local_id: parent.map(|p| LocalId(p.into())),
+        title: "Dreamtime".into(),
+        artist: "The Stranglers".into(),
+        album: "Dreamtime".into(),
+        year,
+        match_status: MatchStatus::Heuristic,
+        entry_key: String::new(),
+        score: None,
+        media: Default::default(),
+    }
+}
+
+/// Doublon observé en production : un membre a MBID et année, l'autre ni
+/// l'un ni l'autre. Un seul album, quel que soit le membre écrit en premier.
+#[tokio::test]
+async fn album_sans_mbid_ni_annee_fusionne_quel_que_soit_l_ordre_d_ecriture() {
+    use subnet::index::EntryKind::Album;
+    let rich = occurrence(Album, "m1", "a", None, Some(1986), Some("x"));
+    let poor = occurrence(Album, "m2", "b", None, None, None);
+    for order in [[&rich, &poor], [&poor, &rich]] {
+        let (state, _a, _b) = hub_2_instances().await;
+        for e in order {
+            state.store.upsert(e, "scan").await.unwrap();
+        }
+        let occ = state
+            .query
+            .occurrences_of(&id("m2", "b"), subnet::index::EntryKind::Track)
+            .await
+            .unwrap();
+        assert_eq!(occ.len(), 2);
+    }
+}
+
+/// La source préférée d'un morceau est rangée sur un autre album : l'album
+/// demandé garde tout de même son morceau, servi par l'autre membre.
+#[tokio::test]
+async fn morceau_dont_la_source_preferee_est_ailleurs_reste_dans_l_album() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    for e in [
+        occurrence(Album, "m2", "al", None, None, None),
+        occurrence(Track, "m2", "t2", Some("al"), None, None),
+        occurrence(Track, "m1", "t1", Some("compil"), None, None),
+    ] {
+        state.store.upsert(&e, "scan").await.unwrap();
+    }
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m2", "al"))
+        .await
+        .unwrap()
+        .expect("album");
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].local_id, LocalId("t2".into()));
+}
+
+/// Deux fichiers d'une même piste dans le même album (cas réel : « A Moon
+/// Shaped Pool ») : une seule est servie et comptée. Une durée nettement
+/// différente désigne une autre version, qui reste.
+#[tokio::test]
+async fn copies_d_une_piste_dans_un_album_masquees() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let mut entries = vec![occurrence(Album, "m1", "al", None, None, None)];
+    for (local, duration) in [("t1", 220), ("t2", 221), ("t3", 300)] {
+        let mut e = occurrence(Track, "m1", local, Some("al"), None, None);
+        e.media.track = Some(1);
+        e.media.duration = Some(duration);
+        entries.push(e);
+    }
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m1", "al"))
+        .await
+        .unwrap()
+        .expect("album");
+    let served: Vec<&str> = songs.iter().map(|s| s.local_id.0.as_str()).collect();
+    assert_eq!(served, ["t1", "t3"]);
+    let counts = state.query.track_counts_by_parent().await.unwrap();
+    assert_eq!(counts[&(MemberId("m1".into()), LocalId("al".into()))], 2);
+}
+
+/// Album et piste de même titre et même année (« Creep ») : deux contenus.
+/// L'album s'ouvre et la recherche renvoie les deux.
+#[tokio::test]
+async fn album_et_piste_homonymes_restent_deux_contenus() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let entries = [
+        occurrence(Track, "m1", "a-piste", Some("z-album"), None, None),
+        occurrence(Album, "m1", "z-album", None, None, None),
+    ];
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m1", "z-album"))
+        .await
+        .unwrap()
+        .expect("album");
+    assert_eq!(songs.len(), 1);
+    let res = state.query.search3("Dreamtime", 10, 10, 10).await.unwrap();
+    assert_eq!((res.albums.len(), res.songs.len()), (1, 1));
+}
+
+/// Un membre numérote albums et morceaux séparément : les deux entrées « 7 »
+/// coexistent et chaque id est résolu selon ce qu'on en demande.
+#[tokio::test]
+async fn meme_id_local_pour_un_album_et_un_morceau() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let entries = [
+        occurrence(Album, "m1", "7", None, None, None),
+        occurrence(Track, "m1", "7", Some("7"), None, None),
+    ];
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    assert_eq!(state.store.count().await.unwrap(), 2);
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m1", "7"))
+        .await
+        .unwrap()
+        .expect("album");
+    assert_eq!(songs.len(), 1);
+}
+
+/// `search3` paginé : les pages se suivent sans recouvrement jusqu'à la page
+/// vide, sinon un client qui se synchronise ne s'arrête jamais.
+#[tokio::test]
+async fn search3_pagine_jusqu_a_la_page_vide() {
+    let (state, _a, _b) = hub_2_instances().await;
+    state.scan_now().await.expect("scan initial");
+
+    let mut seen = std::collections::HashSet::new();
+    let mut offset = 0;
+    loop {
+        let pages = [(0, 0), (0, 0), (offset, 2)];
+        let res = state.query.search3_page("\"\"", pages).await.unwrap();
+        if res.songs.is_empty() {
+            break;
+        }
+        for song in res.songs {
+            assert!(
+                seen.insert(song.composed_id().to_string()),
+                "morceau répété"
+            );
+        }
+        offset += 2;
+        assert!(offset < 100, "la pagination ne se termine pas");
+    }
+    assert_eq!(seen.len(), 5);
 }
