@@ -323,39 +323,41 @@ impl QueryEngine {
         from_year: Option<i64>,
         to_year: Option<i64>,
         seed: u64,
+        offset: usize,
+        size: usize,
     ) -> Result<Vec<IndexEntry>> {
-        let mut albums = self.representatives_of_kind(EntryKind::Album).await?;
-        // Ordre de base déterministe ; les tris suivants sont stables.
-        albums.sort_by(|a, b| {
-            a.artist
-                .to_lowercase()
-                .cmp(&b.artist.to_lowercase())
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
-        match list_type {
-            AlbumListType::AlphabeticalByArtist => {}
-            AlbumListType::AlphabeticalByName => albums.sort_by_key(|a| a.title.to_lowercase()),
-            AlbumListType::Random => shuffle(&mut albums, seed),
-            AlbumListType::Newest => {
-                albums.sort_by(|a, b| b.media.created.cmp(&a.media.created));
-            }
-            AlbumListType::ByYear => {
-                let from = from_year.unwrap_or(i64::MIN);
-                let to = to_year.unwrap_or(i64::MAX);
-                let (lo, hi) = (from.min(to), from.max(to));
-                albums.retain(|a| a.year.is_some_and(|y| (lo..=hi).contains(&y)));
-                albums.sort_by_key(|a| a.year);
-                if from > to {
-                    albums.reverse();
-                }
-            }
-            AlbumListType::ByGenre
-            | AlbumListType::Recent
-            | AlbumListType::Frequent
-            | AlbumListType::Highest
-            | AlbumListType::Starred => albums.clear(),
+        // Le mélange a besoin de toutes les clés ; les autres ordres sont
+        // paginés par la base.
+        let random = list_type == AlbumListType::Random;
+        let (skip, take) = if random {
+            (0, i64::MAX as u64)
+        } else {
+            (offset as u64, size as u64)
+        };
+        let mut keys = self
+            .store
+            .album_keys(
+                list_type,
+                from_year,
+                to_year,
+                skip.min(i64::MAX as u64),
+                take,
+            )
+            .await?;
+        if random {
+            shuffle(&mut keys, seed);
+            keys = keys.into_iter().skip(offset).take(size).collect();
         }
-        Ok(albums)
+        self.displayed(EntryKind::Album, &keys).await
+    }
+
+    /// Occurrence à exposer de chaque contenu de `keys`, dans cet ordre
+    /// (lisible même si ses membres sont `down`).
+    async fn displayed(&self, kind: EntryKind, keys: &[String]) -> Result<Vec<IndexEntry>> {
+        let sources = self.sources().await;
+        let members: Vec<MemberId> = sources.states.keys().cloned().collect();
+        let rows = self.store.find_by_keys("", kind, &members, keys).await?;
+        Ok(in_key_order(keys, rows, |occ| sources.display(occ)))
     }
 
     /// Détail d'une entité (`parent_kind`) + ses enfants (`child_kind`) sur
@@ -520,13 +522,7 @@ impl QueryEngine {
         let mut keys = self.store.track_keys(from_year, to_year).await?;
         shuffle(&mut keys, seed);
         keys.truncate(size);
-        let sources = self.sources().await;
-        let members: Vec<MemberId> = sources.states.keys().cloned().collect();
-        let rows = self
-            .store
-            .find_by_keys("", EntryKind::Track, &members, &keys)
-            .await?;
-        Ok(in_key_order(&keys, rows, |occ| sources.display(occ)))
+        self.displayed(EntryKind::Track, &keys).await
     }
 }
 

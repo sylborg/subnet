@@ -511,6 +511,40 @@ async fn le_tirage_filtre_les_annees_connues_seulement() {
     assert_eq!(served, ["debut", "fin", "inconnue"]);
 }
 
+/// Les pages d'albums se suivent sans trou ni répétition, copies fusionnées,
+/// ajouts les plus récents d'abord et date inconnue en dernier.
+#[tokio::test]
+async fn les_pages_d_albums_recents_se_suivent() {
+    use subnet::client::models::AlbumListType::Newest;
+    use subnet::index::EntryKind::Album;
+    let (state, _a, _b) = hub_2_instances().await;
+    let mut entries = Vec::new();
+    for member in ["m1", "m2"] {
+        for (local, created) in [
+            ("vieux", Some("2001")),
+            ("inconnu", None),
+            ("neuf", Some("2020")),
+        ] {
+            let mut e = occurrence(Album, member, local, None, None, None);
+            e.title = local.into();
+            e.media.created = created.map(Into::into);
+            entries.push(e);
+        }
+    }
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let mut served = Vec::new();
+    for offset in [0, 2] {
+        let page = state
+            .query
+            .album_list(Newest, None, None, 1, offset, 2)
+            .await
+            .unwrap();
+        served.extend(page.into_iter().map(|a| a.composed_id().to_string()));
+    }
+    assert_eq!(served, ["m1.neuf", "m1.vieux", "m1.inconnu"]);
+}
+
 /// Album et piste de même titre et même année (« Creep ») : deux contenus.
 /// L'album s'ouvre et la recherche renvoie les deux.
 #[tokio::test]

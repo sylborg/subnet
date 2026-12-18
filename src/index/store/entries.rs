@@ -15,6 +15,7 @@ use sea_orm::{
     Set, TransactionTrait,
 };
 
+use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 
@@ -577,6 +578,64 @@ impl IndexStore {
             }
         }
         Ok(out)
+    }
+
+    /// Clés des albums dans l'ordre de `list_type`, à partir de `offset`
+    /// (`limit` au plus). `random` rend toutes les clés dans un ordre stable :
+    /// le mélange se fait chez l'appelant. Les types non indexés (genre,
+    /// écoutes, favoris) sont vides.
+    pub async fn album_keys(
+        &self,
+        list_type: AlbumListType,
+        from_year: Option<i64>,
+        to_year: Option<i64>,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Vec<String>> {
+        use index_entry::Column::{ArtistNorm, Created, EntryKey, TitleNorm, Year};
+        let lowest = |c: index_entry::Column| Func::min(Expr::col(c));
+        let select = index_entry::Entity::find()
+            .select_only()
+            .column(EntryKey)
+            .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Album)))
+            .group_by(EntryKey);
+        let by_artist = |s: Select<index_entry::Entity>| {
+            s.order_by(lowest(ArtistNorm), Order::Asc)
+                .order_by(lowest(TitleNorm), Order::Asc)
+        };
+        let select = match list_type {
+            AlbumListType::AlphabeticalByArtist => by_artist(select),
+            AlbumListType::AlphabeticalByName => select
+                .order_by(lowest(TitleNorm), Order::Asc)
+                .order_by(lowest(ArtistNorm), Order::Asc),
+            // Date inconnue (NULL) en dernier en ordre décroissant.
+            AlbumListType::Newest => {
+                by_artist(select.order_by(Func::max(Expr::col(Created)), Order::Desc))
+            }
+            AlbumListType::ByYear => {
+                let from = from_year.unwrap_or(i64::MIN);
+                let to = to_year.unwrap_or(i64::MAX);
+                let order = if from > to { Order::Desc } else { Order::Asc };
+                by_artist(
+                    select
+                        .filter(Year.between(Ord::min(from, to), Ord::max(from, to)))
+                        .order_by(lowest(Year), order),
+                )
+            }
+            AlbumListType::Random => select,
+            AlbumListType::ByGenre
+            | AlbumListType::Recent
+            | AlbumListType::Frequent
+            | AlbumListType::Highest
+            | AlbumListType::Starred => return Ok(Vec::new()),
+        };
+        Ok(select
+            .order_by_asc(EntryKey)
+            .offset(offset)
+            .limit(limit)
+            .into_tuple()
+            .all(&self.db)
+            .await?)
     }
 
     /// Clés de tous les morceaux, filtrés par année : de quoi tirer au hasard
