@@ -435,8 +435,26 @@ async fn copies_d_une_piste_dans_un_album_masquees() {
         .expect("album");
     let served: Vec<&str> = songs.iter().map(|s| s.local_id.0.as_str()).collect();
     assert_eq!(served, ["t1", "t3"]);
-    let counts = state.query.track_counts_by_parent().await.unwrap();
+    let album = occurrence(Album, "m1", "al", None, None, None);
+    let counts = state.query.track_counts([&album]).await.unwrap();
     assert_eq!(counts[&(MemberId("m1".into()), LocalId("al".into()))], 2);
+}
+
+/// Seuls les morceaux des albums demandés sont comptés (et donc lus).
+#[tokio::test]
+async fn les_comptes_ne_couvrent_que_les_albums_demandes() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let entries = [
+        occurrence(Track, "m1", "t1", Some("al-1"), None, None),
+        occurrence(Track, "m1", "t2", Some("al-2"), None, None),
+    ];
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let demande = occurrence(Album, "m1", "al-1", None, None, None);
+    let counts = state.query.track_counts([&demande]).await.unwrap();
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    assert_eq!(counts[&(MemberId("m1".into()), LocalId("al-1".into()))], 1);
 }
 
 /// Album et piste de même titre et même année (« Creep ») : deux contenus.

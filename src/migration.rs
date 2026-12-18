@@ -14,6 +14,7 @@ mod m0003_reconciliation_keys;
 mod m0004_entry_kind;
 mod m0005_media_info;
 mod m0006_kind_in_primary_key;
+mod m0007_parent_index;
 
 pub struct Migrator;
 
@@ -27,6 +28,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0004_entry_kind::Migration),
             Box::new(m0005_media_info::Migration),
             Box::new(m0006_kind_in_primary_key::Migration),
+            Box::new(m0007_parent_index::Migration),
         ]
     }
 }

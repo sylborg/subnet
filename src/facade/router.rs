@@ -341,7 +341,7 @@ async fn get_artist(
     let id = requested_id(&params)?;
     match state.query.artist_albums(&id).await? {
         Some((artist, albums)) => {
-            let counts = state.query.track_counts_by_parent().await?;
+            let counts = state.query.track_counts(&albums).await?;
             let song_count =
                 |a: &IndexEntry| counts.get(&(a.member.clone(), a.local_id.clone())).copied();
             let mut a = from_index::artist_json(&artist, Some(albums.len() as i64));
@@ -396,11 +396,10 @@ async fn get_album_list(
         .get("offset")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
-    let counts = state.query.track_counts_by_parent().await?;
-    let page: Vec<Value> = albums
+    let shown: Vec<&IndexEntry> = albums.iter().skip(offset).take(size).collect();
+    let counts = state.query.track_counts(shown.iter().copied()).await?;
+    let page: Vec<Value> = shown
         .iter()
-        .skip(offset)
-        .take(size)
         .map(|a| {
             from_index::album_json(
                 a,
@@ -460,12 +459,7 @@ async fn search3(
         (offset("songOffset"), count("songCount")),
     ];
     let res = state.query.search3_page(&query, pages).await?;
-    // Les comptes ne servent qu'aux albums.
-    let counts = if res.albums.is_empty() {
-        Default::default()
-    } else {
-        state.query.track_counts_by_parent().await?
-    };
+    let counts = state.query.track_counts(&res.albums).await?;
     Ok(Json(subsonic::ok(json!({
         "searchResult3": {
             "artist": res.artists.iter().map(|e| from_index::artist_json(e, None)).collect::<Vec<_>>(),
