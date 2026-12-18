@@ -383,10 +383,6 @@ async fn get_album_list(
     let list_type = AlbumListType::parse(raw_type)
         .ok_or_else(|| Error::BadRequest(format!("paramètre 'type' invalide : '{raw_type}'")))?;
     let int = |k: &str| params.get(k).and_then(|v| v.parse::<i64>().ok());
-    let albums = state
-        .query
-        .album_list(list_type, int("fromYear"), int("toYear"), random_seed())
-        .await?;
     let size = params
         .get("size")
         .and_then(|v| v.parse::<usize>().ok())
@@ -396,9 +392,13 @@ async fn get_album_list(
         .get("offset")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
-    let shown: Vec<&IndexEntry> = albums.iter().skip(offset).take(size).collect();
-    let counts = state.query.track_counts(shown.iter().copied()).await?;
-    let page: Vec<Value> = shown
+    let (from, to) = (int("fromYear"), int("toYear"));
+    let albums = state
+        .query
+        .album_list(list_type, from, to, random_seed(), offset, size)
+        .await?;
+    let counts = state.query.track_counts(&albums).await?;
+    let page: Vec<Value> = albums
         .iter()
         .map(|a| {
             from_index::album_json(

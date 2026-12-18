@@ -15,6 +15,7 @@ mod m0004_entry_kind;
 mod m0005_media_info;
 mod m0006_kind_in_primary_key;
 mod m0007_parent_index;
+mod m0008_group_index;
 
 pub struct Migrator;
 
@@ -29,6 +30,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0005_media_info::Migration),
             Box::new(m0006_kind_in_primary_key::Migration),
             Box::new(m0007_parent_index::Migration),
+            Box::new(m0008_group_index::Migration),
         ]
     }
 }
@@ -100,7 +102,8 @@ mod tests {
     async fn m0003_down_non_supporte_renvoie_une_erreur() {
         let store = IndexStore::connect_memory().await.expect("store mémoire");
         store.migrate().await.expect("migrations appliquées");
-        let res = Migrator::down(&store.db, Some(2)).await;
+        // Les deux dernières (index seuls) savent redescendre.
+        let res = Migrator::down(&store.db, Some(3)).await;
         assert!(res.is_err(), "down m0003 = erreur explicite");
     }
 }
