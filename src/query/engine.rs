@@ -74,6 +74,15 @@ struct Sources<'a> {
 }
 
 impl Sources<'_> {
+    /// Membres pouvant servir un contenu (non `down`).
+    fn available(&self) -> Vec<MemberId> {
+        self.states
+            .iter()
+            .filter(|(_, v)| v.status.is_available())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     fn pick(&self, candidates: &[IndexEntry]) -> Option<IndexEntry> {
         select_source(candidates, &self.states, self.policy, &self.order)
     }
@@ -183,37 +192,24 @@ impl QueryEngine {
         // **Métrique query** (issue #22 / F1) : durée + volumétrie du résultat.
         let started = std::time::Instant::now();
         let query = if query == "\"\"" { "" } else { query };
-        // Tous les résultats sont lus : une page n'est stable que découpée
-        // dans la liste complète, dédoublonnée.
-        let raw = self.store.search(query, i64::MAX).await?;
-        let mut found: [Vec<IndexEntry>; 3] = Default::default();
         let sources = self.sources().await;
-        for g in group_by_entry_key(raw) {
-            // Filtre dur : membres down exclus (un groupe all-down est sauté).
-            let Some(rep) = sources.pick(&g.occurrences) else {
+        // Un groupe présent seulement sur des membres `down` n'est pas servable.
+        let members = sources.available();
+        let kinds = [EntryKind::Artist, EntryKind::Album, EntryKind::Track];
+        let mut found: [Vec<IndexEntry>; 3] = Default::default();
+        for ((list, kind), (offset, count)) in found.iter_mut().zip(kinds).zip(pages) {
+            if count <= 0 {
                 continue;
-            };
-            let slot = match rep.kind {
-                EntryKind::Artist => 0,
-                EntryKind::Album => 1,
-                EntryKind::Track => 2,
-            };
-            found[slot].push(rep);
-        }
-        for (list, (offset, count)) in found.iter_mut().zip(pages) {
-            list.sort_by_cached_key(|e| {
-                (
-                    e.artist.to_lowercase(),
-                    e.album.to_lowercase(),
-                    e.title.to_lowercase(),
-                    e.composed_id().to_string(),
-                )
-            });
-            *list = std::mem::take(list)
-                .into_iter()
-                .skip(offset.max(0) as usize)
-                .take(count.max(0) as usize)
-                .collect();
+            }
+            let keys = self
+                .store
+                .search_keys(query, kind, &members, offset, count)
+                .await?;
+            let rows = self
+                .store
+                .find_by_keys(query, kind, &members, &keys)
+                .await?;
+            *list = in_key_order(&keys, rows, |occ| sources.pick(occ));
         }
         let [artists, albums, songs] = found;
         let results = artists.len() + albums.len() + songs.len();
@@ -521,22 +517,30 @@ impl QueryEngine {
         to_year: Option<i64>,
         seed: u64,
     ) -> Result<Vec<IndexEntry>> {
-        let raw = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
-        let mut out: Vec<IndexEntry> = Vec::new();
+        let mut keys = self.store.track_keys(from_year, to_year).await?;
+        shuffle(&mut keys, seed);
+        keys.truncate(size);
         let sources = self.sources().await;
-        for g in group_by_entry_key(raw) {
-            let Some(rep) = sources.display(&g.occurrences) else {
-                continue;
-            };
-            if !year_in_range(rep.year, from_year, to_year) {
-                continue;
-            }
-            out.push(rep);
-        }
-        shuffle(&mut out, seed);
-        out.truncate(size);
-        Ok(out)
+        let members: Vec<MemberId> = sources.states.keys().cloned().collect();
+        let rows = self
+            .store
+            .find_by_keys("", EntryKind::Track, &members, &keys)
+            .await?;
+        Ok(in_key_order(&keys, rows, |occ| sources.display(occ)))
     }
+}
+
+/// Une occurrence par clé, choisie par `pick`, dans l'ordre de `keys`.
+fn in_key_order(
+    keys: &[String],
+    rows: Vec<IndexEntry>,
+    pick: impl Fn(&[IndexEntry]) -> Option<IndexEntry>,
+) -> Vec<IndexEntry> {
+    let mut by_key: HashMap<String, IndexEntry> = group_by_entry_key(rows)
+        .into_iter()
+        .filter_map(|g| Some((g.entry_key, pick(&g.occurrences)?)))
+        .collect();
+    keys.iter().filter_map(|k| by_key.remove(k)).collect()
 }
 
 /// PRNG interne minimal (xorshift64*) : pas de dépendance `rand` — le seed est
@@ -551,15 +555,6 @@ impl XorShift {
         x ^= x << 17;
         self.0 = x;
         x
-    }
-}
-
-/// Filtre `fromYear`/`toYear` inclusif de `getRandomSongs` : une entrée sans
-/// année connue est gardée (on ne filtre que ce qu'on connaît).
-fn year_in_range(year: Option<i64>, from_year: Option<i64>, to_year: Option<i64>) -> bool {
-    match year {
-        Some(y) => !from_year.is_some_and(|f| y < f) && !to_year.is_some_and(|t| y > t),
-        None => true,
     }
 }
 
@@ -624,20 +619,6 @@ mod tests {
         let mut sorted = a.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..10).collect::<Vec<u32>>());
-    }
-
-    /// Filtre `fromYear`/`toYear` inclusif ; une entrée sans année est gardée.
-    #[test]
-    fn year_in_range_borne_inclusives() {
-        assert!(!year_in_range(Some(1999), Some(2000), Some(2020)));
-        assert!(year_in_range(Some(2000), Some(2000), Some(2020)));
-        assert!(year_in_range(Some(2020), Some(2000), Some(2020)));
-        assert!(!year_in_range(Some(2021), Some(2000), Some(2020)));
-        assert!(
-            year_in_range(None, Some(2000), Some(2020)),
-            "année inconnue gardée"
-        );
-        assert!(year_in_range(Some(1999), None, None));
     }
 
     #[test]

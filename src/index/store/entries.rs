@@ -9,10 +9,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sea_orm::sea_query::{Expr, ExprTrait, LikeExpr, OnConflict};
+use sea_orm::sea_query::{Expr, ExprTrait, Func, LikeExpr, OnConflict};
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-    TransactionTrait,
+    ColumnTrait, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select,
+    Set, TransactionTrait,
 };
 
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
@@ -519,15 +519,7 @@ impl IndexStore {
     /// sont **échappés** et la clause `ESCAPE '|'` est posée — une recherche
     /// « 100% » ne matche plus tout le catalogue.
     pub async fn search(&self, query: &str, limit: i64) -> Result<Vec<IndexEntry>> {
-        let like = format!("%{}%", escape_like(query));
-        let pat = LikeExpr::new(like).escape('|');
-        let rows = index_entry::Entity::find()
-            .filter(
-                index_entry::Column::Title
-                    .like(pat.clone())
-                    .or(index_entry::Column::Artist.like(pat.clone()))
-                    .or(index_entry::Column::Album.like(pat)),
-            )
+        let rows = matching_text(index_entry::Entity::find(), query)
             .order_by_asc(index_entry::Column::Artist)
             .order_by_asc(index_entry::Column::Album)
             .order_by_asc(index_entry::Column::Title)
@@ -536,4 +528,103 @@ impl IndexStore {
             .await?;
         rows.into_iter().map(entry_from_model).collect()
     }
+
+    /// Une page de contenus (`entry_key`) d'un type, parmi les occurrences des
+    /// `members` qui matchent `query`, triés par artiste, album puis titre. Le
+    /// dédoublonnage, le tri et la pagination restent dans la base : seules les
+    /// clés de la page sortent.
+    pub async fn search_keys(
+        &self,
+        query: &str,
+        kind: EntryKind,
+        members: &[MemberId],
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<String>> {
+        let lowest = |c: index_entry::Column| Func::min(Expr::col(c));
+        Ok(matching(query, kind, members)
+            .select_only()
+            .column(index_entry::Column::EntryKey)
+            .group_by(index_entry::Column::EntryKey)
+            .order_by(lowest(index_entry::Column::ArtistNorm), Order::Asc)
+            .order_by(Func::lower(lowest(index_entry::Column::Album)), Order::Asc)
+            .order_by(lowest(index_entry::Column::TitleNorm), Order::Asc)
+            .order_by_asc(index_entry::Column::EntryKey)
+            .offset(u64::try_from(offset).unwrap_or(0))
+            .limit(u64::try_from(limit).unwrap_or(0))
+            .into_tuple()
+            .all(&self.db)
+            .await?)
+    }
+
+    /// Occurrences (mêmes filtres que [`Self::search_keys`]) des contenus
+    /// `keys`, lues par lots (nombre de paramètres SQL borné).
+    pub async fn find_by_keys(
+        &self,
+        query: &str,
+        kind: EntryKind,
+        members: &[MemberId],
+        keys: &[String],
+    ) -> Result<Vec<IndexEntry>> {
+        let mut out = Vec::new();
+        for chunk in keys.chunks(500) {
+            let rows = matching(query, kind, members)
+                .filter(index_entry::Column::EntryKey.is_in(chunk.iter().cloned()))
+                .all(&self.db)
+                .await?;
+            for row in rows {
+                out.push(entry_from_model(row)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Clés de tous les morceaux, filtrés par année : de quoi tirer au hasard
+    /// sans charger les entrées.
+    pub async fn track_keys(
+        &self,
+        from_year: Option<i64>,
+        to_year: Option<i64>,
+    ) -> Result<Vec<String>> {
+        let mut select = index_entry::Entity::find()
+            .select_only()
+            .column(index_entry::Column::EntryKey)
+            .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Track)));
+        // Une entrée sans année est gardée : on ne filtre que ce qu'on connaît.
+        let year = index_entry::Column::Year;
+        if let Some(from) = from_year {
+            select = select.filter(year.is_null().or(year.gte(from)));
+        }
+        if let Some(to) = to_year {
+            select = select.filter(year.is_null().or(year.lte(to)));
+        }
+        Ok(select
+            .group_by(index_entry::Column::EntryKey)
+            .order_by_asc(index_entry::Column::EntryKey)
+            .into_tuple()
+            .all(&self.db)
+            .await?)
+    }
+}
+
+/// Filtre plein texte sur titre/artiste/album, jokers échappés ; une requête
+/// vide ne filtre rien.
+fn matching_text(select: Select<index_entry::Entity>, query: &str) -> Select<index_entry::Entity> {
+    if query.is_empty() {
+        return select;
+    }
+    let pat = LikeExpr::new(format!("%{}%", escape_like(query))).escape('|');
+    select.filter(
+        index_entry::Column::Title
+            .like(pat.clone())
+            .or(index_entry::Column::Artist.like(pat.clone()))
+            .or(index_entry::Column::Album.like(pat)),
+    )
+}
+
+fn matching(query: &str, kind: EntryKind, members: &[MemberId]) -> Select<index_entry::Entity> {
+    let select = index_entry::Entity::find()
+        .filter(index_entry::Column::Kind.eq(kind_str(kind)))
+        .filter(index_entry::Column::Member.is_in(members.iter().map(ToString::to_string)));
+    matching_text(select, query)
 }

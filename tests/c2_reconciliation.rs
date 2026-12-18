@@ -457,6 +457,60 @@ async fn les_comptes_ne_couvrent_que_les_albums_demandes() {
     assert_eq!(counts[&(MemberId("m1".into()), LocalId("al-1".into()))], 1);
 }
 
+/// Une application copie le catalogue par pages : chaque contenu sort une
+/// fois, les copies inter-membres fusionnées, dans l'ordre des titres.
+#[tokio::test]
+async fn les_pages_de_recherche_couvrent_chaque_contenu_une_fois() {
+    use subnet::index::EntryKind::Track;
+    let (state, _a, _b) = hub_2_instances().await;
+    let mut entries = Vec::new();
+    for member in ["m1", "m2"] {
+        for n in [3, 1, 5, 2, 4] {
+            let mut e = occurrence(Track, member, &format!("t{n}"), None, None, None);
+            e.title = format!("titre {n}");
+            entries.push(e);
+        }
+    }
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let mut served = Vec::new();
+    for offset in [0, 2, 4, 6] {
+        let pages = [(0, 0), (0, 0), (offset, 2)];
+        let page = state.query.search3_page("", pages).await.unwrap();
+        served.extend(page.songs.into_iter().map(|s| s.composed_id().to_string()));
+    }
+    assert_eq!(served, ["m1.t1", "m1.t2", "m1.t3", "m1.t4", "m1.t5"]);
+}
+
+/// `fromYear`/`toYear` inclusifs ; un morceau sans année reste tiré.
+#[tokio::test]
+async fn le_tirage_filtre_les_annees_connues_seulement() {
+    use subnet::index::EntryKind::Track;
+    let (state, _a, _b) = hub_2_instances().await;
+    let mut entries = Vec::new();
+    for (local, year) in [
+        ("avant", Some(1999)),
+        ("debut", Some(2000)),
+        ("fin", Some(2020)),
+        ("apres", Some(2021)),
+        ("inconnue", None),
+    ] {
+        let mut e = occurrence(Track, "m1", local, None, year, None);
+        e.title = local.into();
+        entries.push(e);
+    }
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let songs = state
+        .query
+        .random_songs(10, Some(2000), Some(2020), 1)
+        .await
+        .unwrap();
+    let mut served: Vec<&str> = songs.iter().map(|s| s.local_id.0.as_str()).collect();
+    served.sort_unstable();
+    assert_eq!(served, ["debut", "fin", "inconnue"]);
+}
+
 /// Album et piste de même titre et même année (« Creep ») : deux contenus.
 /// L'album s'ouvre et la recherche renvoie les deux.
 #[tokio::test]
