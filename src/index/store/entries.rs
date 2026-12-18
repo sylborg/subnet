@@ -488,6 +488,31 @@ impl IndexStore {
         rows.into_iter().map(entry_from_model).collect()
     }
 
+    /// Morceaux des albums `parents` de `member`, lus par lots (nombre de
+    /// paramètres SQL borné).
+    pub async fn find_tracks_of(
+        &self,
+        member: &MemberId,
+        parents: &[LocalId],
+    ) -> Result<Vec<IndexEntry>> {
+        let mut out = Vec::new();
+        for chunk in parents.chunks(500) {
+            let rows = index_entry::Entity::find()
+                .filter(index_entry::Column::Member.eq(member.to_string()))
+                .filter(
+                    index_entry::Column::ParentLocalId.is_in(chunk.iter().map(ToString::to_string)),
+                )
+                .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Track)))
+                .order_by_asc(index_entry::Column::LocalId)
+                .all(&self.db)
+                .await?;
+            for row in rows {
+                out.push(entry_from_model(row)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Recherche plein texte simple sur titre/artiste/album.
     ///
     /// Issue #56 (C9) : les jokers LIKE de la requête utilisateur (`%`, `_`)

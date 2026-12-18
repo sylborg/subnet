@@ -66,6 +66,37 @@ pub struct SearchResults {
     pub songs: Vec<IndexEntry>,
 }
 
+/// Vue des membres servant à départager les occurrences d'un même contenu.
+struct Sources<'a> {
+    states: HashMap<MemberId, MemberView>,
+    order: Vec<MemberId>,
+    policy: &'a SourcePolicy,
+}
+
+impl Sources<'_> {
+    fn pick(&self, candidates: &[IndexEntry]) -> Option<IndexEntry> {
+        select_source(candidates, &self.states, self.policy, &self.order)
+    }
+
+    /// Occurrence à **exposer** pour un groupe (browse, issue #14 / D2) :
+    /// l'occurrence représentative ; si **tous** les membres du groupe sont
+    /// `down`, repli sur la première occurrence dans l'ordre du manifeste —
+    /// l'index est un cache lisible même membre down (invariant §5).
+    fn display(&self, occurrences: &[IndexEntry]) -> Option<IndexEntry> {
+        self.pick(occurrences).or_else(|| {
+            occurrences
+                .iter()
+                .min_by_key(|e| {
+                    self.order
+                        .iter()
+                        .position(|m| m == &e.member)
+                        .unwrap_or(usize::MAX)
+                })
+                .cloned()
+        })
+    }
+}
+
 pub struct QueryEngine {
     store: IndexStore,
     registry: Arc<Registry>,
@@ -86,8 +117,14 @@ impl QueryEngine {
     /// critères de `source_policy`, puis ordre du manifeste. Résolu à la
     /// lecture — aucun ré-index nécessaire pour réordonner.
     pub async fn pick_source(&self, candidates: Vec<IndexEntry>) -> Option<IndexEntry> {
+        self.sources().await.pick(&candidates)
+    }
+
+    /// État des membres, lu **une fois par requête** : le relire pour chaque
+    /// groupe coûte trop cher sur un grand index.
+    async fn sources(&self) -> Sources<'_> {
         let members = self.registry.members().await;
-        let states: HashMap<MemberId, MemberView> = members
+        let states = members
             .iter()
             .map(|m| {
                 (
@@ -99,8 +136,11 @@ impl QueryEngine {
                 )
             })
             .collect();
-        let order = self.registry.manifest_order();
-        select_source(&candidates, &states, &self.policy, &order)
+        Sources {
+            states,
+            order: self.registry.manifest_order(),
+            policy: &self.policy,
+        }
     }
 
     /// Occurrence représentative d'un contenu par son MBID (déduplication
@@ -147,9 +187,10 @@ impl QueryEngine {
         // dans la liste complète, dédoublonnée.
         let raw = self.store.search(query, i64::MAX).await?;
         let mut found: [Vec<IndexEntry>; 3] = Default::default();
+        let sources = self.sources().await;
         for g in group_by_entry_key(raw) {
             // Filtre dur : membres down exclus (un groupe all-down est sauté).
-            let Some(rep) = self.pick_source(g.occurrences).await else {
+            let Some(rep) = sources.pick(&g.occurrences) else {
                 continue;
             };
             let slot = match rep.kind {
@@ -208,37 +249,27 @@ impl QueryEngine {
         Ok(Some(occurrences))
     }
 
-    /// Occurrence à **exposer** pour un groupe (browse, issue #14 / D2) :
-    /// l'occurrence représentative (membres disponibles d'abord, politique de
-    /// source, ordre du manifeste) ; si **tous** les membres du groupe sont
-    /// `down`, repli sur la première occurrence dans l'ordre du manifeste —
-    /// l'index est un cache lisible même membre down (invariant §5).
-    async fn display_source(&self, occurrences: Vec<IndexEntry>) -> Option<IndexEntry> {
-        if let Some(rep) = self.pick_source(occurrences.clone()).await {
-            return Some(rep);
+    /// Nombre de morceaux des `albums` demandés (copies masquées), clé
+    /// `(member, local_id)` : alimente `songCount` des listes d'albums
+    /// (`getAlbumList*`, `getArtist`, `search3`) comme `getAlbum` le fait pour
+    /// son album. Seuls les morceaux de ces albums sont lus.
+    pub async fn track_counts<'a>(
+        &self,
+        albums: impl IntoIterator<Item = &'a IndexEntry>,
+    ) -> Result<HashMap<(MemberId, LocalId), i64>> {
+        let mut wanted: HashMap<MemberId, Vec<LocalId>> = HashMap::new();
+        for a in albums {
+            wanted
+                .entry(a.member.clone())
+                .or_default()
+                .push(a.local_id.clone());
         }
-        let order = self.registry.manifest_order();
-        let mut occ = occurrences;
-        occ.sort_by_key(|e| {
-            order
-                .iter()
-                .position(|m| m == &e.member)
-                .unwrap_or(usize::MAX)
-        });
-        occ.into_iter().next()
-    }
-
-    /// Nombre de morceaux par album, clé `(member, parent_local_id)`, lu en
-    /// une passe sur les entrées `track` de l'index (lecture seule) : alimente
-    /// `songCount` des listes d'albums (`getAlbumList*`, `getArtist`,
-    /// `search3`) comme `getAlbum` le fait pour son album.
-    pub async fn track_counts_by_parent(&self) -> Result<HashMap<(MemberId, LocalId), i64>> {
-        let tracks = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
         let mut by_album: HashMap<(MemberId, LocalId), Vec<IndexEntry>> = HashMap::new();
-        for t in tracks {
-            if let Some(p) = t.parent_local_id.clone() {
-                let album = (t.member.clone(), p);
-                by_album.entry(album).or_default().push(t);
+        for (member, parents) in wanted {
+            for t in self.store.find_tracks_of(&member, &parents).await? {
+                if let Some(p) = t.parent_local_id.clone() {
+                    by_album.entry((member.clone(), p)).or_default().push(t);
+                }
             }
         }
         Ok(by_album
@@ -252,8 +283,9 @@ impl QueryEngine {
     async fn representatives_of_kind(&self, kind: EntryKind) -> Result<Vec<IndexEntry>> {
         let raw = self.store.find_by_kind(kind, i64::MAX).await?;
         let mut out = Vec::new();
+        let sources = self.sources().await;
         for g in group_by_entry_key(raw) {
-            if let Some(rep) = self.display_source(g.occurrences).await {
+            if let Some(rep) = sources.display(&g.occurrences) {
                 out.push(rep);
             }
         }
@@ -347,7 +379,8 @@ impl QueryEngine {
         if occurrences.first().is_none_or(|e| e.kind != parent_kind) {
             return Ok(None);
         }
-        let Some(parent) = self.display_source(occurrences.clone()).await else {
+        let sources = self.sources().await;
+        let Some(parent) = sources.display(&occurrences) else {
             return Ok(None);
         };
         // Enfants de chaque occurrence de l'entité (parent local), puis
@@ -390,7 +423,7 @@ impl QueryEngine {
                     .as_ref()
                     .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
             });
-            if let Some(rep) = self.display_source(occ.clone()).await {
+            if let Some(rep) = sources.display(&occ) {
                 reps.extend(occ.into_iter().filter(|e| e.member == rep.member));
             }
         }
@@ -475,7 +508,7 @@ impl QueryEngine {
     /// `getRandomSongs` (noyau Subsonic 1.13+ — onglet « Titres » d'Ultrasonic) :
     /// `size` morceaux tirés au hasard dans l'index global, dédoublonnés par
     /// groupe de réconciliation (occurrence représentative via
-    /// [`Self::display_source`]), filtres `fromYear`/`toYear` inclusifs sur
+    /// l'occurrence affichable), filtres `fromYear`/`toYear` inclusifs sur
     /// l'année. `genre` et `musicFolderId` ne sont pas indexés en v1 : non
     /// filtrés (dégradation propre documentée).
     ///
@@ -490,8 +523,9 @@ impl QueryEngine {
     ) -> Result<Vec<IndexEntry>> {
         let raw = self.store.find_by_kind(EntryKind::Track, i64::MAX).await?;
         let mut out: Vec<IndexEntry> = Vec::new();
+        let sources = self.sources().await;
         for g in group_by_entry_key(raw) {
-            let Some(rep) = self.display_source(g.occurrences).await else {
+            let Some(rep) = sources.display(&g.occurrences) else {
                 continue;
             };
             if !year_in_range(rep.year, from_year, to_year) {
