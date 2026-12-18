@@ -7,7 +7,7 @@
 //! destructive** : toutes les occurrences restent requêtables
 //! ([`QueryEngine::occurrences_of`], [`QueryEngine::content_group`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -245,33 +245,109 @@ impl QueryEngine {
         Ok(Some(occurrences))
     }
 
-    /// Nombre de morceaux des `albums` demandés (copies masquées), clé
-    /// `(member, local_id)` : alimente `songCount` des listes d'albums
-    /// (`getAlbumList*`, `getArtist`, `search3`) comme `getAlbum` le fait pour
-    /// son album. Seuls les morceaux de ces albums sont lus.
+    /// Nombre de morceaux des `albums` demandés, clé `(member, local_id)` :
+    /// alimente `songCount` des listes d'albums (`getAlbumList*`, `getArtist`,
+    /// `search3`). Compte **sur tout le cluster** — occurrences du même
+    /// groupe de réconciliation sur les autres membres comprises, copies de
+    /// fichiers masquées — exactement comme [`Self::album_songs`] : la liste
+    /// et la page `getAlbum` affichent le même nombre. Seuls les morceaux
+    /// des albums demandés sont lus.
     pub async fn track_counts<'a>(
         &self,
         albums: impl IntoIterator<Item = &'a IndexEntry>,
     ) -> Result<HashMap<(MemberId, LocalId), i64>> {
-        let mut wanted: HashMap<MemberId, Vec<LocalId>> = HashMap::new();
-        for a in albums {
-            wanted
-                .entry(a.member.clone())
-                .or_default()
-                .push(a.local_id.clone());
+        let albums: Vec<&IndexEntry> = albums.into_iter().collect();
+        self.group_child_counts(&albums, EntryKind::Album, EntryKind::Track)
+            .await
+    }
+
+    /// Nombre d'albums des `artists` demandés, clé `(member, local_id)` :
+    /// alimente `albumCount` des listes d'artistes (`getArtists`, `search3`).
+    /// Compte dédoublonné par groupe de réconciliation, comme
+    /// [`Self::artist_albums`]. Seuls les albums de ces artistes sont lus.
+    pub async fn album_counts<'a>(
+        &self,
+        artists: impl IntoIterator<Item = &'a IndexEntry>,
+    ) -> Result<HashMap<(MemberId, LocalId), i64>> {
+        let artists: Vec<&IndexEntry> = artists.into_iter().collect();
+        self.group_child_counts(&artists, EntryKind::Artist, EntryKind::Album)
+            .await
+    }
+
+    /// Nombre d'enfants dédoublonnés des entrées `entries` (de type `kind`),
+    /// par entrée demandée. Même logique que [`Self::detail_with_children`] :
+    /// enfants de **toutes** les occurrences du groupe (pas seulement le membre
+    /// de l'entrée demandée), dédoublonnage par `entry_key`, parents légitimes
+    /// uniquement ; les copies d'un même fichier ne sont masquées que pour les
+    /// morceaux, comme dans le détail. Lecture par lots : une requête par 500
+    /// clés / parents, pas une par entrée.
+    async fn group_child_counts(
+        &self,
+        entries: &[&IndexEntry],
+        kind: EntryKind,
+        child_kind: EntryKind,
+    ) -> Result<HashMap<(MemberId, LocalId), i64>> {
+        let mut out = HashMap::new();
+        if entries.is_empty() {
+            return Ok(out);
         }
-        let mut by_album: HashMap<(MemberId, LocalId), Vec<IndexEntry>> = HashMap::new();
-        for (member, parents) in wanted {
-            for t in self.store.find_tracks_of(&member, &parents).await? {
-                if let Some(p) = t.parent_local_id.clone() {
-                    by_album.entry((member.clone(), p)).or_default().push(t);
+        let sources = self.sources().await;
+        // Occurrences de chaque groupe demandé, lues en un lot.
+        let keys: Vec<String> = entries.iter().map(|e| e.entry_key.clone()).collect();
+        let occurrences = self.store.find_by_entry_keys(&keys).await?;
+        // Parents légitimes de chaque entrée demandée : elle-même, plus les
+        // occurrences du même groupe sur les **autres** membres (même règle
+        // que `detail_with_children` : une occurrence du groupe sur le MÊME
+        // membre avec un autre local_id est une autre entité, ses enfants ne
+        // se mélangent pas).
+        let mut parents: Vec<HashSet<(MemberId, LocalId)>> = Vec::with_capacity(entries.len());
+        for e in entries {
+            let mut set = HashSet::new();
+            set.insert((e.member.clone(), e.local_id.clone()));
+            for occ in occurrences
+                .iter()
+                .filter(|o| o.kind == kind && o.entry_key == e.entry_key)
+            {
+                if occ.member != e.member {
+                    set.insert((occ.member.clone(), occ.local_id.clone()));
+                }
+            }
+            parents.push(set);
+        }
+        // Enfants de tous les parents de toutes les entrées demandées, par
+        // membre, en lots.
+        let mut wanted: HashMap<MemberId, Vec<LocalId>> = HashMap::new();
+        for set in &parents {
+            for (m, l) in set {
+                wanted.entry(m.clone()).or_default().push(l.clone());
+            }
+        }
+        let mut by_parent: HashMap<(MemberId, LocalId), Vec<IndexEntry>> = HashMap::new();
+        for (member, ps) in wanted {
+            for c in self
+                .store
+                .find_children_of(&member, &ps, child_kind)
+                .await?
+            {
+                if let Some(p) = c.parent_local_id.clone() {
+                    by_parent.entry((member.clone(), p)).or_default().push(c);
                 }
             }
         }
-        Ok(by_album
-            .into_iter()
-            .map(|(album, tracks)| (album, without_copies(tracks).len() as i64))
-            .collect())
+        for (i, e) in entries.iter().enumerate() {
+            let children: Vec<IndexEntry> = parents[i]
+                .iter()
+                .flat_map(|p| by_parent.get(p).cloned().unwrap_or_default())
+                .collect();
+            let reps = dedup_children(&sources, children, &parents[i]);
+            let n = if child_kind == EntryKind::Track {
+                without_copies(reps).len()
+            } else {
+                reps.len()
+            };
+            out.insert((e.member.clone(), e.local_id.clone()), n as i64);
+        }
+        Ok(out)
     }
 
     /// Occurrences représentatives d'un `kind` entier, dédoublonnées par
@@ -382,12 +458,13 @@ impl QueryEngine {
             return Ok(None);
         };
         // Enfants de chaque occurrence de l'entité (parent local), puis
-        // dédoublonnage inter-membres par entry_key.
+        // dédoublonnage inter-membres par entry_key (logique partagée avec
+        // les compteurs : [`Self::group_child_counts`]).
         let mut children = Vec::new();
         for occ in &occurrences {
             children.extend(
                 self.store
-                    .find_children(&occ.member, &occ.local_id, child_kind)
+                    .find_children_of(&occ.member, std::slice::from_ref(&occ.local_id), child_kind)
                     .await?,
             );
         }
@@ -397,34 +474,14 @@ impl QueryEngine {
         // avec un autre local_id est une autre entité (faux positif de
         // réconciliation) : ses enfants ne doivent pas se mélanger (bug
         // Substreamer : morceaux d'un autre album affichés dans la page album).
-        let mut parents: std::collections::HashSet<(MemberId, LocalId)> =
-            std::collections::HashSet::new();
+        let mut parents: HashSet<(MemberId, LocalId)> = HashSet::new();
         parents.insert((id.member.clone(), id.local.clone()));
         for occ in &occurrences {
             if occ.member != id.member {
                 parents.insert((occ.member.clone(), occ.local_id.clone()));
             }
         }
-        // Le dédoublonnage ne fusionne que des copies d'un même contenu sur
-        // des membres différents : les occurrences d'un groupe qui partagent
-        // le parent local de la représentative sont des enfants distincts
-        // (ex. plusieurs pistes « Untitled » d'un album, même
-        // titre/artiste/année) et restent toutes exposées.
-        let mut reps = Vec::new();
-        for g in group_by_entry_key(children) {
-            // Le représentant est choisi parmi les seules occurrences rangées
-            // sous un parent légitime : sinon un contenu dont la source
-            // préférée est sur un autre album disparaîtrait de celui-ci.
-            let mut occ = g.occurrences;
-            occ.retain(|e| {
-                e.parent_local_id
-                    .as_ref()
-                    .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
-            });
-            if let Some(rep) = sources.display(&occ) {
-                reps.extend(occ.into_iter().filter(|e| e.member == rep.member));
-            }
-        }
+        let reps = dedup_children(&sources, children, &parents);
         Ok(Some((parent, reps)))
     }
 
@@ -524,6 +581,41 @@ impl QueryEngine {
         keys.truncate(size);
         self.displayed(EntryKind::Track, &keys).await
     }
+}
+
+/// Enfants dédoublonnés d'un groupe : regroupés par `entry_key`, restreints
+/// aux parents légitimes `parents`, occurrence représentative choisie par
+/// [`Sources::display`], puis **toutes** les occurrences du même membre que la
+/// représentative retenues. Le dédoublonnage ne fusionne que des copies d'un
+/// même contenu sur des membres différents : les occurrences d'un groupe qui
+/// partagent le parent local de la représentative sont des enfants distincts
+/// (ex. plusieurs pistes « Untitled » d'un album, même titre/artiste/année) et
+/// restent toutes exposées. Pour les morceaux, les copies d'un même fichier
+/// sont masquées ensuite par [`without_copies`]. Partagé entre le détail
+/// ([`QueryEngine::detail_with_children`]) et les compteurs
+/// ([`QueryEngine::group_child_counts`]) : liste et détail affichent le même
+/// nombre.
+fn dedup_children(
+    sources: &Sources,
+    children: Vec<IndexEntry>,
+    parents: &HashSet<(MemberId, LocalId)>,
+) -> Vec<IndexEntry> {
+    let mut reps = Vec::new();
+    for g in group_by_entry_key(children) {
+        // Le représentant est choisi parmi les seules occurrences rangées
+        // sous un parent légitime : sinon un contenu dont la source
+        // préférée est sur un autre album disparaîtrait de celui-ci.
+        let mut occ = g.occurrences;
+        occ.retain(|e| {
+            e.parent_local_id
+                .as_ref()
+                .is_some_and(|p| parents.contains(&(e.member.clone(), p.clone())))
+        });
+        if let Some(rep) = sources.display(&occ) {
+            reps.extend(occ.into_iter().filter(|e| e.member == rep.member));
+        }
+    }
+    reps
 }
 
 /// Une occurrence par clé, choisie par `pick`, dans l'ordre de `keys`.

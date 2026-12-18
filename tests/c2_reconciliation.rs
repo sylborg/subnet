@@ -435,7 +435,14 @@ async fn copies_d_une_piste_dans_un_album_masquees() {
         .expect("album");
     let served: Vec<&str> = songs.iter().map(|s| s.local_id.0.as_str()).collect();
     assert_eq!(served, ["t1", "t3"]);
-    let album = occurrence(Album, "m1", "al", None, None, None);
+    let album = state
+        .store
+        .find_by_composed(&id("m1", "al"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == Album)
+        .expect("album en base");
     let counts = state.query.track_counts([&album]).await.unwrap();
     assert_eq!(counts[&(MemberId("m1".into()), LocalId("al".into()))], 2);
 }
@@ -446,15 +453,136 @@ async fn les_comptes_ne_couvrent_que_les_albums_demandes() {
     use subnet::index::EntryKind::{Album, Track};
     let (state, _a, _b) = hub_2_instances().await;
     let entries = [
+        occurrence(Album, "m1", "al-1", None, None, None),
+        occurrence(Album, "m1", "al-2", None, None, None),
         occurrence(Track, "m1", "t1", Some("al-1"), None, None),
         occurrence(Track, "m1", "t2", Some("al-2"), None, None),
     ];
     state.store.upsert_batch(&entries, "scan").await.unwrap();
 
-    let demande = occurrence(Album, "m1", "al-1", None, None, None);
+    let demande = state
+        .store
+        .find_by_composed(&id("m1", "al-1"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == Album)
+        .expect("album en base");
     let counts = state.query.track_counts([&demande]).await.unwrap();
     assert_eq!(counts.len(), 1, "{counts:?}");
     assert_eq!(counts[&(MemberId("m1".into()), LocalId("al-1".into()))], 1);
+}
+
+/// `track_counts` compte les morceaux de **tout le groupe** de l'album (les
+/// occurrences sur les autres membres comprises), copies masquées — exactement
+/// comme `album_songs` : la liste (`songCount`) et la page `getAlbum`
+/// affichent le même nombre, même quand les copies de l'album n'ont pas le
+/// même contenu partout.
+#[tokio::test]
+async fn track_counts_compte_l_union_du_groupe_comme_album_songs() {
+    use subnet::index::EntryKind::{Album, Track};
+    let (state, _a, _b) = hub_2_instances().await;
+    let mut entries = vec![
+        // Même album (même MBID) sur m1 et m2.
+        occurrence(Album, "m1", "al", None, Some(2020), Some("mbid-al")),
+        occurrence(Album, "m2", "al", None, Some(2020), Some("mbid-al")),
+    ];
+    // m1 a 2 morceaux, m2 en a 3 dont un en commun avec m1 (même MBID t1/t3).
+    for (member, local, mbid) in [
+        ("m1", "t1", "mbid-t1"),
+        ("m1", "t2", "mbid-t2"),
+        ("m2", "t3", "mbid-t1"),
+        ("m2", "t4", "mbid-t4"),
+    ] {
+        let mut e = occurrence(Track, member, local, Some("al"), Some(2020), Some(mbid));
+        e.title = format!("Song {local}");
+        entries.push(e);
+    }
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let album = state
+        .store
+        .find_by_composed(&id("m1", "al"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == Album)
+        .expect("album en base");
+    let counts = state.query.track_counts([&album]).await.unwrap();
+    let (_, songs) = state
+        .query
+        .album_songs(&id("m1", "al"))
+        .await
+        .unwrap()
+        .expect("album");
+    assert_eq!(songs.len(), 3, "union dédoublonnée : t1/t3 -> 1, + t2, t4");
+    assert_eq!(
+        counts[&(MemberId("m1".into()), LocalId("al".into()))],
+        songs.len() as i64,
+        "songCount de la liste == nombre de morceaux servis par getAlbum"
+    );
+}
+
+/// `album_counts` compte les albums dédoublonnés du groupe de l'artiste sur
+/// tout le cluster, comme `artist_albums` : `albumCount` de la liste ==
+/// nombre d'albums servis par `getArtist`.
+#[tokio::test]
+async fn album_counts_compte_l_union_du_groupe_comme_artist_albums() {
+    use subnet::index::EntryKind::{Album, Artist};
+    let (state, _a, _b) = hub_2_instances().await;
+    let entries = vec![
+        // Même artiste (même MBID) sur m1 et m2.
+        occurrence(Artist, "m1", "ar", None, None, Some("mbid-ar")),
+        occurrence(Artist, "m2", "ar", None, None, Some("mbid-ar")),
+        // al-1 présent sur les deux membres (même MBID) ; al-2 seul sur m1.
+        occurrence(
+            Album,
+            "m1",
+            "al-1",
+            Some("ar"),
+            Some(2020),
+            Some("mbid-al1"),
+        ),
+        occurrence(
+            Album,
+            "m2",
+            "al-1",
+            Some("ar"),
+            Some(2020),
+            Some("mbid-al1"),
+        ),
+        occurrence(
+            Album,
+            "m1",
+            "al-2",
+            Some("ar"),
+            Some(2021),
+            Some("mbid-al2"),
+        ),
+    ];
+    state.store.upsert_batch(&entries, "scan").await.unwrap();
+
+    let artist = state
+        .store
+        .find_by_composed(&id("m1", "ar"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == Artist)
+        .expect("artiste en base");
+    let counts = state.query.album_counts([&artist]).await.unwrap();
+    let (_, albums) = state
+        .query
+        .artist_albums(&id("m1", "ar"))
+        .await
+        .unwrap()
+        .expect("artiste");
+    assert_eq!(albums.len(), 2, "al-1 dédoublonné inter-membres + al-2");
+    assert_eq!(
+        counts[&(MemberId("m1".into()), LocalId("ar".into()))],
+        albums.len() as i64,
+        "albumCount de la liste == nombre d'albums servis par getArtist"
+    );
 }
 
 /// Une application copie le catalogue par pages : chaque contenu sort une

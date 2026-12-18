@@ -322,13 +322,18 @@ async fn open_subsonic_extensions(State(state): State<AppState>) -> Json<Value> 
 
 /// `getArtists` : servi depuis l'index global (issue #14 / D2, ADR 0003
 /// option 1) — artistes du cluster dédoublonnés par groupe de
-/// réconciliation, IDs composés. Aucun membre n'est contacté.
+/// réconciliation, IDs composés, `albumCount` renseigné (dédoublonné comme
+/// `getArtist`, sinon les clients affichent « 0 albums » dans la liste).
+/// Aucun membre n'est contacté.
 async fn get_artists(
     State(state): State<AppState>,
     Query(_params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     let artists = state.query.list_artists().await?;
-    Ok(Json(subsonic::ok(from_index::artists_payload(&artists))))
+    let counts = state.query.album_counts(&artists).await?;
+    Ok(Json(subsonic::ok(from_index::artists_payload(
+        &artists, &counts,
+    ))))
 }
 
 /// `getArtist?id=<id composé>` : servi depuis l'index — l'artiste +
@@ -460,9 +465,10 @@ async fn search3(
     ];
     let res = state.query.search3_page(&query, pages).await?;
     let counts = state.query.track_counts(&res.albums).await?;
+    let artist_counts = state.query.album_counts(&res.artists).await?;
     Ok(Json(subsonic::ok(json!({
         "searchResult3": {
-            "artist": res.artists.iter().map(|e| from_index::artist_json(e, None)).collect::<Vec<_>>(),
+            "artist": res.artists.iter().map(|e| from_index::artist_json(e, artist_counts.get(&(e.member.clone(), e.local_id.clone())).copied())).collect::<Vec<_>>(),
             "album": res.albums.iter().map(|a| from_index::album_json(a, counts.get(&(a.member.clone(), a.local_id.clone())).copied())).collect::<Vec<_>>(),
             "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
         }

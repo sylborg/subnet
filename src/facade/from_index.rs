@@ -4,7 +4,7 @@
 //! **depuis l'index seul** — tous les identifiants exposés sont des IDs
 //! composés `membre.idLocal` (invariant §1, ADR 0001).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{json, Value};
 
@@ -98,7 +98,12 @@ pub fn song_json(e: &IndexEntry) -> Value {
 
 /// Payload `getArtists` : `artists.index[]`, groupes alphabétiques par
 /// première lettre (les caractères non alphabétiques tombent dans `#`).
-pub fn artists_payload(artists: &[IndexEntry]) -> Value {
+/// `albumCount` est posé quand connu (`album_counts`, clé `(member, local_id)`)
+/// — sinon les clients affichent « 0 albums » dans la liste.
+pub fn artists_payload(
+    artists: &[IndexEntry],
+    album_counts: &HashMap<(MemberId, LocalId), i64>,
+) -> Value {
     let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for a in artists {
         let letter = a
@@ -108,7 +113,13 @@ pub fn artists_payload(artists: &[IndexEntry]) -> Value {
             .map(|c| c.to_uppercase().next().unwrap_or(c).to_string())
             .filter(|l| l.chars().next().is_some_and(|c| c.is_alphabetic()))
             .unwrap_or_else(|| "#".to_string());
-        groups.entry(letter).or_default().push(artist_json(a, None));
+        let count = album_counts
+            .get(&(a.member.clone(), a.local_id.clone()))
+            .copied();
+        groups
+            .entry(letter)
+            .or_default()
+            .push(artist_json(a, count));
     }
     let index: Vec<Value> = groups
         .into_iter()
@@ -178,22 +189,28 @@ mod tests {
     }
 
     #[test]
-    fn artists_payload_groupe_par_lettre() {
+    fn artists_payload_groupe_par_lettre_avec_album_count() {
         let artists = vec![
             entry(EntryKind::Artist, "ar-1", "Alpha", None),
             entry(EntryKind::Artist, "ar-2", "Beta", None),
             entry(EntryKind::Artist, "ar-3", "123 Oranges", None),
         ];
-        let v = artists_payload(&artists);
+        // albumCount renseigné quand le compte est connu, omis sinon.
+        let counts: HashMap<(MemberId, LocalId), i64> =
+            [((MemberId("nas".into()), LocalId("ar-1".into())), 3)]
+                .into_iter()
+                .collect();
+        let v = artists_payload(&artists, &counts);
         let index = v["artists"]["index"].as_array().unwrap();
         let names: Vec<&str> = index.iter().map(|g| g["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["#", "A", "B"]);
         let a = &index[1]["artist"][0];
         assert_eq!(a["id"], "nas.ar-1");
         assert_eq!(a["name"], "Alpha");
+        assert_eq!(a["albumCount"], 3, "albumCount de la liste");
         assert!(
-            a.get("albumCount").is_none(),
-            "albumCount omis dans la liste"
+            index[2]["artist"][0].get("albumCount").is_none(),
+            "albumCount omis quand le compte est inconnu"
         );
         let with_count = artist_json(&artists[0], Some(3));
         assert_eq!(with_count["albumCount"], 3);

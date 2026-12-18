@@ -492,6 +492,47 @@ async fn les_listes_d_albums_exposent_song_count() {
     assert_eq!(count("Album Deux"), 2, "search3");
 }
 
+/// `getArtists` et `search3` exposent `albumCount` sur chaque artiste
+/// (dédoublonné comme `getArtist`) — sinon les clients affichent
+/// « 0 albums » dans les listes d'artistes.
+#[tokio::test]
+async fn les_listes_d_artistes_exposent_album_count() {
+    let entries = vec![
+        entry(EntryKind::Artist, "ar-1", None, "Artiste X"),
+        entry(EntryKind::Album, "al-1", Some("ar-1"), "Album Un"),
+        entry(EntryKind::Album, "al-2", Some("ar-1"), "Album Deux"),
+        entry(EntryKind::Track, "s1", Some("al-1"), "Un"),
+    ];
+    let (hub, _state) = hub_avec_index("d2-albumcount", &entries).await;
+    let http = http_no_redirect();
+
+    let body = get_json(&http, &rest(&hub, "getArtists", "")).await;
+    let artists: Vec<&Value> = body["subsonic-response"]["artists"]["index"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["artist"].as_array().unwrap().iter())
+        .collect();
+    let a = artists
+        .iter()
+        .find(|a| a["name"] == "Artiste X")
+        .expect("artiste X");
+    assert_eq!(a["albumCount"], 2, "getArtists");
+
+    let body = get_json(&http, &rest(&hub, "search3", "query=Artiste")).await;
+    let artists = body["subsonic-response"]["searchResult3"]["artist"]
+        .as_array()
+        .unwrap();
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0]["albumCount"], 2, "search3");
+
+    // Cohérence liste / détail : getArtist sert le même nombre d'albums.
+    let body = get_json(&http, &rest(&hub, "getArtist", "id=m1.ar-1")).await;
+    let artist = &body["subsonic-response"]["artist"];
+    assert_eq!(artist["albumCount"], 2);
+    assert_eq!(artist["album"].as_array().unwrap().len(), 2);
+}
+
 /// `getAlbum(id)` ne sert que les morceaux des occurrences de **cet** album :
 /// si un autre album du même membre partage la clé de réconciliation (même
 /// titre/artiste/année normalisés), ses morceaux ne doivent pas se mélanger
