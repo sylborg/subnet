@@ -470,37 +470,32 @@ impl IndexStore {
         rows.into_iter().map(entry_from_model).collect()
     }
 
-    /// Entrées d'un type donné dont le parent local sur `member` est
-    /// `parent_local_id` (albums d'un artiste, morceaux d'un album —
-    /// issue #14 / D2, navigation depuis l'index seul).
-    pub async fn find_children(
-        &self,
-        member: &MemberId,
-        parent_local_id: &LocalId,
-        kind: EntryKind,
-    ) -> Result<Vec<IndexEntry>> {
-        let rows = index_entry::Entity::find()
-            .filter(index_entry::Column::Member.eq(member.to_string()))
-            .filter(index_entry::Column::ParentLocalId.eq(parent_local_id.to_string()))
-            .filter(index_entry::Column::Kind.eq(kind_str(kind)))
-            // Tri en Rust : un `ORDER BY local_id` ferait préférer à SQLite la
-            // clé primaire, soit la lecture de toutes les lignes du membre.
-            .all(&self.db)
-            .await?;
-        let mut out: Vec<IndexEntry> = rows
-            .into_iter()
-            .map(entry_from_model)
-            .collect::<Result<_>>()?;
-        out.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
+    /// Toutes les occurrences d'un ensemble de groupes de réconciliation
+    /// (`entry_key`), lues par lots (nombre de paramètres SQL borné) — index
+    /// `(kind, entry_key)` (m0008).
+    pub async fn find_by_entry_keys(&self, keys: &[String]) -> Result<Vec<IndexEntry>> {
+        let mut out = Vec::new();
+        for chunk in keys.chunks(500) {
+            let rows = index_entry::Entity::find()
+                .filter(index_entry::Column::EntryKey.is_in(chunk.iter().cloned()))
+                .all(&self.db)
+                .await?;
+            for row in rows {
+                out.push(entry_from_model(row)?);
+            }
+        }
         Ok(out)
     }
 
-    /// Morceaux des albums `parents` de `member`, lus par lots (nombre de
-    /// paramètres SQL borné).
-    pub async fn find_tracks_of(
+    /// Entrées de type `kind` dont le parent local sur `member` est dans
+    /// `parents` (albums d'un artiste, morceaux d'un album — issue #14 / D2,
+    /// navigation depuis l'index seul), lues par lots (nombre de paramètres
+    /// SQL borné) — index `(member, parent_local_id)` (m0007).
+    pub async fn find_children_of(
         &self,
         member: &MemberId,
         parents: &[LocalId],
+        kind: EntryKind,
     ) -> Result<Vec<IndexEntry>> {
         let mut out = Vec::new();
         for chunk in parents.chunks(500) {
@@ -509,14 +504,17 @@ impl IndexStore {
                 .filter(
                     index_entry::Column::ParentLocalId.is_in(chunk.iter().map(ToString::to_string)),
                 )
-                .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Track)))
-                // Sans `ORDER BY` : voir [`Self::find_children`].
+                .filter(index_entry::Column::Kind.eq(kind_str(kind)))
+                // Tri en Rust : un `ORDER BY local_id` ferait préférer à
+                // SQLite la clé primaire, soit la lecture de toutes les
+                // lignes du membre.
                 .all(&self.db)
                 .await?;
             for row in rows {
                 out.push(entry_from_model(row)?);
             }
         }
+        out.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
         Ok(out)
     }
 

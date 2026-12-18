@@ -502,7 +502,7 @@ mod tests {
         Scanner::new(store.clone()).scan_member(&m).await.unwrap();
 
         let songs = store
-            .find_children(&m.id, &LocalId("al-1".into()), EntryKind::Track)
+            .find_children_of(&m.id, &[LocalId("al-1".into())], EntryKind::Track)
             .await
             .unwrap();
         assert_eq!(songs.len(), 3);
