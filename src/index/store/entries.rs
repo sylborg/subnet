@@ -483,10 +483,16 @@ impl IndexStore {
             .filter(index_entry::Column::Member.eq(member.to_string()))
             .filter(index_entry::Column::ParentLocalId.eq(parent_local_id.to_string()))
             .filter(index_entry::Column::Kind.eq(kind_str(kind)))
-            .order_by_asc(index_entry::Column::LocalId)
+            // Tri en Rust : un `ORDER BY local_id` ferait préférer à SQLite la
+            // clé primaire, soit la lecture de toutes les lignes du membre.
             .all(&self.db)
             .await?;
-        rows.into_iter().map(entry_from_model).collect()
+        let mut out: Vec<IndexEntry> = rows
+            .into_iter()
+            .map(entry_from_model)
+            .collect::<Result<_>>()?;
+        out.sort_by(|a, b| a.local_id.0.cmp(&b.local_id.0));
+        Ok(out)
     }
 
     /// Morceaux des albums `parents` de `member`, lus par lots (nombre de
@@ -504,7 +510,7 @@ impl IndexStore {
                     index_entry::Column::ParentLocalId.is_in(chunk.iter().map(ToString::to_string)),
                 )
                 .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Track)))
-                .order_by_asc(index_entry::Column::LocalId)
+                // Sans `ORDER BY` : voir [`Self::find_children`].
                 .all(&self.db)
                 .await?;
             for row in rows {
