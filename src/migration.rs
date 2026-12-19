@@ -18,6 +18,7 @@ mod m0006_kind_in_primary_key;
 mod m0007_parent_index;
 mod m0008_group_index;
 mod m0009_fulltext_index;
+mod m0010_id_aliases;
 
 pub struct Migrator;
 
@@ -34,6 +35,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0007_parent_index::Migration),
             Box::new(m0008_group_index::Migration),
             Box::new(m0009_fulltext_index::Migration),
+            Box::new(m0010_id_aliases::Migration),
         ]
     }
 }
@@ -105,8 +107,8 @@ mod tests {
     async fn m0003_down_non_supporte_renvoie_une_erreur() {
         let store = IndexStore::connect_memory().await.expect("store mémoire");
         store.migrate().await.expect("migrations appliquées");
-        // Les trois dernières (index seuls) savent redescendre.
-        let res = Migrator::down(&store.db, Some(4)).await;
+        // Les quatre dernières (index et alias) savent redescendre.
+        let res = Migrator::down(&store.db, Some(5)).await;
         assert!(res.is_err(), "down m0003 = erreur explicite");
     }
 }

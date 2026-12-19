@@ -11,6 +11,7 @@
 //!
 //! L'API publique reste [`IndexStore`] (chemin inchangé : `index::store::IndexStore`).
 
+mod aliases;
 pub mod entity;
 mod entries;
 mod profiles;

@@ -32,6 +32,7 @@ use crate::registry::member::Member;
 
 use super::from_index;
 use super::home::{self, HomeEndpoint, NoHome, Params};
+use super::numeric_ids;
 use super::proxy;
 use super::subsonic;
 use super::xml;
@@ -126,6 +127,11 @@ pub fn router(state: AppState) -> Router {
                 .layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // Ids numériques (ADR 0007) : au plus près des handlers, sur le JSON.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            numeric_ids::numeric_ids,
+        ))
         // XML par défaut : à l'intérieur de formPost, pour voir `f` passé
         // dans le corps, et autour de require_auth, pour traduire ses refus.
         .layer(middleware::from_fn(xml::negotiate_format))

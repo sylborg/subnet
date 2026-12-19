@@ -6,6 +6,7 @@
 
 pub mod from_index;
 pub mod home;
+pub mod numeric_ids;
 pub mod proxy;
 pub mod router;
 pub mod subsonic;

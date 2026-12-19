@@ -87,7 +87,8 @@ Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
    `<membre>.<idLocal>` en retour ; `getMusicFolders`, `getPlaylists`,
    `getGenres`, `scrobble` répondent localement (compat clients).
    `getPlaylists` réunit les playlists de tous les membres ; seules celles de
-   la bibliothèque de rattachement sont modifiables.
+   la bibliothèque de rattachement sont modifiables. L'application Subsonic
+   officielle (`c=android`) reçoit des ids numériques (ADR 0007).
    Les réponses sont en XML (défaut de l'API Subsonic) ou en JSON avec
    `f=json` ; `getIndexes`, `getMusicDirectory` et `search2` servent les
    clients sans ID3 (application Subsonic officielle).
