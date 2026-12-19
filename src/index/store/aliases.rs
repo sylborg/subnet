@@ -18,7 +18,18 @@ impl IndexStore {
     pub async fn aliases_for(&self, composed: &[String]) -> Result<HashMap<String, i64>> {
         let mut out = HashMap::new();
         for chunk in composed.chunks(BATCH) {
-            let new = chunk.iter().map(|c| id_alias::ActiveModel {
+            out.extend(self.known_aliases(chunk).await?);
+            // N'écrire que les nouveaux : une écriture, même sans effet,
+            // attendrait la fin du lot de scan en cours.
+            let missing: Vec<String> = chunk
+                .iter()
+                .filter(|c| !out.contains_key(*c))
+                .cloned()
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let new = missing.iter().map(|c| id_alias::ActiveModel {
                 composed: Set(c.clone()),
                 ..Default::default()
             });
@@ -30,13 +41,17 @@ impl IndexStore {
                 )
                 .exec_without_returning(&self.db)
                 .await?;
-            let rows = id_alias::Entity::find()
-                .filter(id_alias::Column::Composed.is_in(chunk.iter().cloned()))
-                .all(&self.db)
-                .await?;
-            out.extend(rows.into_iter().map(|r| (r.composed, r.number)));
+            out.extend(self.known_aliases(&missing).await?);
         }
         Ok(out)
+    }
+
+    async fn known_aliases(&self, composed: &[String]) -> Result<Vec<(String, i64)>> {
+        let rows = id_alias::Entity::find()
+            .filter(id_alias::Column::Composed.is_in(composed.iter().cloned()))
+            .all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|r| (r.composed, r.number)).collect())
     }
 
     /// Identifiant composé du numéro `number`, s'il a été attribué.
