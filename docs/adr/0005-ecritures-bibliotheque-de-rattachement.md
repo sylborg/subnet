@@ -49,6 +49,8 @@ Les champs `starred` et `userRating` des agrégats servis par l'index (`getAlbum
 
 `getNowPlaying` ne montre que les écoutes en cours connues de la bibliothèque de rattachement : c'est cohérent avec le modèle (la bibliothèque fait foi).
 
+**Amendement (2026-12-19, demande du mainteneur) — playlists lues sur tout le cluster.** `getPlaylists` ajoute à celles de la bibliothèque les playlists des autres membres, vues par leur **compte de service** et marquées `readonly` ; `getPlaylist` route vers le membre de l'id. Toute écriture visant la playlist d'un autre membre est refusée (code 50). Conséquence : tout utilisateur Hub rattaché voit les playlists, privées comprises, que voient les comptes de service.
+
 ### 6. Bibliothèque de rattachement indisponible
 Statut `down` dans le registre : erreur propre (HTTP 503, code 0, « bibliothèque de rattachement indisponible »), **aucun repli sur un autre membre** (un repli changerait l'utilisateur, donc la sémantique de la requête). Pour `scrobble`, l'erreur est voulue : la panne est transitoire, le réessai du client est utile.
 

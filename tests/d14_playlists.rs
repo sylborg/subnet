@@ -9,7 +9,8 @@ mod common;
 use serde_json::Value;
 
 use common::{
-    http_no_redirect, hub_homes, user_calls_to, values_of, HomesHub, ALICE_KEY, CAROL_KEY,
+    get_json_status, http_no_redirect, hub_homes, user_calls_to, values_of, HomesHub, ALICE_KEY,
+    BOB_KEY, CAROL_KEY,
 };
 
 /// Ids des morceaux de la playlist `id` vue par alice.
@@ -107,6 +108,39 @@ async fn form_post_volumineux_accepte() {
     assert_eq!(json["subsonic-response"]["status"], "ok", "{json}");
     let calls = user_calls_to(&h.m1, "updatePlaylist");
     assert_eq!(values_of(&calls[0], "songIdToAdd").len(), n);
+}
+
+/// alice (m1) voit la playlist que bob a créée sur m2, en lecture seule.
+#[tokio::test]
+async fn playlist_d_un_autre_membre_lisible() {
+    let h = hub_homes("d14-lecture").await;
+    h.ok(BOB_KEY, "createPlaylist", "name=Bob&songId=m2.so-1")
+        .await;
+
+    let body = h.ok(ALICE_KEY, "getPlaylists", "").await;
+    let list = &body["subsonic-response"]["playlists"]["playlist"][0];
+    assert_eq!(list["id"], "m2.pl-1", "{body}");
+    assert_eq!(list["readonly"], true, "{body}");
+    assert_eq!(morceaux(&h, "m2.pl-1").await, vec!["m2.so-1"]);
+}
+
+/// Toute écriture sur la playlist d'un autre membre est refusée (code 50)
+/// sans appel.
+#[tokio::test]
+async fn playlist_d_un_autre_membre_non_modifiable() {
+    let h = hub_homes("d14-ro").await;
+    for (endpoint, query) in [
+        ("createPlaylist", "playlistId=m2.pl-1&songId=m1.so-1"),
+        ("updatePlaylist", "playlistId=m2.pl-1&name=X"),
+        ("deletePlaylist", "id=m2.pl-1"),
+    ] {
+        let url = h.url(ALICE_KEY, endpoint, query);
+        let (status, body) = get_json_status(&http_no_redirect(), &url).await;
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(body["subsonic-response"]["error"]["code"], 50);
+        assert!(user_calls_to(&h.m1, endpoint).is_empty(), "{endpoint}");
+        assert!(user_calls_to(&h.m2, endpoint).is_empty(), "{endpoint}");
+    }
 }
 
 /// Bibliothèque down → erreur propre, aucun appel (ADR 0005 §6).

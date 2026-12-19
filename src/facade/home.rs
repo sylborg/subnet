@@ -70,9 +70,7 @@ impl Home {
         raw: &str,
         kind: EntryKind,
     ) -> Result<Option<String>> {
-        let id: ComposedId = raw
-            .parse()
-            .map_err(|e| Error::BadRequest(format!("id invalide '{raw}': {e}")))?;
+        let id = parse_id(raw)?;
         if id.member == self.member {
             return Ok(Some(id.local.0));
         }
@@ -93,6 +91,22 @@ impl Home {
         let mut payload = self.client.call_raw(endpoint, params).await?;
         proxy::rewrite_ids(&mut payload, &self.member);
         Ok(payload)
+    }
+
+    /// Seules les playlists de la bibliothèque sont modifiables (code 50).
+    /// Un id de playlist ne passe jamais par la traduction via l'index : il
+    /// pourrait coïncider avec l'id d'un morceau.
+    fn refuse_foreign_playlist(&self, endpoint: &str, params: &Params) -> Result<()> {
+        for (k, v) in params {
+            if PLAYLIST_TARGETS.contains(&(endpoint, k.as_str()))
+                && parse_id(v)?.member != self.member
+            {
+                return Err(Error::Forbidden(format!(
+                    "playlist en lecture seule, hors bibliothèque de rattachement : {v}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Paramètres du client à transmettre (hors auth), les ids de `id_keys`
@@ -162,8 +176,85 @@ pub async fn forward(
             NoHome::Empty(empty) => Ok(empty()),
         };
     };
+    home.refuse_foreign_playlist(spec.endpoint, &params)?;
     let params = home.translate(state, &params, spec.id_keys).await?;
     home.call(spec.endpoint, &params).await
+}
+
+/// Paramètre qui désigne la playlist modifiée, par endpoint d'écriture.
+const PLAYLIST_TARGETS: [(&str, &str); 3] = [
+    ("createPlaylist", "playlistId"),
+    ("updatePlaylist", "playlistId"),
+    ("deletePlaylist", "id"),
+];
+
+/// `getPlaylists` (ADR 0005 §5) : les playlists de la bibliothèque de
+/// rattachement, puis celles des autres membres, vues par leur compte de
+/// service et marquées `readonly`. Un autre membre en erreur est sauté.
+/// Sans bibliothèque : liste vide.
+pub async fn playlists(state: &AppState, user: &HubUser, params: Params) -> Result<Value> {
+    let mut all = Vec::new();
+    if let Some(home) = Home::of(state, user).await? {
+        let params = home.translate(state, &params, &[]).await?;
+        all = playlist_list(home.call("getPlaylists", &params).await?);
+        for member in state.registry.available_members().await {
+            if member.id == home.member {
+                continue;
+            }
+            match member.client().call_raw("getPlaylists", &[]).await {
+                Ok(mut payload) => {
+                    proxy::rewrite_ids(&mut payload, &member.id);
+                    all.extend(playlist_list(payload).into_iter().map(read_only_playlist));
+                }
+                Err(e) => {
+                    tracing::warn!(member = %member.id, error = %e, "playlists du membre ignorées")
+                }
+            }
+        }
+    }
+    Ok(json!({ "playlists": { "playlist": all } }))
+}
+
+/// `getPlaylist` : servie par le membre qui porte l'id — la bibliothèque de
+/// rattachement, ou un autre membre en lecture seule.
+pub async fn playlist(state: &AppState, user: &HubUser, params: Params) -> Result<Value> {
+    let home = Home::of(state, user).await?.ok_or_else(read_only)?;
+    let raw = params
+        .iter()
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| v)
+        .ok_or_else(|| Error::BadRequest("paramètre 'id' requis".into()))?;
+    let id = parse_id(raw)?;
+    if id.member == home.member {
+        return home.call("getPlaylist", &[("id".into(), id.local.0)]).await;
+    }
+    let member = proxy::owner_member(state, &id).await?;
+    let mut payload = member
+        .client()
+        .call_raw("getPlaylist", &[("id".into(), id.local.0)])
+        .await?;
+    proxy::rewrite_ids(&mut payload, &member.id);
+    payload["playlist"] = read_only_playlist(payload["playlist"].take());
+    Ok(payload)
+}
+
+fn playlist_list(mut payload: Value) -> Vec<Value> {
+    match payload["playlists"]["playlist"].take() {
+        Value::Array(list) => list,
+        _ => Vec::new(),
+    }
+}
+
+/// Champ OpenSubsonic `readonly` : les clients qui le lisent masquent
+/// l'édition.
+fn read_only_playlist(mut playlist: Value) -> Value {
+    playlist["readonly"] = json!(true);
+    playlist
+}
+
+fn parse_id(raw: &str) -> Result<ComposedId> {
+    raw.parse()
+        .map_err(|e| Error::BadRequest(format!("id invalide '{raw}': {e}")))
 }
 
 /// `scrobble` (ADR 0005 §4) : les ids hors bibliothèque sont **ignorés**

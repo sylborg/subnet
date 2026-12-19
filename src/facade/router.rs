@@ -95,6 +95,11 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/getGenres", rest(get_genres))
         .route("/rest/getGenres.view", rest(get_genres))
         // Appelé par les clients à la lecture : acquitté localement en v1.
+        // Playlists : lecture sur tout le cluster.
+        .route("/rest/getPlaylists", rest(get_playlists))
+        .route("/rest/getPlaylists.view", rest(get_playlists))
+        .route("/rest/getPlaylist", rest(get_playlist))
+        .route("/rest/getPlaylist.view", rest(get_playlist))
         .route("/rest/scrobble", rest(scrobble))
         .route("/rest/scrobble.view", rest(scrobble))
         .route("/rest/getCoverArt", rest(cover_art))
@@ -1038,6 +1043,24 @@ async fn scrobble(
     Ok(Json(subsonic::ok(payload)))
 }
 
+async fn get_playlists(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    let payload = home::playlists(&state, &user, params).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
+async fn get_playlist(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    let payload = home::playlist(&state, &user, params).await?;
+    Ok(Json(subsonic::ok(payload)))
+}
+
 /// Endpoints servis par la bibliothèque de rattachement (ADR 0005).
 const HOME_ENDPOINTS: &[HomeEndpoint] = &[
     // #77 : écoutes en cours.
@@ -1068,16 +1091,6 @@ const HOME_ENDPOINTS: &[HomeEndpoint] = &[
         no_home: NoHome::Empty(|| json!({ "starred2": {} })),
     },
     // #79 : playlists (ids de playlist propres à la bibliothèque).
-    HomeEndpoint {
-        endpoint: "getPlaylists",
-        id_keys: &[],
-        no_home: NoHome::Empty(|| json!({ "playlists": { "playlist": [] } })),
-    },
-    HomeEndpoint {
-        endpoint: "getPlaylist",
-        id_keys: &["id"],
-        no_home: NoHome::Forbidden,
-    },
     HomeEndpoint {
         endpoint: "createPlaylist",
         id_keys: &["playlistId", "songId"],
