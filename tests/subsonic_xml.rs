@@ -18,7 +18,8 @@ async fn get_xml(url: &str) -> (u16, String, String) {
 
 #[tokio::test]
 async fn sans_f_json_la_reponse_et_les_refus_sont_en_xml() {
-    let (hub, _state) = common::hub_fresh(vec![], "xml-ping").await;
+    let (members, _stubs) = common::two_pure_stub_members("SUBNET_XML_E", "SUBNET_XML_F").await;
+    let (hub, _state) = common::hub_fresh(members, "xml-ping").await;
 
     let url = format!("{hub}/rest/ping.view?v=1.13.0&c=android&{}", alice_auth());
     let (status, content_type, body) = get_xml(&url).await;
