@@ -321,6 +321,30 @@ mod tests {
     /// (`ESCAPE '|'`) — « 100% » ne renvoie que les titres contenant
     /// littéralement « 100% », pas tout le catalogue.
     #[tokio::test]
+    async fn find_children_of_ne_rend_que_le_type_demande() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        for (local, kind) in [("t1", EntryKind::Track), ("a1", EntryKind::Album)] {
+            let child = IndexEntry {
+                kind,
+                parent_local_id: Some(LocalId("p1".into())),
+                ..entry("nas", local)
+            };
+            store.upsert(&child, "scan-test").await.unwrap();
+        }
+
+        let found = store
+            .find_children_of(
+                &MemberId("nas".into()),
+                &[LocalId("p1".into())],
+                EntryKind::Track,
+            )
+            .await
+            .unwrap();
+        let ids: Vec<&str> = found.iter().map(|e| e.local_id.0.as_str()).collect();
+        assert_eq!(ids, vec!["t1"]);
+    }
+
+    #[tokio::test]
     async fn search_echappe_les_jokers_like() {
         let store = in_memory_store().await.expect("store en mémoire");
         let mk = |local: &str, title: &str| IndexEntry {

@@ -504,13 +504,14 @@ impl IndexStore {
                 .filter(
                     index_entry::Column::ParentLocalId.is_in(chunk.iter().map(ToString::to_string)),
                 )
-                .filter(index_entry::Column::Kind.eq(kind_str(kind)))
                 // Tri en Rust : un `ORDER BY local_id` ferait préférer à
                 // SQLite la clé primaire, soit la lecture de toutes les
                 // lignes du membre.
                 .all(&self.db)
                 .await?;
-            for row in rows {
+            // Filtre `kind` en Rust : en SQL, SQLite lui préfère l'index
+            // `(kind, entry_key)` et relit toutes les entrées de ce type.
+            for row in rows.into_iter().filter(|r| r.kind == kind_str(kind)) {
                 out.push(entry_from_model(row)?);
             }
         }
