@@ -1,5 +1,6 @@
 //! Table `index_entries` (index global) : requêtes par **query builder SeaORM
-//! typé** (plus de SQL brut) + conversions entity ↔ [`IndexEntry`].
+//! typé** (SQL brut réservé
+//! au filtre plein texte, ADR 0006) + conversions entity ↔ [`IndexEntry`].
 //!
 //! **Réconciliation à l'écriture** (issue #10 / C2) : [`IndexStore::upsert_batch`]
 //! calcule pour chaque entrée sa clé de regroupement `entry_key` (`mbid:<uuid>`
@@ -671,11 +672,20 @@ impl IndexStore {
     }
 }
 
-/// Filtre plein texte sur titre/artiste/album, jokers échappés ; une requête
-/// vide ne filtre rien.
+/// Filtre « contient `query` » sur titre/artiste/album ; une requête vide ne
+/// filtre rien. À partir de 3 caractères, par l'index trigramme (ADR 0006) ;
+/// en dessous il ne sait pas répondre : `LIKE`, jokers échappés.
 fn matching_text(select: Select<index_entry::Entity>, query: &str) -> Select<index_entry::Entity> {
     if query.is_empty() {
         return select;
+    }
+    if uses_fulltext(query) {
+        // Entre guillemets, la requête est un texte littéral, pas la syntaxe FTS5.
+        let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+        return select.filter(Expr::cust_with_values(
+            "index_entries.rowid IN (SELECT rowid FROM index_fts WHERE index_fts MATCH ?)",
+            [phrase],
+        ));
     }
     let pat = LikeExpr::new(format!("%{}%", escape_like(query))).escape('|');
     select.filter(
@@ -686,9 +696,28 @@ fn matching_text(select: Select<index_entry::Entity>, query: &str) -> Select<ind
     )
 }
 
+/// L'index trigramme répond à partir de 3 caractères ; un octet nul
+/// tronquerait la chaîne FTS5.
+fn uses_fulltext(query: &str) -> bool {
+    query.chars().count() >= 3 && !query.contains('\0')
+}
+
 fn matching(query: &str, kind: EntryKind, members: &[MemberId]) -> Select<index_entry::Entity> {
+    // Avec l'index plein texte, SQLite doit partir de ses `rowid` : le `+`
+    // lui retire les index sur `kind` et `member`, qu'il préfère sinon (un
+    // mot courant coûtait alors des secondes).
+    let column = |c: index_entry::Column, unindexed: &'static str| {
+        if uses_fulltext(query) {
+            Expr::cust(unindexed)
+        } else {
+            Expr::col((index_entry::Entity, c))
+        }
+    };
     let select = index_entry::Entity::find()
-        .filter(index_entry::Column::Kind.eq(kind_str(kind)))
-        .filter(index_entry::Column::Member.is_in(members.iter().map(ToString::to_string)));
+        .filter(column(index_entry::Column::Kind, "+index_entries.kind").eq(kind_str(kind)))
+        .filter(
+            column(index_entry::Column::Member, "+index_entries.member")
+                .is_in(members.iter().map(ToString::to_string)),
+        );
     matching_text(select, query)
 }

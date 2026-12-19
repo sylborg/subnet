@@ -1,7 +1,8 @@
 //! Migrations du schéma SQLite via **sea-orm-migration** (issue #57 / C10,
 //! arbitrage tranché le 2026-12-13 : ADR 0004, option 3b).
 //!
-//! Le schéma est **généré depuis les entities SeaORM** (zéro SQL brut) ;
+//! Le schéma est **généré depuis les entities SeaORM** (seule exception en SQL
+//! brut : l'index plein texte m0009, ADR 0006) ;
 //! `seaql_migrations` versionne les migrations appliquées, donc le DDL
 //! `IF NOT EXISTS` ad hoc de l'ancien `schema.rs` disparaît : un schéma
 //! existant évolue désormais par migrations ordonnées.
@@ -16,6 +17,7 @@ mod m0005_media_info;
 mod m0006_kind_in_primary_key;
 mod m0007_parent_index;
 mod m0008_group_index;
+mod m0009_fulltext_index;
 
 pub struct Migrator;
 
@@ -31,6 +33,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0006_kind_in_primary_key::Migration),
             Box::new(m0007_parent_index::Migration),
             Box::new(m0008_group_index::Migration),
+            Box::new(m0009_fulltext_index::Migration),
         ]
     }
 }
@@ -102,8 +105,8 @@ mod tests {
     async fn m0003_down_non_supporte_renvoie_une_erreur() {
         let store = IndexStore::connect_memory().await.expect("store mémoire");
         store.migrate().await.expect("migrations appliquées");
-        // Les deux dernières (index seuls) savent redescendre.
-        let res = Migrator::down(&store.db, Some(3)).await;
+        // Les trois dernières (index seuls) savent redescendre.
+        let res = Migrator::down(&store.db, Some(4)).await;
         assert!(res.is_err(), "down m0003 = erreur explicite");
     }
 }

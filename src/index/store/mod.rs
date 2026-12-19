@@ -344,6 +344,35 @@ mod tests {
         assert_eq!(ids, vec!["t1"]);
     }
 
+    /// L'index plein texte (ADR 0006) suit les insertions, les changements de
+    /// titre et les suppressions ; la requête reste un texte littéral.
+    #[tokio::test]
+    async fn la_recherche_suit_les_ecritures_de_l_index() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let found = |q: &'static str| {
+            let store = &store;
+            async move { store.search(q, 10).await.unwrap().len() }
+        };
+        let mk = |title: &str| IndexEntry {
+            title: title.into(),
+            ..entry("nas", "t1")
+        };
+
+        store.upsert(&mk("Été \"Indien\""), "s1").await.unwrap();
+        assert_eq!(found("été \"indien").await, 1, "casse et guillemets");
+        assert_eq!(found("Ét").await, 1, "moins de 3 caractères");
+
+        store.upsert(&mk("Automne"), "s2").await.unwrap();
+        assert_eq!(found("indien").await, 0);
+        assert_eq!(found("tomn").await, 1, "milieu de mot");
+
+        store
+            .purge_absent_members(&[])
+            .await
+            .expect("purge de tous les membres");
+        assert_eq!(found("tomn").await, 0);
+    }
+
     #[tokio::test]
     async fn search_echappe_les_jokers_like() {
         let store = in_memory_store().await.expect("store en mémoire");
