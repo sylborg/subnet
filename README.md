@@ -86,7 +86,10 @@ Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
    servis, avec des IDs composés
    `<membre>.<idLocal>` en retour ; `getMusicFolders`, `getPlaylists`,
    `getGenres`, `scrobble` répondent localement (compat clients).
-   <!-- source: src/facade/router.rs, src/facade/proxy.rs -->
+   Les réponses sont en XML (défaut de l'API Subsonic) ou en JSON avec
+   `f=json` ; `getIndexes`, `getMusicDirectory` et `search2` servent les
+   clients sans ID3 (application Subsonic officielle).
+   <!-- source: src/facade/router.rs, src/facade/proxy.rs, src/facade/xml.rs -->
 
 ### Compatibilité des serveurs membres
 

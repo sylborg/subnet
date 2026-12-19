@@ -27,12 +27,14 @@ use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, FailedRequest, Result};
 use crate::identity::HubUser;
 use crate::index::model::{EntryKind, IndexEntry, ScanStatus};
+use crate::query::engine::SearchResults;
 use crate::registry::member::Member;
 
 use super::from_index;
 use super::home::{self, HomeEndpoint, NoHome, Params};
 use super::proxy;
 use super::subsonic;
+use super::xml;
 
 pub fn router(state: AppState) -> Router {
     // Toutes les routes `/rest/*` passent par le middleware d'authentification
@@ -52,6 +54,13 @@ pub fn router(state: AppState) -> Router {
             "/rest/getOpenSubsonicExtensions.view",
             rest(open_subsonic_extensions),
         )
+        // Navigation par dossiers et recherche historique (clients sans ID3).
+        .route("/rest/getIndexes", rest(get_indexes))
+        .route("/rest/getIndexes.view", rest(get_indexes))
+        .route("/rest/getMusicDirectory", rest(get_music_directory))
+        .route("/rest/getMusicDirectory.view", rest(get_music_directory))
+        .route("/rest/search2", rest(search2))
+        .route("/rest/search2.view", rest(search2))
         .route("/rest/getArtists", rest(get_artists))
         .route("/rest/getArtists.view", rest(get_artists))
         .route("/rest/getArtist", rest(get_artist))
@@ -112,6 +121,9 @@ pub fn router(state: AppState) -> Router {
                 .layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // XML par défaut : à l'intérieur de formPost, pour voir `f` passé
+        // dans le corps, et autour de require_auth, pour traduire ses refus.
+        .layer(middleware::from_fn(xml::negotiate_format))
         // formPost : appliqué après (donc autour de) require_auth, pour que
         // les credentials passés dans le corps soient vus par l'auth.
         .layer(middleware::from_fn(form_post_to_query))
@@ -336,6 +348,68 @@ async fn get_artists(
     ))))
 }
 
+/// `getIndexes` : mêmes artistes que `getArtists`, vus comme des dossiers
+/// (clients sans ID3). `lastModified` = maintenant : le client ne met jamais
+/// en cache une liste périmée.
+async fn get_indexes(State(state): State<AppState>) -> Result<Json<Value>> {
+    let artists = state.query.list_artists().await?;
+    let counts = state.query.album_counts(&artists).await?;
+    let mut indexes = from_index::artists_payload(&artists, &counts)["artists"].take();
+    for group in indexes["index"].as_array_mut().into_iter().flatten() {
+        for artist in group["artist"].as_array_mut().into_iter().flatten() {
+            from_index::as_artist_directory(artist);
+        }
+    }
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    indexes["lastModified"] = json!(now.as_millis() as u64);
+    Ok(Json(subsonic::ok(json!({ "indexes": indexes }))))
+}
+
+/// `getMusicDirectory?id=` : dossier d'un artiste (ses albums) ou d'un album
+/// (ses morceaux), depuis l'index. Les ids de dossier artiste sont préfixés :
+/// un membre Subsonic peut donner le même id à un artiste et à un album.
+async fn get_music_directory(
+    State(state): State<AppState>,
+    Query(mut params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let artist_dir = params
+        .get("id")
+        .and_then(|id| id.strip_prefix(from_index::ARTIST_DIR))
+        .map(str::to_string);
+    let is_artist = artist_dir.is_some();
+    if let Some(id) = artist_dir {
+        params.insert("id".into(), id);
+    }
+    let id = requested_id(&params)?;
+    let unknown = || Error::DataNotFound(format!("dossier inconnu de l'index : {id}"));
+    let (entry, children) = if is_artist {
+        let (artist, albums) = state.query.artist_albums(&id).await?.ok_or_else(unknown)?;
+        (artist, album_directories(&state, &albums).await?)
+    } else {
+        let (album, songs) = state.query.album_songs(&id).await?.ok_or_else(unknown)?;
+        (album, songs.iter().map(from_index::song_json).collect())
+    };
+    let mut directory = json!({ "id": id.to_string(), "name": entry.title, "child": children });
+    if is_artist {
+        from_index::as_artist_directory(&mut directory);
+    }
+    Ok(Json(subsonic::ok(json!({ "directory": directory }))))
+}
+
+/// Albums vus comme des sous-dossiers, avec leur nombre de morceaux.
+async fn album_directories(state: &AppState, albums: &[IndexEntry]) -> Result<Vec<Value>> {
+    let counts = state.query.track_counts(albums).await?;
+    Ok(albums
+        .iter()
+        .map(|a| {
+            from_index::album_directory_json(
+                a,
+                counts.get(&(a.member.clone(), a.local_id.clone())).copied(),
+            )
+        })
+        .collect())
+}
+
 /// `getArtist?id=<id composé>` : servi depuis l'index — l'artiste +
 /// **tous ses albums sur tout le cluster** (issue #14 / D2).
 /// 404/code 70 si l'id est inconnu de l'index.
@@ -402,16 +476,20 @@ async fn get_album_list(
         .query
         .album_list(list_type, from, to, random_seed(), offset, size)
         .await?;
-    let counts = state.query.track_counts(&albums).await?;
-    let page: Vec<Value> = albums
-        .iter()
-        .map(|a| {
-            from_index::album_json(
-                a,
-                counts.get(&(a.member.clone(), a.local_id.clone())).copied(),
-            )
-        })
-        .collect();
+    let mut page = album_directories(&state, &albums).await?;
+    // `getAlbumList2` (ID3) n'a pas les champs de dossier.
+    if key == "albumList2" {
+        let counts = state.query.track_counts(&albums).await?;
+        page = albums
+            .iter()
+            .map(|a| {
+                from_index::album_json(
+                    a,
+                    counts.get(&(a.member.clone(), a.local_id.clone())).copied(),
+                )
+            })
+            .collect();
+    }
     Ok(Json(subsonic::ok(json!({ key: { "album": page } }))))
 }
 
@@ -445,6 +523,44 @@ async fn search3(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
+    let res = search_index(&state, &params).await?;
+    let counts = state.query.track_counts(&res.albums).await?;
+    let artist_counts = state.query.album_counts(&res.artists).await?;
+    Ok(Json(subsonic::ok(json!({
+        "searchResult3": {
+            "artist": res.artists.iter().map(|e| from_index::artist_json(e, artist_counts.get(&(e.member.clone(), e.local_id.clone())).copied())).collect::<Vec<_>>(),
+            "album": res.albums.iter().map(|a| from_index::album_json(a, counts.get(&(a.member.clone(), a.local_id.clone())).copied())).collect::<Vec<_>>(),
+            "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
+        }
+    }))))
+}
+
+/// `search2` : la recherche de `search3`, résultats vus comme des dossiers.
+async fn search2(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let res = search_index(&state, &params).await?;
+    let artists: Vec<Value> = res
+        .artists
+        .iter()
+        .map(|e| {
+            let mut artist = from_index::artist_json(e, None);
+            from_index::as_artist_directory(&mut artist);
+            artist
+        })
+        .collect();
+    Ok(Json(subsonic::ok(json!({
+        "searchResult2": {
+            "artist": artists,
+            "album": album_directories(&state, &res.albums).await?,
+            "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
+        }
+    }))))
+}
+
+/// Recherche dans l'index avec les limites et décalages de la requête.
+async fn search_index(state: &AppState, params: &HashMap<String, String>) -> Result<SearchResults> {
     let query = params.get("query").cloned().unwrap_or_default();
     let count = |key: &str| {
         params
@@ -463,16 +579,7 @@ async fn search3(
         (offset("albumOffset"), count("albumCount")),
         (offset("songOffset"), count("songCount")),
     ];
-    let res = state.query.search3_page(&query, pages).await?;
-    let counts = state.query.track_counts(&res.albums).await?;
-    let artist_counts = state.query.album_counts(&res.artists).await?;
-    Ok(Json(subsonic::ok(json!({
-        "searchResult3": {
-            "artist": res.artists.iter().map(|e| from_index::artist_json(e, artist_counts.get(&(e.member.clone(), e.local_id.clone())).copied())).collect::<Vec<_>>(),
-            "album": res.albums.iter().map(|a| from_index::album_json(a, counts.get(&(a.member.clone(), a.local_id.clone())).copied())).collect::<Vec<_>>(),
-            "song": res.songs.iter().map(from_index::song_json).collect::<Vec<_>>(),
-        }
-    }))))
+    state.query.search3_page(&query, pages).await
 }
 
 /// Paramètres de lecture/transcodage de `stream`/`download` (spec Subsonic :

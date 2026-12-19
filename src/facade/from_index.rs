@@ -76,6 +76,28 @@ pub fn album_json(e: &IndexEntry, song_count: Option<i64>) -> Value {
     v
 }
 
+/// Préfixe des ids de dossier artiste (`getIndexes`, `getMusicDirectory`).
+pub const ARTIST_DIR: &str = "artist:";
+
+/// Transforme l'`id` d'un artiste en id de dossier.
+pub fn as_artist_directory(artist: &mut Value) {
+    if let Some(id) = artist["id"].as_str() {
+        artist["id"] = json!(format!("{ARTIST_DIR}{id}"));
+    }
+}
+
+/// Album vu comme un dossier (`Child`, clients sans ID3).
+pub fn album_directory_json(e: &IndexEntry, song_count: Option<i64>) -> Value {
+    let mut v = album_json(e, song_count);
+    v["isDir"] = json!(true);
+    v["title"] = json!(e.title);
+    v["album"] = json!(e.title);
+    if let Some(parent) = &e.parent_local_id {
+        v["parent"] = json!(format!("{ARTIST_DIR}{}", composed(&e.member, parent)));
+    }
+    v
+}
+
 /// Morceau (`Child`) : `parent`/`albumId`/`coverArt` = album local composé.
 pub fn song_json(e: &IndexEntry) -> Value {
     let id = composed(&e.member, &e.local_id);
