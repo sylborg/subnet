@@ -9,5 +9,6 @@ pub mod home;
 pub mod proxy;
 pub mod router;
 pub mod subsonic;
+pub mod xml;
 
 pub use router::router;
