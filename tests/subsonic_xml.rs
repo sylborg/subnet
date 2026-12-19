@@ -76,3 +76,22 @@ async fn search2_et_album_list_exposent_des_dossiers_ouvrables() {
     let found = &body["subsonic-response"]["searchResult2"]["album"][0];
     assert_eq!(found["id"], album["id"], "{body}");
 }
+
+/// L'application officielle ajoute `*` à la saisie en cours.
+#[tokio::test]
+async fn un_joker_final_ne_vide_pas_la_recherche() {
+    let (hub, _state, _stubs) =
+        common::hub_2_pure_stubs_scanned("SUBNET_XML_G", "SUBNET_XML_H", "xml-joker").await;
+    let http = http_no_redirect();
+    let url = rest(&hub, "getAlbumList", "type=alphabeticalByName");
+    let body = get_json(&http, &url).await;
+    let album = &body["subsonic-response"]["albumList"]["album"][0];
+    let start: String = album["title"].as_str().unwrap().chars().take(4).collect();
+
+    let query = format!("query={}*", start.replace(' ', "+"));
+    let body = get_json(&http, &rest(&hub, "search2", &query)).await;
+    let found = body["subsonic-response"]["searchResult2"]["album"]
+        .as_array()
+        .expect("albums");
+    assert!(found.iter().any(|a| a["id"] == album["id"]), "{body}");
+}

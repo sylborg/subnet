@@ -572,7 +572,11 @@ async fn search2(
 
 /// Recherche dans l'index avec les limites et décalages de la requête.
 async fn search_index(state: &AppState, params: &HashMap<String, String>) -> Result<SearchResults> {
-    let query = params.get("query").cloned().unwrap_or_default();
+    // Un `*` final est le joker « commence par » de Subsonic (l'application
+    // officielle l'ajoute pendant la frappe) ; la recherche « contient » le
+    // couvre déjà.
+    let query = params.get("query").map(String::as_str).unwrap_or_default();
+    let query = query.trim_end_matches('*');
     let count = |key: &str| {
         params
             .get(key)
@@ -590,7 +594,7 @@ async fn search_index(state: &AppState, params: &HashMap<String, String>) -> Res
         (offset("albumOffset"), count("albumCount")),
         (offset("songOffset"), count("songCount")),
     ];
-    state.query.search3_page(&query, pages).await
+    state.query.search3_page(query, pages).await
 }
 
 /// Paramètres de lecture/transcodage de `stream`/`download` (spec Subsonic :
