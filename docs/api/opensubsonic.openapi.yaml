@@ -694,6 +694,13 @@ paths:
           J3 : une redirection embarquerait le credential du compte de
           service). source: src/facade/router.rs:105-107,659-706 ;
           src/stream/relay.rs ; src/client/mod.rs:496-504
+        - **Image par défaut d'un membre** : un membre sans pochette sert
+          souvent son image par défaut en `200`. La facade la reconnaît par
+          son contenu (mêmes octets pour au moins 3 ids distincts d'un même
+          membre et d'une même taille) et répond `404` au lieu de la relayer,
+          pour que le client affiche son repli. Apprentissage en mémoire :
+          les premiers ids vus avant la détection sont servis une fois.
+          source: src/facade/router.rs:795-802 ; src/stream/cover_cache.rs:17-27,63-92
         - **Socle** : appel binaire au membre. source: src/client/mod.rs:496-504 ;
           src/stream/relay.rs:31-47
       # source: src/facade/router.rs:105-106,659-706 ; src/client/mod.rs:496-504
