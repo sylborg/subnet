@@ -13,6 +13,7 @@ use crate::index::store::IndexStore;
 use crate::query::engine::QueryEngine;
 use crate::registry::manifest::SignedManifest;
 use crate::registry::Registry;
+use crate::stream::cover_cache::CoverCache;
 use crate::stream::router::StreamRouter;
 
 /// État applicatif clonable, injecté dans les handlers de la facade.
@@ -29,6 +30,8 @@ pub struct AppState {
     pub query: Arc<QueryEngine>,
     /// Brique 6.
     pub stream: Arc<StreamRouter>,
+    /// Pochettes en mémoire.
+    pub covers: Arc<CoverCache>,
     /// Classements communs en cache (ADR 0008).
     pub shared_lists: Arc<SharedListCache>,
     scanner: Arc<Scanner>,
@@ -87,6 +90,7 @@ impl AppState {
             store: Arc::new(store),
             query,
             stream,
+            covers: Arc::default(),
             shared_lists: Arc::default(),
             scanner,
         })

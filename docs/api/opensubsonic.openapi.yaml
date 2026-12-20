@@ -1321,6 +1321,14 @@ paths:
         "503":
           $ref: "#/components/responses/SubsonicError"
 
+  /rest/getStarred:
+    get:
+      operationId: facadeGetStarred
+      summary: Favoris en vue dossiers (clients sans ID3) — servis par la bibliothèque de rattachement comme `getStarred2`, réponse sous `starred`. Formes `.view` et POST acceptées.
+      responses:
+        "200":
+          description: "`ok` ; vide sans bibliothèque de rattachement."
+
   /rest/getStarred2.view:
     get:
       tags: [Facade Hub, Facade Hub — bibliothèque de rattachement]

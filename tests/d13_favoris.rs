@@ -133,3 +133,14 @@ async fn listes_d_albums_personnelles_servies_par_la_bibliotheque() {
     );
     assert_eq!(params.get("type").map(String::as_str), Some("starred"));
 }
+
+/// `getStarred` (clients sans ID3, dont l'application officielle) : servi par
+/// la bibliothèque, ids composés.
+#[tokio::test]
+async fn get_starred_historique_servi_par_la_bibliotheque() {
+    let h = hub_homes("d13-starred").await;
+    h.ok(ALICE_KEY, "star", "id=m1.so-1").await;
+    let body = h.ok(ALICE_KEY, "getStarred", "").await;
+    let song = &body["subsonic-response"]["starred"]["song"][0];
+    assert_eq!(song["id"], "m1.so-1", "{body}");
+}

@@ -5,6 +5,7 @@
 //! qu'aucun membre ne vérifie le jeton HMAC côté membre. Le jeton signé
 //! (`token::StreamToken`, issue #18) est conservé pour la 302 du futur.
 
+pub mod cover_cache;
 pub mod relay;
 pub mod router;
 pub mod token;

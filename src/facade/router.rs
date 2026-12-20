@@ -30,6 +30,7 @@ use crate::identity::HubUser;
 use crate::index::model::{EntryKind, IndexEntry, ScanStatus};
 use crate::query::engine::SearchResults;
 use crate::registry::member::Member;
+use crate::stream::cover_cache::Cover;
 
 use super::from_index;
 use super::home::{self, HomeEndpoint, NoHome, Params};
@@ -479,6 +480,12 @@ async fn get_album_list(
     let raw_type = params.get("type").map(String::as_str).unwrap_or_default();
     let list_type = AlbumListType::parse(raw_type)
         .ok_or_else(|| Error::BadRequest(format!("paramètre 'type' invalide : '{raw_type}'")))?;
+    // Le type n'est pas un secret : tracé pour situer les listes lentes.
+    tracing::info!(
+        metric = "facade.album_list",
+        list = list_type.as_str(),
+        "liste d'albums demandée"
+    );
     let shared = SharedList::of(list_type).filter(|l| state.config.shared_lists.contains(l));
     // Écoutes, notes et favoris non communs : état utilisateur, servi par la
     // bibliothèque de rattachement (ADR 0005).
@@ -769,8 +776,40 @@ async fn cover_art_id(
     // L'utilisateur authentifié (`auth`) n'est pas transmis au membre : le
     // relais s'authentifie avec le compte de service.
     let _ = auth;
+    let key = (target.to_string(), size);
+    if let Some(cover) = state.covers.get(&key) {
+        return Ok(cover_response(cover));
+    }
+    let started = std::time::Instant::now();
     let upstream = state.stream.relay_cover_art(&target, size).await?;
-    Ok(into_axum_response(upstream))
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|t| t.starts_with("image/"))
+        .map(str::to_string);
+    let Some(content_type) = content_type.filter(|_| upstream.status().is_success()) else {
+        return Ok(into_axum_response(upstream));
+    };
+    let bytes = upstream.bytes().await?;
+    tracing::info!(metric = "cover.fetch", member = %target.member, bytes = bytes.len(), latency_ms = started.elapsed().as_millis() as u64, "pochette lue chez le membre");
+    let cover = Cover {
+        content_type,
+        bytes,
+    };
+    state.covers.put(key, cover.clone());
+    Ok(cover_response(cover))
+}
+
+fn cover_response(cover: Cover) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, cover.content_type),
+            (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+        ],
+        cover.bytes,
+    )
+        .into_response()
 }
 
 /// `getLyrics?artist=&title=` : endpoint **Subsonic historique** (noyau
@@ -1140,6 +1179,11 @@ const HOME_ENDPOINTS: &[HomeEndpoint] = &[
         no_home: NoHome::Empty(|| json!({ "nowPlaying": {} })),
     },
     // #78 : favoris et notes.
+    HomeEndpoint {
+        endpoint: "getStarred",
+        id_keys: &[],
+        no_home: NoHome::Empty(|| json!({ "starred": {} })),
+    },
     HomeEndpoint {
         endpoint: "star",
         id_keys: &["id", "albumId", "artistId"],

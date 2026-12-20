@@ -54,6 +54,8 @@ L'agrégation n'anonymise pas un petit cercle : à deux utilisateurs, chacun dé
 - **Panne** : un contributeur dont le membre est `down` ou en erreur est sauté ; la liste reste servie (les listes personnelles, elles, échouent).
 - **Cache** : liste fusionnée gardée en mémoire 60 s par `type`, rien sur disque.
 
+**Amendement (2026-12-20, constaté au déploiement)** : un serveur Subsonic refuse `highest` sur `getAlbumList2`. Le Hub lit alors `getAlbumList` (vue dossiers), même compte et mêmes limites, et retrouve chaque album dans l'index par titre et artiste. Un classement périmé est servi aussitôt et recalculé en tâche de fond.
+
 ## Impact sur les invariants
 
 | Invariant | Impact |

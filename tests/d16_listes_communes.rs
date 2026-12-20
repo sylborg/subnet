@@ -87,3 +87,50 @@ async fn classement_en_cache() {
     albums(&h, BOB_KEY, "type=frequent").await;
     assert_eq!(h.m1.received().len() + h.m2.received().len(), calls);
 }
+
+/// Membre Subsonic : `highest` refusé sur `getAlbumList2`, les notes viennent
+/// de la vue dossiers et l'album est retrouvé par titre et artiste.
+#[tokio::test]
+async fn highest_d_un_subsonic_lu_par_la_vue_dossiers() {
+    let h = hub_homes("d16-dossiers").await;
+    h.m2.folder_ratings
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    h.m2.annotate(BOB_ON_M2, "al-solo", 1, 5);
+    assert_eq!(noms(&h, ALICE_KEY, "type=highest").await, ["Solo"]);
+}
+
+/// Un classement périmé est servi aussitôt, puis recalculé en tâche de fond.
+#[tokio::test]
+async fn classement_perime_recalcule_en_fond() {
+    let h = hub_homes("d16-perime").await;
+    h.m1.annotate(ALICE_ON_M1, "al-1", 3, 0);
+    h.m2.annotate(BOB_ON_M2, "al-1", 1, 0);
+    assert_eq!(noms(&h, ALICE_KEY, "type=frequent").await, ["Album Un"]);
+    h.m1.annotate(ALICE_ON_M1, "al-2", 9, 0);
+    h.state.shared_lists.expire();
+    assert_eq!(noms(&h, ALICE_KEY, "type=frequent").await, ["Album Un"]);
+    for _ in 0..500 {
+        if noms(&h, ALICE_KEY, "type=frequent").await.len() == 2 {
+            return;
+        }
+    }
+    panic!("classement jamais recalculé");
+}
+
+/// Une pochette n'est demandée qu'une fois au membre.
+#[tokio::test]
+async fn pochette_gardee_en_memoire() {
+    let h = hub_homes("d16-pochette").await;
+    let http = common::http_no_redirect();
+    let url = h.url(CAROL_KEY, "getCoverArt", "id=m1.al-1&size=300");
+    let fetched = || {
+        let calls = [h.m1.received(), h.m2.received()].concat();
+        calls.iter().filter(|(e, _)| e == "getCoverArt").count()
+    };
+    for _ in 0..2 {
+        let resp = http.get(&url).send().await.expect("pochette");
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        assert!(!resp.bytes().await.expect("corps").is_empty());
+    }
+    assert_eq!(fetched(), 1);
+}
