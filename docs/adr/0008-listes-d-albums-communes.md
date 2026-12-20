@@ -1,6 +1,6 @@
 # ADR 0008 — Listes d'albums communes (« mieux notés », « fréquemment joués »)
 
-- **Statut** : Proposé (à valider par revue humaine). La répartition commun/personnel a été acceptée par le mainteneur le 2026-12-20 ; les points marqués « NOUVEAU, à valider » ne l'ont pas encore été.
+- **Statut** : Accepté (mainteneur, 2026-12-20), points « NOUVEAU » compris.
 - **Date** : 2026-12-20
 - **Dépend de** : ADR 0005 (bibliothèque de rattachement), qu'il amende.
 
@@ -29,11 +29,11 @@ Un membre ne donne que les données du **compte qui l'interroge** : le compte de
 | `recent` | personnelle : sert à reprendre son écoute, et montre qui écoute quoi |
 | `starred` | personnelle : sélection propre |
 
-### 2. Configuration — NOUVEAU, à valider
+### 2. Configuration
 
 Réglage du Hub `shared_lists`, défaut `["highest", "frequent"]`. `[]` rend tout personnel. Seules `highest` et `frequent` sont acceptées ; toute autre valeur est rejetée au chargement. Rendre `recent` ou `starred` communes, ou laisser chaque utilisateur choisir de contribuer, attendra un besoin.
 
-### 3. Usage du compte délégué d'un autre utilisateur — NOUVEAU, à valider
+### 3. Usage du compte délégué d'un autre utilisateur
 
 Pour servir une liste commune à A, le Hub appelle la bibliothèque de B avec le credential délégué de B. L'ADR 0005 §2 n'envisageait ce credential que pour les requêtes de B : il est amendé, dans ces limites :
 
@@ -44,7 +44,7 @@ L'agrégation n'anonymise pas un petit cercle : à deux utilisateurs, chacun dé
 
 ### 4. Calcul
 
-- **Contributeurs** : les utilisateurs du Hub qui ont une bibliothèque de rattachement. Les personnes qui utilisent un membre en direct ne comptent pas. Un utilisateur sans bibliothèque voit les listes communes sans y contribuer (amende l'ADR 0005 §7 pour ces deux listes) — NOUVEAU, à valider.
+- **Contributeurs** : les utilisateurs du Hub qui ont une bibliothèque de rattachement. Les personnes qui utilisent un membre en direct ne comptent pas. Un utilisateur sans bibliothèque voit les listes communes sans y contribuer (amende l'ADR 0005 §7 pour ces deux listes).
 - **Lecture** : pour chaque contributeur, les 500 premiers albums de la liste (maximum de la spec).
 - **Regroupement** : par `entry_key` de l'index, comme ailleurs ; l'album exposé est l'occurrence que choisit la politique de source. Un album absent de l'index est ignoré.
 - **`frequent`** : somme des `playCount` ; à défaut de `playCount`, l'album compte pour une écoute.
