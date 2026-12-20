@@ -1,7 +1,7 @@
 # CI Subnet — batterie qualité locale (cf. AGENTS.md) rejouée à chaque push/PR :
 # cargo fmt --check && cargo clippy -- -D warnings && cargo test && cargo audit
 # + cargo deny (licences/bans), scan de secrets gitleaks et couverture
-# llvm-cov (pour SonarCloud).
+# llvm-cov (pour SonarCloud). Sur main : job deploy (docs/deploiement-ci.md).
 # Aucun test ne contacte de membre réel : les tests d'intégration utilisent
 # le stub Subsonic local (src/subsonic_stub.rs).
 
@@ -103,3 +103,35 @@ jobs:
           name: lcov.info
           path: lcov.info
           retention-days: 7
+
+  deploy:
+    # Déploiement sur le serveur (docs/deploiement-ci.md) : uniquement un push
+    # sur main, une fois toute la batterie verte. Jamais sur PR ni branches agent.
+    name: Déploiement (main uniquement)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [fmt, clippy, test, audit, deny, secrets]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - run: cargo build --release --locked --bin subnet
+      - name: Envoi au serveur
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # La commande est forcée côté serveur (authorized_keys) : stdin = binaire.
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_TARGET" < target/release/subnet
