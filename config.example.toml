@@ -56,6 +56,10 @@ scan_interval_secs = 3600
 # La politique est résolue à la lecture : la modifier ne ré-indexe rien.
 # source_policy = ["up"]
 
+# Listes d'albums communes aux utilisateurs du Hub (ADR 0008) : "highest" et
+# "frequent" (défaut : les deux). [] : chacun ne voit que ses notes et écoutes.
+# shared_lists = ["highest", "frequent"]
+
 # Utilisateurs du Hub (clients finaux) : la facade exige une authentification
 # Subsonic standard sur tous les /rest/* (401 + code 40 sinon). Au moins un
 # credential par utilisateur : `password` (token legacy u/s/t, t = md5(password+s))

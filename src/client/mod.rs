@@ -209,6 +209,16 @@ impl OpenSubsonicClient {
             .unwrap_or_else(|_| reqwest::Client::new())
     }
 
+    /// Client HTTP à timeout de requête, à partager entre les appels (pool de
+    /// connexions) ; aucune redirection suivie (#37).
+    pub(crate) fn http_client(timeout: std::time::Duration) -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| Self::safe_http_client())
+    }
+
     /// Client avec un timeout de requête explicite (évite d'attendre
     /// indéfiniment un membre qui ne répond plus).
     pub fn with_timeout(
@@ -216,12 +226,7 @@ impl OpenSubsonicClient {
         auth: Auth,
         timeout: std::time::Duration,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .build()
-            .unwrap_or_else(|_| Self::safe_http_client());
-        Self::with_client(base_url, auth, http)
+        Self::with_client(base_url, auth, Self::http_client(timeout))
     }
 
     pub fn with_client(base_url: impl Into<String>, auth: Auth, http: reqwest::Client) -> Self {
@@ -256,7 +261,8 @@ impl OpenSubsonicClient {
         let req = self.http.get(&url).query(&query);
         // **Métrique client** (issue #22 / F1) : voir [`log_call`].
         let start = std::time::Instant::now();
-        let resp = req.send().await;
+        // URL retirée avant toute trace : elle porte les credentials (#36).
+        let resp = req.send().await.map_err(reqwest::Error::without_url);
         log_call(
             path,
             &self.base_url,
@@ -333,7 +339,8 @@ impl OpenSubsonicClient {
         }
         // Métrique client (issue #22) : idem `call`, pour les flux binaires.
         let start = std::time::Instant::now();
-        let resp = req.send().await;
+        // URL retirée avant toute trace : elle porte les credentials (#36).
+        let resp = req.send().await.map_err(reqwest::Error::without_url);
         log_call(
             path,
             &self.base_url,

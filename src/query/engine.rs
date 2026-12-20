@@ -390,9 +390,9 @@ impl QueryEngine {
     /// - `byYear` : années de `from_year` à `to_year` inclusives, ordre
     ///   décroissant si `from_year > to_year` (spec) ; album sans année exclu ;
     /// - `byGenre`, `recent`, `frequent`, `highest`, `starred` : liste vide.
-    ///   Le Hub n'indexe ni genre ni historique d'écoute ou favoris (les
-    ///   `scrobble` sont acquittés sans être stockés) : une liste vide est
-    ///   honnête, la même liste sous un autre nom ne l'est pas.
+    ///   Le Hub n'indexe ni genre ni historique d'écoute ou favoris (la facade
+    ///   sert ces quatre derniers depuis la bibliothèque de rattachement) : une
+    ///   liste vide est honnête, la même liste sous un autre nom ne l'est pas.
     pub async fn album_list(
         &self,
         list_type: AlbumListType,
@@ -429,7 +429,7 @@ impl QueryEngine {
 
     /// Occurrence à exposer de chaque contenu de `keys`, dans cet ordre
     /// (lisible même si ses membres sont `down`).
-    async fn displayed(&self, kind: EntryKind, keys: &[String]) -> Result<Vec<IndexEntry>> {
+    pub async fn displayed(&self, kind: EntryKind, keys: &[String]) -> Result<Vec<IndexEntry>> {
         let sources = self.sources().await;
         let members: Vec<MemberId> = sources.states.keys().cloned().collect();
         let rows = self.store.find_by_keys("", kind, &members, keys).await?;

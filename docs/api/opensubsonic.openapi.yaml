@@ -349,8 +349,11 @@ paths:
           dédoublonnés. `type` est **requis** (absent ou inconnu → erreur
           code 10) : `random`, `newest`, `alphabeticalByName`,
           `alphabeticalByArtist`, `byYear` (bornes `fromYear`/`toYear`) ;
-          `byGenre`, `recent`, `frequent`, `highest`, `starred` → liste vide
-          (non indexés en v1). Pagination `size` (défaut 10, max 500) /
+          `recent`, `starred` → liste de la bibliothèque de rattachement
+          (vide sans elle, ADR 0005) ; `frequent`, `highest` → commune aux
+          utilisateurs du Hub (réglage `shared_lists`, ADR 0008), sinon
+          personnelle ;
+          `byGenre` → liste vide (non indexé en v1). Pagination `size` (défaut 10, max 500) /
           `offset` (défaut 0). Réponse sous `albumList2` en `AlbumID3`.
           source: src/facade/router.rs:70-71,446-499 ;
           src/query/engine.rs:384-490
@@ -1720,8 +1723,9 @@ components:
       required: true
       description: >-
         Critère de liste. Facade : requis — absent ou inconnu → erreur
-        code 10 ; `byGenre`, `recent`, `frequent`, `highest`, `starred`
-        donnent une liste vide (non indexés en v1) ; socle : toujours envoyé.
+        code 10 ; `recent`, `starred` viennent de la bibliothèque de
+        rattachement, `frequent`, `highest` sont communes (ADR 0008), `byGenre` donne une liste vide (non
+        indexé en v1) ; socle : toujours envoyé.
         source: src/facade/router.rs:466-468 ; src/client/mod.rs:424-447 ;
         src/client/models.rs:57-105
       schema:

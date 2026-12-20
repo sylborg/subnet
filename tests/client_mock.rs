@@ -544,3 +544,37 @@ async fn appel_membre_ok_en_debug_erreur_subsonic_en_warn() {
         "message de l'erreur Subsonic tracé sous error_message : {calls:?}"
     );
 }
+
+/// Membre injoignable : l'erreur de transport est tracée **sans** l'URL, qui
+/// porte les credentials (invariant §3).
+#[tokio::test]
+async fn membre_injoignable_aucun_credential_dans_les_logs() {
+    let buf = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .json()
+        .flatten_event(true)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // Port libéré aussitôt : la connexion est refusée.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("port local")
+        .port();
+    let client = OpenSubsonicClient::new(
+        format!("http://127.0.0.1:{port}"),
+        Auth::token_with_salt("alice", "secret", "abc123"),
+    );
+    client.ping().await.expect_err("ping");
+    client.stream("so-1", None).await.expect_err("stream");
+
+    let calls = client_call_events(&buf);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for call in calls {
+        let line = call.to_string();
+        for secret in ["u=alice", "abc123", "t=", "/rest/"] {
+            assert!(!line.contains(secret), "'{secret}' dans {line}");
+        }
+    }
+}

@@ -97,3 +97,39 @@ async fn sans_bibliotheque_star_refuse_et_starred2_vide() {
     let body = h.ok(CAROL_KEY, "getStarred2", "").await;
     assert_eq!(body["subsonic-response"]["starred2"], serde_json::json!({}));
 }
+
+/// Les listes personnelles (« récents », « favoris ») viennent de la
+/// bibliothèque de rattachement, avec le compte délégué et les ids composés ;
+/// sans bibliothèque, elles sont vides.
+#[tokio::test]
+async fn listes_d_albums_personnelles_servies_par_la_bibliotheque() {
+    let h = hub_homes("d13-listes").await;
+    for (endpoint, key) in [
+        ("getAlbumList", "albumList"),
+        ("getAlbumList2", "albumList2"),
+    ] {
+        for t in ["recent", "starred"] {
+            let q = format!("type={t}&size=1");
+            let body = h.ok(BOB_KEY, endpoint, &q).await;
+            let id = body["subsonic-response"][key]["album"][0]["id"].clone();
+            assert!(
+                id.as_str().is_some_and(|id| id.starts_with("m2.")),
+                "{endpoint} {t} : {body}"
+            );
+            let body = h.ok(CAROL_KEY, endpoint, &q).await;
+            let albums = &body["subsonic-response"][key]["album"];
+            assert_eq!(albums.as_array().map(Vec::len), Some(0), "{body}");
+        }
+    }
+    let calls = h.m2.received();
+    let (_, params) = calls
+        .iter()
+        .rev()
+        .find(|(endpoint, _)| endpoint == "getAlbumList2")
+        .expect("appel à la bibliothèque");
+    assert_eq!(
+        params.get("apiKey").map(String::as_str),
+        Some(common::BOB_ON_M2)
+    );
+    assert_eq!(params.get("type").map(String::as_str), Some("starred"));
+}

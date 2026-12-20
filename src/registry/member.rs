@@ -36,8 +36,9 @@ pub struct Member {
     /// Auth du compte de service : apiKey (membre OpenSubsonic) ou token
     /// legacy `u`/`s`/`t` (Subsonic pur, noyau 1.13+ sans extension).
     auth: Auth,
-    /// Timeout d'une requête vers ce membre.
-    request_timeout: std::time::Duration,
+    /// Client HTTP vers ce membre (timeout de requête compris), partagé par
+    /// tous les appels : les connexions (et leur poignée TLS) sont réutilisées.
+    http: reqwest::Client,
     /// Extensions OpenSubsonic annoncées (`getOpenSubsonicExtensions`).
     pub capabilities: Vec<OpenSubsonicExtension>,
     /// Statut de santé (issue #7, B3) : `up` / `degraded` / `down`.
@@ -65,7 +66,7 @@ impl Member {
             transport: def.transport,
             service_user: def.service_user.clone(),
             auth,
-            request_timeout,
+            http: OpenSubsonicClient::http_client(request_timeout),
             capabilities: Vec::new(),
             status: MemberStatus::Down,
             server_version: None,
@@ -75,18 +76,14 @@ impl Member {
     /// Client OpenSubsonic typé vers ce membre (auth du compte de service,
     /// timeout de requête explicite).
     pub fn client(&self) -> OpenSubsonicClient {
-        OpenSubsonicClient::with_timeout(self.url.clone(), self.auth.clone(), self.request_timeout)
+        OpenSubsonicClient::with_client(self.url.clone(), self.auth.clone(), self.http.clone())
     }
 
     /// Client vers ce membre avec un autre compte que le compte de service :
     /// le compte délégué d'un utilisateur sur sa bibliothèque de rattachement
     /// (ADR 0005).
     pub fn client_as(&self, user: &str, credential: &Credential) -> OpenSubsonicClient {
-        OpenSubsonicClient::with_timeout(
-            self.url.clone(),
-            credential.auth(user),
-            self.request_timeout,
-        )
+        OpenSubsonicClient::with_client(self.url.clone(), credential.auth(user), self.http.clone())
     }
 
     /// Le membre annonce-t-il l'extension OpenSubsonic `name` ?
@@ -247,6 +244,45 @@ mod tests {
         }];
         assert!(m.supports("lyrics"));
         assert!(!m.supports("transcoding"));
+    }
+
+    /// Deux appels successifs passent par la même connexion (sinon chaque
+    /// pochette paie une poignée de main TLS).
+    #[tokio::test]
+    async fn les_appels_au_membre_reutilisent_la_connexion() {
+        use axum::extract::ConnectInfo;
+        use std::net::SocketAddr;
+        use std::sync::{Arc, Mutex};
+
+        let ports = Arc::new(Mutex::new(Vec::new()));
+        let seen = ports.clone();
+        let app =
+            axum::Router::new().fallback(move |ConnectInfo(peer): ConnectInfo<SocketAddr>| {
+                seen.lock().expect("mutex").push(peer.port());
+                async { r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"# }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("écoute");
+        let url = format!("http://{}", listener.local_addr().expect("adresse"));
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
+        let member = Member::from_manifest(
+            &ManifestMember { url, ..def() },
+            &Credential::ApiKey("k".to_string()),
+            std::time::Duration::from_secs(5),
+        );
+        for _ in 0..2 {
+            member.client().call_raw("ping", &[]).await.expect("ping");
+        }
+        let ports = ports.lock().expect("mutex");
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0], ports[1], "même connexion attendue");
     }
 
     #[test]

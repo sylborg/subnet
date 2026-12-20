@@ -35,6 +35,11 @@ pub struct Home {
 }
 
 impl Home {
+    /// Membre qui porte la bibliothèque.
+    pub fn member(&self) -> &MemberId {
+        &self.member
+    }
+
     /// `Ok(None)` : utilisateur sans bibliothèque de rattachement (lecture
     /// seule). Bibliothèque `down` : erreur, sans repli (ADR 0005 §6).
     pub async fn of(state: &AppState, user: &HubUser) -> Result<Option<Home>> {
