@@ -898,7 +898,8 @@ async fn notify(
 /// représentative du groupe de réconciliation (index, politique de source —
 /// membres `down` exclus, issue #21 / E4) ; repli sur le **membre
 /// propriétaire** de l'id si l'id est hors index ou si tous les membres du
-/// groupe sont down. Un membre down n'est pas rejeté ici : le relais est
+/// groupe sont down. Un autre id du **même membre** ne remplace jamais l'id
+/// demandé : ce serait un autre contenu (invariant §6). Un membre down n'est pas rejeté ici : le relais est
 /// tenté (la sonde peut être en panne fausse, issue #19 / E2).
 async fn pick_target(state: &AppState, composed: &ComposedId, kind: EntryKind) -> ComposedId {
     match state.query.occurrences_of(composed, kind).await {
@@ -907,6 +908,7 @@ async fn pick_target(state: &AppState, composed: &ComposedId, kind: EntryKind) -
             .pick_source(occ)
             .await
             .map(|rep| rep.composed_id())
+            .filter(|rep| rep.member != composed.member)
             .unwrap_or_else(|| composed.clone()),
         Err(_) => composed.clone(),
     }
