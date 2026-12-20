@@ -173,6 +173,22 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 cd demo && docker compose up --build -d     # parcours de test : demo/README.md
 ```
 
+## Rapatrier un album
+
+`subnet fetch` copie un album d'un autre membre dans ta bibliothèque
+(ADR `docs/adr/0008`). La machine qui lance la commande doit avoir accès en
+écriture à ton dossier de musique, et le compte de service du membre source le
+droit de téléchargement.
+
+```bash
+subnet fetch "drukqs" --home maison --dest /mnt/musique          # trouver l'id
+subnet fetch ami.al-42 --home maison --dest /mnt/musique         # aperçu
+subnet fetch ami.al-42 --home maison --dest /mnt/musique --apply # copie
+```
+
+Les fichiers sont rangés sous `artiste/album/`. Rien n'est écrasé. Lance ensuite
+un scan de ton serveur, puis `subnet rescan maison`.
+
 ## Qualité du code (CI + SonarCloud)
 
 Le dépôt est **public** : les mesures de qualité tournent gratuitement sur
