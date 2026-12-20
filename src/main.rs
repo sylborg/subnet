@@ -55,6 +55,21 @@ enum Commands {
         /// Id du membre à rescanner (ex. `nas`).
         member: String,
     },
+    /// Rapatrie un album d'un membre vers sa propre bibliothèque (ADR 0008).
+    /// Sans `--apply`, affiche seulement ce qui serait copié.
+    Fetch {
+        /// Id de l'album (`membre.idLocal`), ou texte à chercher.
+        album: String,
+        /// Membre dont `--dest` est la bibliothèque musicale.
+        #[arg(long)]
+        home: String,
+        /// Racine musicale de ce membre, accessible depuis cette machine.
+        #[arg(long)]
+        dest: PathBuf,
+        /// Copie réellement les fichiers.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Opérations sur le manifeste de cluster signé (JSON versionné, HMAC — issue #5).
     Manifest {
         #[command(subcommand)]
@@ -223,6 +238,12 @@ async fn main() -> Result<()> {
         })
         | Some(Commands::Stats) => return run_stats(&state).await,
         Some(Commands::Rescan { member }) => return run_rescan(&state, member).await,
+        Some(Commands::Fetch {
+            album,
+            home,
+            dest,
+            apply,
+        }) => return run_fetch(&state, album, home, dest, *apply).await,
         _ => {}
     }
 
@@ -386,6 +407,71 @@ async fn run_rescan(state: &AppState, member: &str) -> Result<()> {
             }
         }
         None => println!("- {member}: membre down, rescan esquivé (non scanné)"),
+    }
+    Ok(())
+}
+
+/// `subnet fetch` (ADR 0008). Un argument qui n'est pas un album de l'index
+/// est cherché comme texte.
+async fn run_fetch(
+    state: &AppState,
+    album: &str,
+    home: &str,
+    dest: &Path,
+    apply: bool,
+) -> Result<()> {
+    use subnet::domain::{ComposedId, MemberId};
+    use subnet::fetch::{self, Action};
+    use subnet::index::model::EntryKind;
+
+    let home = MemberId(home.to_string());
+    let id = match album.parse::<ComposedId>() {
+        Ok(id) => state
+            .query
+            .resolve(&id)
+            .await?
+            .iter()
+            .any(|e| e.kind == EntryKind::Album)
+            .then_some(id),
+        Err(_) => None,
+    };
+    let Some(id) = id else {
+        let found = state.store.search(album, 1_000).await?;
+        let albums = found
+            .iter()
+            .filter(|e| e.kind == EntryKind::Album && e.member != home);
+        let mut count = 0;
+        for e in albums {
+            println!("{}  {} — {}", e.composed_id(), e.artist, e.title);
+            count += 1;
+        }
+        println!("{count} album(s) hors de '{home}' ; relancer avec l'id voulu");
+        return Ok(());
+    };
+
+    let plan = fetch::plan(state, &id, &home, dest).await?;
+    let (mut count, mut bytes) = (0, 0);
+    for item in &plan.items {
+        match &item.action {
+            Action::Copy => {
+                count += 1;
+                bytes += item.size.unwrap_or(0);
+                println!("à copier      {}", item.path.display());
+            }
+            Action::Owned(copy) => println!("déjà chez toi {} ({copy})", item.title),
+            Action::Present => println!("déjà copié    {}", item.path.display()),
+        }
+    }
+    println!(
+        "{count} fichier(s) à copier ({:.1} Mo) vers {}",
+        bytes as f64 / 1e6,
+        dest.display()
+    );
+    if apply {
+        let copied = fetch::apply(state, &plan).await?;
+        println!("{copied} fichier(s) copié(s) ; lancer un scan du membre '{home}'");
+    } else {
+        println!("aperçu seulement : ajouter --apply pour copier");
     }
     Ok(())
 }

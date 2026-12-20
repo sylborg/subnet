@@ -78,6 +78,11 @@ impl Member {
         OpenSubsonicClient::with_timeout(self.url.clone(), self.auth.clone(), self.request_timeout)
     }
 
+    /// Compte de service, avec un autre délai que celui des requêtes ordinaires.
+    pub fn client_with_timeout(&self, timeout: std::time::Duration) -> OpenSubsonicClient {
+        OpenSubsonicClient::with_timeout(self.url.clone(), self.auth.clone(), timeout)
+    }
+
     /// Client vers ce membre avec un autre compte que le compte de service :
     /// le compte délégué d'un utilisateur sur sa bibliothèque de rattachement
     /// (ADR 0005).

@@ -16,6 +16,7 @@ pub mod config;
 pub mod domain;
 pub mod error;
 pub mod facade;
+pub mod fetch;
 pub mod identity;
 pub mod index;
 pub mod logging;

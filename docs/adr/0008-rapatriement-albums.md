@@ -1,6 +1,6 @@
 # ADR 0008 — Rapatrier un album d'un membre vers sa propre bibliothèque
 
-- **Statut** : Proposé (à valider par revue humaine). Tous les arbitrages sont « NOUVEAU, à valider ».
+- **Statut** : Accepté par le mainteneur le 2026-12-20 (commande en terminal ; accès au dossier de destination confirmé).
 - **Date** : 2026-12-20
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`). Sortie Markdown uniquement.
 
@@ -21,8 +21,8 @@ Contraintes :
 Une **commande CLI**, lancée par l'administrateur, sans rien ajouter à la façade :
 
 ```
-subnet fetch <membre.idAlbum> --dest <dossier>           # aperçu, n'écrit rien
-subnet fetch <membre.idAlbum> --dest <dossier> --apply   # copie
+subnet fetch <membre.idAlbum | texte> --home <membre> --dest <dossier>   # aperçu, n'écrit rien
+subnet fetch <membre.idAlbum> --home <membre> --dest <dossier> --apply   # copie
 ```
 
 1. La liste des morceaux est lue chez le membre (`getAlbum`), source de vérité.
@@ -35,7 +35,7 @@ subnet fetch <membre.idAlbum> --dest <dossier> --apply   # copie
 
 `--dest` est la racine musicale du membre de rattachement, accessible depuis la machine qui exécute la commande (locale ou montée).
 
-**« Déjà chez nous ».** En première version, l'aperçu signale les morceaux dont le groupe de réconciliation contient une occurrence sur le membre de rattachement de l'utilisateur désigné ; ils ne sont pas copiés. La comparaison des durées, nécessaire pour ne pas confondre des versions (live, radio), est un préalable : correctif sur la branche `agent/dev/homonymes`, à intégrer d'abord. L'aperçu montre aussi les morceaux écartés.
+**« Déjà chez nous ».** En première version, l'aperçu signale les morceaux dont le groupe de réconciliation contient une occurrence sur le membre `--home` ; ils ne sont pas copiés. La comparaison des durées, nécessaire pour ne pas confondre des versions (live, radio), est un préalable : correctif sur la branche `agent/dev/homonymes`, à intégrer d'abord. L'aperçu montre aussi les morceaux écartés.
 
 ## Conséquences
 
@@ -61,7 +61,6 @@ Un petit serveur installé sur la machine distante, piloté par des requêtes si
 
 Aucun n'est modifié. Périmètre : seul ce que le compte de service peut télécharger. Credentials finaux : non utilisés. Le relais audio est inchangé. Couplage : `getAlbum` et `download` de la spec uniquement.
 
-## Questions ouvertes
+## Plus tard
 
-1. La machine qui lance la commande a-t-elle accès au dossier musical de destination ?
-2. Une CLI suffit-elle, ou faut-il un bouton pour les autres utilisateurs ?
+Une interface, avec un rangement réglable par l'utilisateur : la logique est dans `src/fetch.rs`, séparée de la commande, et le rangement tient dans la seule fonction `relative_path`.

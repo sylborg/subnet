@@ -492,6 +492,12 @@ impl OpenSubsonicClient {
         self.binary("stream", &params, range).await
     }
 
+    /// `download` : le fichier d'origine, sans transcodage (binaire).
+    pub async fn download(&self, id: &str, range: Option<&str>) -> Result<reqwest::Response> {
+        self.binary("download", &[("id", id.to_string())], range)
+            .await
+    }
+
     /// `getCoverArt` : image de couverture (binaire). Forme canonique : `/rest/getCoverArt?id=...`.
     pub async fn get_cover_art(&self, id: &str, size: Option<u32>) -> Result<Vec<u8>> {
         let mut extra: Vec<(&str, String)> = vec![("id", id.to_string())];
