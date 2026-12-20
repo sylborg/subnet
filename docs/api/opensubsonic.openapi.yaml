@@ -409,6 +409,35 @@ paths:
           $ref: "#/components/responses/SubsonicError"
         "404":
           $ref: "#/components/responses/SubsonicError"
+  /rest/getSong.view:
+    get:
+      tags: [Facade Hub]
+      operationId: getSongView
+      summary: Détail d'un morceau. Forme sans `.view` acceptée par la facade.
+      description: |-
+        Servi depuis l'index global, aucun membre contacté : le morceau
+        **demandé** (et non la copie représentative de son groupe). `id`
+        inconnu de l'index, ou désignant autre chose qu'un morceau → `404`,
+        code `70`. source: src/facade/router.rs:75-76,532-546
+      # source: src/facade/router.rs:75-76,532-546
+      x-source: "src/facade/router.rs:75-76,532-546"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: ID composé `membre.idLocal`.
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Enveloppe `ok` avec `song: {id, title, album, artist, albumId, parent, coverArt, …}`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubsonicResponse"
+        "400":
+          $ref: "#/components/responses/SubsonicError"
+        "404":
+          $ref: "#/components/responses/SubsonicError"
   /rest/search2:
     get:
       tags: [Facade Hub]
