@@ -209,6 +209,16 @@ impl OpenSubsonicClient {
             .unwrap_or_else(|_| reqwest::Client::new())
     }
 
+    /// Client HTTP à timeout de requête, à partager entre les appels (pool de
+    /// connexions) ; aucune redirection suivie (#37).
+    pub(crate) fn http_client(timeout: std::time::Duration) -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| Self::safe_http_client())
+    }
+
     /// Client avec un timeout de requête explicite (évite d'attendre
     /// indéfiniment un membre qui ne répond plus).
     pub fn with_timeout(
@@ -216,12 +226,7 @@ impl OpenSubsonicClient {
         auth: Auth,
         timeout: std::time::Duration,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .build()
-            .unwrap_or_else(|_| Self::safe_http_client());
-        Self::with_client(base_url, auth, http)
+        Self::with_client(base_url, auth, Self::http_client(timeout))
     }
 
     pub fn with_client(base_url: impl Into<String>, auth: Auth, http: reqwest::Client) -> Self {

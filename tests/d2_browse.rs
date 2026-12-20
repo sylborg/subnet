@@ -364,8 +364,9 @@ async fn get_album_list2_by_year_filtre_et_ordonne() {
     assert_eq!(ids_albums(&body), vec!["m1.al-2", "m1.al-1"]);
 }
 
-/// Critères sans donnée indexée (écoutes, favoris, genre) : liste vide,
-/// pas la liste alphabétique sous un autre nom.
+/// Critères sans donnée indexée (genre ; écoutes et favoris d'un utilisateur
+/// sans bibliothèque de rattachement) : liste vide, pas la liste
+/// alphabétique sous un autre nom.
 #[tokio::test]
 async fn get_album_list2_criteres_sans_donnees_renvoient_une_liste_vide() {
     let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2").await;
