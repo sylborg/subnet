@@ -75,9 +75,14 @@ pub struct StubState {
     /// Requêtes d'état utilisateur reçues (endpoint, paramètres dans l'ordre,
     /// valeurs répétées comprises).
     user_calls: Mutex<Vec<UserCall>>,
+    /// Écoutes et notes par compte (`apiKey`) : (album, écoutes, note).
+    annotations: Mutex<HashMap<String, Vec<Annotation>>>,
     /// État utilisateur simulé : ce qu'un vrai membre stockerait.
     user_state: Mutex<UserState>,
 }
+
+/// (album, écoutes, note) d'un compte.
+type Annotation = (String, i64, i64);
 
 /// Requête d'état utilisateur reçue : (endpoint, paramètres dans l'ordre).
 pub type UserCall = (String, Vec<(String, String)>);
@@ -145,6 +150,7 @@ impl StubState {
             hang_album_list2_from_offset: AtomicU32::new(u32::MAX),
             accepted_api_keys: Mutex::new(HashSet::new()),
             user_calls: Mutex::new(Vec::new()),
+            annotations: Mutex::new(HashMap::new()),
             user_state: Mutex::new(UserState::default()),
         }
     }
@@ -156,6 +162,41 @@ impl StubState {
             .lock()
             .expect("mutex keys")
             .insert(key.to_string());
+    }
+
+    /// Le compte `key` a écouté `album` `plays` fois et l'a noté `rating`
+    /// (0 : pas de note) : ses listes `frequent`/`highest` s'y limitent.
+    pub fn annotate(&self, key: &str, album: &str, plays: i64, rating: i64) {
+        self.annotations
+            .lock()
+            .expect("mutex annotations")
+            .entry(key.to_string())
+            .or_default()
+            .push((album.to_string(), plays, rating));
+    }
+
+    /// Liste `type` du compte `key`, s'il a des annotations.
+    fn annotated_albums(&self, key: &str, list: &str) -> Option<Vec<Value>> {
+        if !matches!(list, "frequent" | "highest") {
+            return None;
+        }
+        let annotations = self.annotations.lock().expect("mutex annotations");
+        let albums = self.albums();
+        Some(
+            annotations
+                .get(key)?
+                .iter()
+                .filter(|(_, _, rating)| list == "frequent" || *rating > 0)
+                .filter_map(|(id, plays, rating)| {
+                    let mut album = albums.iter().find(|a| a["id"] == id.as_str())?.clone();
+                    album["playCount"] = json!(plays);
+                    if *rating > 0 {
+                        album["userRating"] = json!(rating);
+                    }
+                    Some(album)
+                })
+                .collect(),
+        )
     }
 
     /// Requêtes d'état utilisateur reçues, paramètres dans l'ordre.
@@ -754,7 +795,11 @@ async fn get_album_list2(
     if hang_from != u32::MAX && offset >= hang_from {
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
-    let albums = state.albums();
+    let key = params.get("apiKey").map_or("", String::as_str);
+    let list = params.get("type").map_or("", String::as_str);
+    let albums = state
+        .annotated_albums(key, list)
+        .unwrap_or_else(|| state.albums());
     let (from, to) = paginate(&params, albums.len());
     let resp = envelope_ok(json!({ "albumList2": { "album": albums[from..to] } }));
     state.album_list2_in_flight.fetch_sub(1, Ordering::SeqCst);

@@ -137,6 +137,7 @@ pub fn test_config(manifest_path: String, db_tag: &str, health_check_interval_se
         scan_interval_secs: 3600,
         health_check_interval_secs,
         member_request_timeout_secs: 5,
+        shared_lists: subnet::config::default_shared_lists(),
         users: vec![UserConfig {
             name: "alice".to_string(),
             password: Some(ALICE_PASS.to_string()),

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::client::models::AlbumListType;
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,6 +59,41 @@ pub struct Config {
     /// La politique est résolue à la lecture : la modifier ne ré-indexe rien.
     #[serde(default)]
     pub source_policy: Vec<String>,
+    /// Listes d'albums **communes** aux utilisateurs du Hub (ADR 0008), les
+    /// autres restant personnelles. Défaut : `highest` et `frequent` ; `[]` :
+    /// tout personnel.
+    #[serde(default = "default_shared_lists")]
+    pub shared_lists: Vec<SharedList>,
+}
+
+/// Liste d'albums qui peut être commune (ADR 0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharedList {
+    Highest,
+    Frequent,
+}
+
+impl SharedList {
+    /// La liste commune correspondant à un `type` de `getAlbumList*`.
+    pub fn of(list_type: AlbumListType) -> Option<Self> {
+        match list_type {
+            AlbumListType::Highest => Some(Self::Highest),
+            AlbumListType::Frequent => Some(Self::Frequent),
+            _ => None,
+        }
+    }
+
+    pub fn list_type(self) -> AlbumListType {
+        match self {
+            Self::Highest => AlbumListType::Highest,
+            Self::Frequent => AlbumListType::Frequent,
+        }
+    }
+}
+
+pub fn default_shared_lists() -> Vec<SharedList> {
+    vec![SharedList::Highest, SharedList::Frequent]
 }
 
 /// Utilisateur du Hub (client final), authentifié côté facade par token
@@ -236,6 +272,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_lists_refuse_une_liste_personnelle() {
+        #[derive(Deserialize)]
+        struct Lists {
+            shared_lists: Vec<SharedList>,
+        }
+        let ok: Lists = toml::from_str(r#"shared_lists = ["frequent"]"#).expect("frequent");
+        assert_eq!(ok.shared_lists, [SharedList::Frequent]);
+        assert!(toml::from_str::<Lists>(r#"shared_lists = ["recent"]"#).is_err());
+    }
 
     /// Écrit une config TOML temporaire (nom unique par test) et la charge.
     fn load_tmp(tag: &str, body: &str) -> Result<Config> {

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::error::Result;
+use crate::facade::shared::SharedListCache;
 use crate::identity::IdentityManager;
 use crate::index::scan::Scanner;
 use crate::index::store::IndexStore;
@@ -28,6 +29,8 @@ pub struct AppState {
     pub query: Arc<QueryEngine>,
     /// Brique 6.
     pub stream: Arc<StreamRouter>,
+    /// Classements communs en cache (ADR 0008).
+    pub shared_lists: Arc<SharedListCache>,
     scanner: Arc<Scanner>,
 }
 
@@ -84,6 +87,7 @@ impl AppState {
             store: Arc::new(store),
             query,
             stream,
+            shared_lists: Arc::default(),
             scanner,
         })
     }

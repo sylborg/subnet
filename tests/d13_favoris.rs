@@ -98,9 +98,9 @@ async fn sans_bibliotheque_star_refuse_et_starred2_vide() {
     assert_eq!(body["subsonic-response"]["starred2"], serde_json::json!({}));
 }
 
-/// Les listes « récents », « fréquents », « mieux notés » et « favoris »
-/// viennent de la bibliothèque de rattachement, avec le compte délégué et les
-/// ids composés ; sans bibliothèque, elles sont vides.
+/// Les listes personnelles (« récents », « favoris ») viennent de la
+/// bibliothèque de rattachement, avec le compte délégué et les ids composés ;
+/// sans bibliothèque, elles sont vides.
 #[tokio::test]
 async fn listes_d_albums_personnelles_servies_par_la_bibliotheque() {
     let h = hub_homes("d13-listes").await;
@@ -108,7 +108,7 @@ async fn listes_d_albums_personnelles_servies_par_la_bibliotheque() {
         ("getAlbumList", "albumList"),
         ("getAlbumList2", "albumList2"),
     ] {
-        for t in ["recent", "frequent", "highest", "starred"] {
+        for t in ["recent", "starred"] {
             let q = format!("type={t}&size=1");
             let body = h.ok(BOB_KEY, endpoint, &q).await;
             let id = body["subsonic-response"][key]["album"][0]["id"].clone();

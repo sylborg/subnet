@@ -520,6 +520,29 @@ impl IndexStore {
         Ok(out)
     }
 
+    /// `entry_key` des entrées `kind` de `member` parmi les ids `locals`.
+    pub async fn entry_keys_of(
+        &self,
+        member: &MemberId,
+        locals: &[LocalId],
+        kind: EntryKind,
+    ) -> Result<HashMap<LocalId, String>> {
+        let mut out = HashMap::new();
+        for chunk in locals.chunks(500) {
+            let rows = index_entry::Entity::find()
+                .filter(index_entry::Column::Member.eq(member.to_string()))
+                .filter(index_entry::Column::LocalId.is_in(chunk.iter().map(ToString::to_string)))
+                .all(&self.db)
+                .await?;
+            out.extend(
+                rows.into_iter()
+                    .filter(|r| r.kind == kind_str(kind))
+                    .map(|r| (LocalId(r.local_id), r.entry_key)),
+            );
+        }
+        Ok(out)
+    }
+
     /// Recherche plein texte simple sur titre/artiste/album.
     ///
     /// Issue #56 (C9) : les jokers LIKE de la requête utilisateur (`%`, `_`)

@@ -429,7 +429,7 @@ impl QueryEngine {
 
     /// Occurrence à exposer de chaque contenu de `keys`, dans cet ordre
     /// (lisible même si ses membres sont `down`).
-    async fn displayed(&self, kind: EntryKind, keys: &[String]) -> Result<Vec<IndexEntry>> {
+    pub async fn displayed(&self, kind: EntryKind, keys: &[String]) -> Result<Vec<IndexEntry>> {
         let sources = self.sources().await;
         let members: Vec<MemberId> = sources.states.keys().cloned().collect();
         let rows = self.store.find_by_keys("", kind, &members, keys).await?;

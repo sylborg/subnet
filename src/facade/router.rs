@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 
 use crate::app::AppState;
 use crate::client::models::AlbumListType;
+use crate::config::SharedList;
 use crate::domain::{ComposedId, MemberId};
 use crate::error::{Error, FailedRequest, Result};
 use crate::identity::HubUser;
@@ -34,6 +35,7 @@ use super::from_index;
 use super::home::{self, HomeEndpoint, NoHome, Params};
 use super::numeric_ids;
 use super::proxy;
+use super::shared;
 use super::subsonic;
 use super::xml;
 
@@ -450,8 +452,9 @@ async fn get_artist(
 }
 
 /// `getAlbumList` / `getAlbumList2` : `recent`, `frequent`, `highest` et
-/// `starred` viennent de la bibliothèque de rattachement ; les autres sont
-/// servis depuis l'index, ordonnés selon `type` (voir [`crate::query::engine::QueryEngine::album_list`]), paginé
+/// `starred` viennent de la bibliothèque de rattachement, sauf les listes
+/// communes ([`super::shared`], ADR 0008) ; les autres sont servis depuis
+/// l'index, ordonnés selon `type` (voir [`crate::query::engine::QueryEngine::album_list`]), paginé
 /// par `size` (défaut 10, max 500, spec) et `offset`. `type` absent ou
 /// inconnu → erreur code 10 (paramètre requis par la spec).
 async fn get_album_list(
@@ -474,15 +477,17 @@ async fn get_album_list(
     let raw_type = params.get("type").map(String::as_str).unwrap_or_default();
     let list_type = AlbumListType::parse(raw_type)
         .ok_or_else(|| Error::BadRequest(format!("paramètre 'type' invalide : '{raw_type}'")))?;
-    // Écoutes, notes et favoris : état utilisateur, servi par la bibliothèque
-    // de rattachement (ADR 0005).
-    if matches!(
+    let shared = SharedList::of(list_type).filter(|l| state.config.shared_lists.contains(l));
+    // Écoutes, notes et favoris non communs : état utilisateur, servi par la
+    // bibliothèque de rattachement (ADR 0005).
+    let personal = matches!(
         list_type,
         AlbumListType::Recent
             | AlbumListType::Frequent
             | AlbumListType::Highest
             | AlbumListType::Starred
-    ) {
+    );
+    if personal && shared.is_none() {
         let spec = if key == "albumList2" {
             HomeEndpoint {
                 endpoint: "getAlbumList2",
@@ -509,11 +514,16 @@ async fn get_album_list(
         .get("offset")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
-    let (from, to) = (int("fromYear"), int("toYear"));
-    let albums = state
-        .query
-        .album_list(list_type, from, to, random_seed(), offset, size)
-        .await?;
+    let albums = match shared {
+        Some(list) => shared::album_list(&state, list, offset, size).await?,
+        None => {
+            let (from, to) = (int("fromYear"), int("toYear"));
+            state
+                .query
+                .album_list(list_type, from, to, random_seed(), offset, size)
+                .await?
+        }
+    };
     // `getAlbumList2` (ID3) n'a pas les champs de dossier.
     let page = if key == "albumList2" {
         let counts = state.query.track_counts(&albums).await?;
