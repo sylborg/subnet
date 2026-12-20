@@ -75,6 +75,9 @@ pub struct StubState {
     /// Requêtes d'état utilisateur reçues (endpoint, paramètres dans l'ordre,
     /// valeurs répétées comprises).
     user_calls: Mutex<Vec<UserCall>>,
+    /// Comme Subsonic : `getAlbumList2` refuse `highest`, et les ids de
+    /// `getAlbumList` sont ceux des dossiers.
+    pub folder_ratings: AtomicBool,
     /// Écoutes et notes par compte (`apiKey`) : (album, écoutes, note).
     annotations: Mutex<HashMap<String, Vec<Annotation>>>,
     /// État utilisateur simulé : ce qu'un vrai membre stockerait.
@@ -150,6 +153,7 @@ impl StubState {
             hang_album_list2_from_offset: AtomicU32::new(u32::MAX),
             accepted_api_keys: Mutex::new(HashSet::new()),
             user_calls: Mutex::new(Vec::new()),
+            folder_ratings: AtomicBool::new(false),
             annotations: Mutex::new(HashMap::new()),
             user_state: Mutex::new(UserState::default()),
         }
@@ -779,6 +783,10 @@ async fn get_album_list2(
     if let Some(e) = gate(&state, "getAlbumList2", &params).await {
         return e;
     }
+    let list = params.get("type").map_or("", String::as_str);
+    if list == "highest" && state.folder_ratings.load(Ordering::SeqCst) {
+        return failed(0, "Invalid list type: highest");
+    }
     let offset: u32 = params
         .get("offset")
         .and_then(|v| v.parse().ok())
@@ -796,7 +804,6 @@ async fn get_album_list2(
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
     let key = params.get("apiKey").map_or("", String::as_str);
-    let list = params.get("type").map_or("", String::as_str);
     let albums = state
         .annotated_albums(key, list)
         .unwrap_or_else(|| state.albums());
@@ -813,7 +820,17 @@ async fn get_album_list(
     if let Some(e) = gate(&state, "getAlbumList", &params).await {
         return e;
     }
-    let albums = state.albums();
+    let key = params.get("apiKey").map_or("", String::as_str);
+    let list = params.get("type").map_or("", String::as_str);
+    let mut albums = state
+        .annotated_albums(key, list)
+        .unwrap_or_else(|| state.albums());
+    if state.folder_ratings.load(Ordering::SeqCst) {
+        for album in &mut albums {
+            album["id"] = json!(format!("dir-{}", album["id"].as_str().unwrap_or_default()));
+            album["title"] = album["name"].take();
+        }
+    }
     let (from, to) = paginate(&params, albums.len());
     envelope_ok(json!({ "albumList": { "album": albums[from..to] } }))
 }
@@ -1185,6 +1202,7 @@ const USER_ENDPOINTS: &[&str] = &[
     "star",
     "unstar",
     "setRating",
+    "getStarred",
     "getStarred2",
     "getPlaylists",
     "getPlaylist",
@@ -1265,7 +1283,7 @@ async fn user_call(
             envelope_ok(json!({}))
         }
         "setRating" => envelope_ok(json!({})),
-        "getStarred2" => {
+        "getStarred" | "getStarred2" => {
             let mut starred2 = json!({});
             for (param, key) in STAR_KEYS {
                 starred2[key] = us
@@ -1275,7 +1293,12 @@ async fn user_call(
                     .map(|(_, id)| user_entry(id))
                     .collect();
             }
-            envelope_ok(json!({ "starred2": starred2 }))
+            let name = if endpoint.ends_with('2') {
+                "starred2"
+            } else {
+                "starred"
+            };
+            envelope_ok(json!({ name: starred2 }))
         }
         "getPlaylists" => envelope_ok(json!({
             "playlists": { "playlist": us.playlists.iter().map(|p| playlist_json(p, false)).collect::<Vec<_>>() }
