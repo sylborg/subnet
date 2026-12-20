@@ -261,7 +261,8 @@ impl OpenSubsonicClient {
         let req = self.http.get(&url).query(&query);
         // **Métrique client** (issue #22 / F1) : voir [`log_call`].
         let start = std::time::Instant::now();
-        let resp = req.send().await;
+        // URL retirée avant toute trace : elle porte les credentials (#36).
+        let resp = req.send().await.map_err(reqwest::Error::without_url);
         log_call(
             path,
             &self.base_url,
@@ -338,7 +339,8 @@ impl OpenSubsonicClient {
         }
         // Métrique client (issue #22) : idem `call`, pour les flux binaires.
         let start = std::time::Instant::now();
-        let resp = req.send().await;
+        // URL retirée avant toute trace : elle porte les credentials (#36).
+        let resp = req.send().await.map_err(reqwest::Error::without_url);
         log_call(
             path,
             &self.base_url,
