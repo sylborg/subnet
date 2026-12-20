@@ -14,7 +14,7 @@ Contraintes :
 - invariant §2 : le Hub n'élargit jamais le périmètre partagé d'un membre ;
 - invariant §3 : la lecture chez le membre passe par son compte de service.
 
-**Juridique.** `architecture.md` §6 donne pour option défendable un catalogue partagé avec lecture limitée à ses propres fichiers. Copier durablement les fichiers d'un tiers hors du cercle domestique expose davantage que le streamer. À accepter explicitement avant d'implémenter.
+**Juridique.** `architecture.md` §6 donne pour option défendable un catalogue partagé avec lecture limitée à ses propres fichiers. Copier durablement les fichiers d'un tiers hors du cercle domestique expose davantage que le streamer. Le mainteneur a accepté ce risque le 2026-12-20.
 
 ## Décision proposée
 
@@ -28,21 +28,30 @@ subnet fetch <membre.idAlbum> --dest <dossier> --apply   # copie
 1. La liste des morceaux est lue chez le membre (`getAlbum`), source de vérité.
 2. Chaque fichier est obtenu par `download` (noyau 1.13+, fichier original, sans transcodage) avec le compte de service. Si le membre refuse, la commande échoue : aucun repli sur `stream`.
 3. Destination : `<dossier>/<artiste>/<album>/<disque>-<piste> - <titre>.<ext>`. Les noms venant d'un autre serveur, chaque composant est assaini (pas de séparateur ni de `..`).
-4. Rien n'est écrasé. Un fichier est écrit sous un nom temporaire puis renommé ; un échec ne laisse pas de fichier partiel.
-5. Le membre de destination découvre les fichiers par son propre scan ; le Hub les indexe au scan suivant.
+4. Rien n'est écrasé : un nom déjà pris devient `nom (2).ext`. Un fichier est écrit sous un nom temporaire (`.rapatriement`) et n'est renommé qu'une fois entier : le scan du membre ne voit jamais de morceau tronqué.
+5. Transfert : quelques essais, avec reprise par `Range` si le serveur la permet (sinon le fichier repart de zéro). La taille reçue est comparée à la taille annoncée (`size`). Un échec définitif supprime le fichier partiel et les dossiers vides créés pour l'occasion.
+6. Le dossier de destination est vérifié accessible en écriture avant de commencer, et aucun chemin ne peut en sortir. L'aperçu donne aussi la taille totale et le nombre de morceaux déjà présents.
+7. Le membre de destination découvre les fichiers par son propre scan ; le Hub les indexe au scan suivant.
 
 `--dest` est la racine musicale du membre de rattachement, accessible depuis la machine qui exécute la commande (locale ou montée).
 
-**« Déjà chez nous ».** En première version, l'aperçu signale les morceaux dont le groupe de réconciliation contient une occurrence sur le membre de rattachement de l'utilisateur désigné ; ils ne sont pas copiés. La réconciliation actuelle ignore la durée : des versions différentes (live, radio) peuvent être confondues. L'aperçu doit donc montrer les morceaux écartés, et la durée devrait entrer dans l'heuristique avant de s'y fier.
+**« Déjà chez nous ».** En première version, l'aperçu signale les morceaux dont le groupe de réconciliation contient une occurrence sur le membre de rattachement de l'utilisateur désigné ; ils ne sont pas copiés. La comparaison des durées, nécessaire pour ne pas confondre des versions (live, radio), est un préalable : correctif sur la branche `agent/dev/homonymes`, à intégrer d'abord. L'aperçu montre aussi les morceaux écartés.
 
 ## Conséquences
 
 - Aucun stockage ni endpoint nouveau côté Hub ; aucune évolution du schéma SeaORM.
 - Le Hub (ou la machine du CLI) doit avoir accès en écriture au dossier de destination : déploiement à documenter.
 - Le compte de service du membre source doit avoir le droit de téléchargement.
-- Pas de reprise d'un fichier interrompu en première version : relancer la commande saute les fichiers déjà complets.
+- Sans empreinte dans la spec, l'intégrité n'est vérifiée que par la taille.
+- Relancer la commande saute les fichiers déjà complets.
+
+## Référence étudiée : le projet d'un tiers (`agent-biblio`)
+
+Un petit serveur installé sur la machine distante, piloté par des requêtes signées, qui fournit une empreinte SHA-256 et la reprise des transferts. Le même projet sait aussi rapatrier depuis un simple serveur Subsonic, par `download` avec contrôle de la taille : c'est la voie retenue ici. En sont reprises les idées (aperçu, fichier temporaire, reprise, nettoyage), pas le code (aucune licence).
 
 ## Alternatives écartées
+
+- **Un agent sur chaque membre** : apporte l'empreinte SHA-256, mais ajoute un logiciel à installer et exposer chez chaque ami, hors spec OpenSubsonic, contre le principe de surcouche.
 
 - **Interface web du Hub** : une interface, des droits et un suivi des tâches à créer. À revoir si la CLI ne suffit pas.
 - **Déclenchement par une action détournée d'un client** (favori, playlist spéciale) : change le sens d'une écriture Subsonic (ADR 0005).
@@ -54,6 +63,5 @@ Aucun n'est modifié. Périmètre : seul ce que le compte de service peut télé
 
 ## Questions ouvertes
 
-1. Le risque juridique est-il accepté, et pour quels membres ?
-2. La machine qui lance la commande a-t-elle accès au dossier musical de destination ?
-3. Une CLI suffit-elle, ou faut-il un bouton pour les autres utilisateurs ?
+1. La machine qui lance la commande a-t-elle accès au dossier musical de destination ?
+2. Une CLI suffit-elle, ou faut-il un bouton pour les autres utilisateurs ?
