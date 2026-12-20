@@ -185,3 +185,44 @@ async fn tous_down_repli_proprietaire_et_relais_tente() {
     assert_eq!(&body[..], b"SUBSONIC-STUB-AUDIO-so-1");
     assert_eq!(stream_calls(&stubs[0], "so-1"), 1);
 }
+
+/// Deux morceaux homonymes d'un même membre : le flux sert celui qui est
+/// demandé, jamais l'autre.
+#[tokio::test]
+async fn un_homonyme_du_meme_membre_ne_remplace_pas_le_morceau_demande() {
+    use subnet::domain::{LocalId, MemberId};
+    use subnet::index::model::{EntryKind, IndexEntry, MatchStatus};
+
+    let (members, stubs) =
+        common::two_pure_stub_members("SUBNET_E4_HOMO_A", "SUBNET_E4_HOMO_B").await;
+    let (hub, state) = common::hub_fresh(members, "e4-homonymes").await;
+    for local in ["v1", "v2"] {
+        let entry = IndexEntry {
+            kind: EntryKind::Track,
+            mbid: None,
+            member: MemberId("m1".into()),
+            local_id: LocalId(local.into()),
+            parent_local_id: None,
+            title: "Intro".into(),
+            artist: "A".into(),
+            album: local.into(),
+            year: Some(2000),
+            match_status: MatchStatus::Heuristic,
+            entry_key: String::new(),
+            score: None,
+            media: Default::default(),
+        };
+        state.store.upsert(&entry, "s").await.unwrap();
+    }
+
+    let url = common::rest(&hub, "stream", "id=m1.v2");
+    common::http_no_redirect().get(url).send().await.unwrap();
+
+    let asked: Vec<String> = stubs[0]
+        .received()
+        .into_iter()
+        .filter(|(endpoint, _)| endpoint.starts_with("stream"))
+        .filter_map(|(_, params)| params.get("id").cloned())
+        .collect();
+    assert_eq!(asked, ["v2"]);
+}

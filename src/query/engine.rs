@@ -16,15 +16,11 @@ use crate::client::models::AlbumListType;
 use crate::domain::{ComposedId, LocalId, MemberId, MusicBrainzId};
 use crate::error::{Error, Result};
 use crate::index::model::{EntryKind, IndexEntry};
-use crate::index::reconcile::{group_by_entry_key, ContentGroup};
+use crate::index::reconcile::{group_by_entry_key, ContentGroup, COPY_DURATION_TOLERANCE};
 use crate::index::store::IndexStore;
 use crate::registry::Registry;
 
 use super::policy::{select_source, MemberView, SourcePolicy};
-
-/// Écart de durée (secondes) toléré entre deux copies d'une même piste (deux
-/// encodages d'un même fichier s'arrondissent différemment).
-const COPY_DURATION_TOLERANCE: i64 = 2;
 
 /// Masque les copies d'une piste dans un album (le membre en déclare deux
 /// fichiers) : même disque, même numéro, mêmes titre et artiste, même durée.

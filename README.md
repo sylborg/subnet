@@ -106,7 +106,7 @@ Comportement attendu avec un membre Subsonic pur : <!-- source: src/registry/hea
 - `getOpenSubsonicExtensions` absent/refusé → le Hub se restreint au **noyau
   Subsonic 1.13+** et ne tente aucun appel hors noyau (vérifié par tests via un
   stub qui trace les endpoints appelés) ;
-- l'index global se remplit par le **fallback heuristique** (titre/artiste/année),
+- l'index global se remplit par le **fallback heuristique** (titre/artiste/année, et durée pour les morceaux),
   entrées tracées « mode dégradé » (`MatchStatus::Heuristic`) ;
   <!-- source: src/index/scan.rs:61 -->
 - `stream` : redirection 302 signée (auth du compte de service + jeton HMAC

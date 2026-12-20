@@ -22,7 +22,7 @@
 //! requêtable occurrence par occurrence ([`crate::index::store::IndexStore::find_by_composed`],
 //! [`crate::index::store::IndexStore::find_by_entry_key`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 
@@ -178,6 +178,48 @@ pub fn heuristic_entry_key(title: &str, artist: &str, year: Option<i64>) -> Stri
     )
 }
 
+/// Écart de durée (secondes) toléré entre deux copies d'une même piste (deux
+/// encodages d'un même fichier s'arrondissent différemment).
+pub const COPY_DURATION_TOLERANCE: i64 = 2;
+
+/// Deux durées compatibles : proches, ou inconnue d'un côté.
+fn durations_match(a: Option<i64>, b: Option<i64>) -> bool {
+    !matches!((a, b), (Some(a), Some(b)) if (a - b).abs() > COPY_DURATION_TOLERANCE)
+}
+
+/// Sépare les morceaux sans MBID de même clé mais de durées différentes
+/// (version live, radio…) : s'il y a plusieurs durées, chaque clé est suffixée
+/// par la plus courte des siennes. Sans durée, la clé reste simple.
+fn split_by_duration(set: &[IndexEntry], keys: &mut [String]) {
+    let mut timed: BTreeMap<String, Vec<(i64, usize)>> = BTreeMap::new();
+    for (i, e) in set.iter().enumerate() {
+        if let (EntryKind::Track, None, Some(d)) = (e.kind, &e.mbid, e.media.duration) {
+            // Un morceau rattaché à un groupe MBID a déjà passé le filtre.
+            if keys[i].starts_with("heur:") {
+                timed.entry(keys[i].clone()).or_default().push((d, i));
+            }
+        }
+    }
+    for (key, mut tracks) in timed {
+        tracks.sort_unstable();
+        let mut start = tracks[0].0;
+        let clusters: Vec<(i64, usize)> = tracks
+            .into_iter()
+            .map(|(d, i)| {
+                if d - start > COPY_DURATION_TOLERANCE {
+                    start = d;
+                }
+                (start, i)
+            })
+            .collect();
+        if clusters.first().map(|c| c.0) != clusters.last().map(|c| c.0) {
+            for (start, i) in clusters {
+                keys[i] = format!("{key}|d{start}");
+            }
+        }
+    }
+}
+
 /// Affecte les clés de regroupement d'un ensemble d'occurrences de même
 /// `(kind, titre, artiste)` normalisés (ADR 0002 option 2 : une occurrence
 /// sans MBID prend la clé du groupe auquel l'heuristique la rattache). Le
@@ -189,9 +231,11 @@ pub fn heuristic_entry_key(title: &str, artist: &str, year: Option<i64>) -> Stri
 ///   sans album commun (ou des artistes homonymes), aucun n'est choisi ;
 /// - à défaut, et si son année est absente, le seul millésime connu.
 ///
-/// Deux années différentes ne sont jamais rapprochées.
+/// Deux années différentes ne sont jamais rapprochées, ni deux morceaux de
+/// durées différentes (hors MBID commun).
 pub fn assign_entry_keys(set: &mut [IndexEntry]) {
-    let keys: Vec<String> = set.iter().map(|e| entry_key_within(e, set)).collect();
+    let mut keys: Vec<String> = set.iter().map(|e| entry_key_within(e, set)).collect();
+    split_by_duration(set, &mut keys);
     for (e, key) in set.iter_mut().zip(keys) {
         e.entry_key = key;
     }
@@ -210,6 +254,9 @@ fn entry_key_within(e: &IndexEntry, set: &[IndexEntry]) -> String {
     let with_mbid = |year_ok: &dyn Fn(Option<i64>) -> bool| -> Vec<&IndexEntry> {
         others()
             .filter(|c| c.mbid.is_some() && year_ok(c.year))
+            .filter(|c| {
+                e.kind != EntryKind::Track || durations_match(e.media.duration, c.media.duration)
+            })
             .collect()
     };
     let mut cands = with_mbid(&|y| y == e.year);
@@ -630,5 +677,35 @@ mod tests {
             .map(|e| (e.member.0.as_str(), e.local_id.0.as_str()))
             .collect();
         assert_eq!(ids, vec![("m1", "so-2"), ("m1", "so-3"), ("m2", "so-8")]);
+    }
+
+    fn timed(member: &str, local: &str, duration: Option<i64>, mbid: Option<&str>) -> IndexEntry {
+        let mut e = entry(member, local, "Intro", "A", Some(2000), mbid);
+        e.media.duration = duration;
+        e
+    }
+
+    #[test]
+    fn durees_differentes_ne_sont_pas_le_meme_morceau() {
+        let k = keys(vec![
+            timed("m1", "a", Some(180), None),
+            timed("m1", "b", Some(420), None),
+            timed("m2", "c", Some(182), None),
+            timed("m2", "d", None, None),
+        ]);
+        assert_eq!(k[0], k[2], "2 s d'écart : même morceau");
+        assert_ne!(k[0], k[1]);
+        assert_eq!(k[3], "heur:intro|a|2000", "durée inconnue : clé simple");
+    }
+
+    #[test]
+    fn groupe_mbid_de_duree_differente_non_rejoint() {
+        let k = keys(vec![
+            timed("m1", "a", Some(180), Some("x")),
+            timed("m2", "b", Some(420), None),
+            timed("m2", "c", Some(181), None),
+        ]);
+        assert_ne!(k[1], k[0]);
+        assert_eq!(k[2], k[0]);
     }
 }

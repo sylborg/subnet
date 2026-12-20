@@ -197,6 +197,36 @@ async fn get_artist_et_album_id_inconnu_renvoient_404_code_70() {
     }
 }
 
+/// `getSong` rend le morceau demandé, même si un autre membre en détient la
+/// copie représentative du groupe.
+#[tokio::test]
+async fn get_song_renvoie_le_morceau_demande() {
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2-song").await;
+    let http = http_no_redirect();
+
+    let body = get_json(&http, &rest(&hub, "getSong", "id=m2.so-1")).await;
+    let song = &body["subsonic-response"]["song"];
+    assert_eq!(song["id"], "m2.so-1");
+    assert_eq!(song["title"], "Love Song");
+    assert_eq!(song["albumId"], "m2.al-1");
+    assert_eq!(song["duration"], 180);
+    assert_tous_les_ids_sont_composes(&body, "$");
+}
+
+/// `getSong` : id inconnu, ou désignant un album → 404, code 70.
+#[tokio::test]
+async fn get_song_refuse_un_id_qui_nest_pas_un_morceau() {
+    let (hub, _state, _stubs) = common::hub_2_pure_stubs_scanned(ENV_A, ENV_B, "d2-nosong").await;
+    let http = http_no_redirect();
+
+    for id in ["m1.inconnu-9", "m1.al-1"] {
+        let (status, body) =
+            get_json_status(&http, &rest(&hub, "getSong", &format!("id={id}"))).await;
+        assert_eq!(status, 404, "{id}");
+        assert_eq!(body["subsonic-response"]["error"]["code"], 70, "{id}");
+    }
+}
+
 /// Index vide (pas de scan) : les agrégats répondent `ok` avec des listes
 /// vides — dégradation propre, pas d'erreur (invariant §4).
 #[tokio::test]

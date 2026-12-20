@@ -74,6 +74,8 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/getAlbumList2.view", rest(get_album_list))
         .route("/rest/getAlbum", rest(get_album))
         .route("/rest/getAlbum.view", rest(get_album))
+        .route("/rest/getSong", rest(get_song))
+        .route("/rest/getSong.view", rest(get_song))
         .route("/rest/search3", rest(search3))
         .route("/rest/search3.view", rest(search3))
         .route("/rest/stream", rest(stream))
@@ -562,6 +564,24 @@ async fn get_album(
     }
 }
 
+/// `getSong?id=<id composé>` : le morceau **demandé**, depuis l'index — pas
+/// l'occurrence représentative de son groupe. 404/code 70 si l'id est inconnu
+/// ou ne désigne pas un morceau.
+async fn get_song(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let id = requested_id(&params)?;
+    let occurrences = state.query.resolve(&id).await?;
+    let song = occurrences
+        .iter()
+        .find(|e| e.kind == EntryKind::Track)
+        .ok_or_else(|| Error::DataNotFound(format!("morceau inconnu de l'index : {id}")))?;
+    Ok(Json(subsonic::ok(
+        json!({ "song": from_index::song_json(song) }),
+    )))
+}
+
 /// `search3` : servi depuis l'index global (issue #15 / D3, ADR 0003 option
 /// 1). Artistes, albums et morceaux sont cherchés dans l'index, dédoublonnés
 /// par groupe de réconciliation (MBID puis heuristique), avec provenance
@@ -916,7 +936,8 @@ async fn notify(
 /// représentative du groupe de réconciliation (index, politique de source —
 /// membres `down` exclus, issue #21 / E4) ; repli sur le **membre
 /// propriétaire** de l'id si l'id est hors index ou si tous les membres du
-/// groupe sont down. Un membre down n'est pas rejeté ici : le relais est
+/// groupe sont down. Un autre id du **même membre** ne remplace jamais l'id
+/// demandé : ce serait un autre contenu (invariant §6). Un membre down n'est pas rejeté ici : le relais est
 /// tenté (la sonde peut être en panne fausse, issue #19 / E2).
 async fn pick_target(state: &AppState, composed: &ComposedId, kind: EntryKind) -> ComposedId {
     match state.query.occurrences_of(composed, kind).await {
@@ -925,6 +946,7 @@ async fn pick_target(state: &AppState, composed: &ComposedId, kind: EntryKind) -
             .pick_source(occ)
             .await
             .map(|rep| rep.composed_id())
+            .filter(|rep| rep.member != composed.member)
             .unwrap_or_else(|| composed.clone()),
         Err(_) => composed.clone(),
     }
