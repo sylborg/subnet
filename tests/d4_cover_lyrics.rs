@@ -131,6 +131,32 @@ async fn get_cover_art_hors_index_repli_sur_le_proprietaire() {
     assert_eq!(resp.headers().get("content-type").unwrap(), "image/png");
 }
 
+/// Un membre sans pochette sert son image par défaut en 200 : le stub renvoie
+/// les mêmes octets pour tout id. Une fois trois ids distincts vus avec ces
+/// octets, le Hub répond 404 (le client affiche alors artiste et album), y
+/// compris pour les deux premiers, déjà servis.
+#[tokio::test]
+async fn get_cover_art_image_par_defaut_du_membre_devient_un_404() {
+    let (url_open, _stub) = common::spawn_stub(true).await;
+    let members = vec![manifest_member(
+        "open",
+        &url_open,
+        common::open_credential(ENV_OPEN),
+    )];
+    let (hub, _state) = hub_fresh(members, "d4-placeholder").await;
+    let http = http_no_redirect();
+    let status = |id: &'static str| {
+        let http = http.clone();
+        let url = rest(&hub, "getCoverArt", &format!("id=open.{id}"));
+        async move { http.get(url).send().await.unwrap().status() }
+    };
+
+    assert_eq!(status("al-1").await, 200);
+    assert_eq!(status("al-2").await, 200);
+    assert_eq!(status("ar-1").await, 404, "troisième id, mêmes octets");
+    assert_eq!(status("al-1").await, 404, "déjà servi, plus gardé");
+}
+
 /// `getLyricsBySongId` couverte (membre `open` annonce `songLyrics`) : proxy
 /// vers le membre qui l'annonce, réponse ok structurée (spec OpenSubsonic).
 #[tokio::test]

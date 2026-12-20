@@ -792,6 +792,14 @@ async fn cover_art_id(
         return Ok(into_axum_response(upstream));
     };
     let bytes = upstream.bytes().await?;
+    // Album sans pochette : le membre sert son image par défaut en 200. Le
+    // client doit recevoir un 404 pour afficher son repli (artiste, album).
+    if state
+        .covers
+        .is_placeholder(&key, &target.member.to_string(), &bytes)
+    {
+        return Err(Error::DataNotFound(format!("pas de pochette pour '{id}'")));
+    }
     tracing::info!(metric = "cover.fetch", member = %target.member, bytes = bytes.len(), latency_ms = started.elapsed().as_millis() as u64, "pochette lue chez le membre");
     let cover = Cover {
         content_type,
