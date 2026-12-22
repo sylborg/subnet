@@ -202,7 +202,7 @@ impl OpenSubsonicClient {
     }
 
     /// Client HTTP du Hub : **aucune redirection suivie** (anti-SSRF, #37).
-    fn safe_http_client() -> reqwest::Client {
+    pub(crate) fn safe_http_client() -> reqwest::Client {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

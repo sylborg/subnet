@@ -84,10 +84,19 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/stream.view", rest(stream))
         .route("/rest/stream/{id}", rest(stream_by_id))
         .route("/rest/stream.view/{id}", rest(stream_by_id))
-        // v1 : download = stream (les clients appellent `download.view`)
-        .route("/rest/download/{id}", rest(stream_by_id))
-        .route("/rest/download.view", rest(stream))
-        .route("/rest/download.view/{id}", rest(stream_by_id))
+        // `download` : le fichier d'origine (les clients appellent `download.view`).
+        .route("/rest/download/{id}", rest(download_by_id))
+        .route("/rest/download.view", rest(download))
+        .route("/rest/download.view/{id}", rest(download_by_id))
+        // Vidéos : lues en direct chez les membres (non indexées) ; le flux
+        // passe par `stream`. `hls` n'est pas servi : sa liste de lecture
+        // porterait le credential du compte de service.
+        .route("/rest/getVideos", rest(get_videos))
+        .route("/rest/getVideos.view", rest(get_videos))
+        .route("/rest/getVideoInfo", rest(get_video_info))
+        .route("/rest/getVideoInfo.view", rest(get_video_info))
+        .route("/rest/getCaptions", rest(get_captions))
+        .route("/rest/getCaptions.view", rest(get_captions))
         // Onglet « Titres » d'Ultrasonic : getRandomSongs depuis l'index.
         .route("/rest/getRandomSongs", rest(get_random_songs))
         .route("/rest/getRandomSongs.view", rest(get_random_songs))
@@ -698,6 +707,83 @@ async fn stream_by_id(
     headers: HeaderMap,
 ) -> Result<Response> {
     stream_id(state, auth.0, &id, &params, &headers).await
+}
+
+async fn download(
+    state: State<AppState>,
+    auth: AuthUser,
+    Query(mut params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    // Sans `format=raw`, `stream` laisse le membre transcoder.
+    params.insert("format".into(), "raw".into());
+    params.remove("maxBitRate");
+    stream(state, auth, Query(params), headers).await
+}
+
+async fn download_by_id(
+    state: State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Query(mut params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    params.insert("id".into(), id);
+    download(state, auth, Query(params), headers).await
+}
+
+/// `getVideos` : les vidéos de tous les membres disponibles, à la suite. Un
+/// membre en erreur ou sans vidéos (endpoint absent) réduit la liste sans
+/// faire tomber la requête (invariant §4).
+async fn get_videos(State(state): State<AppState>) -> Result<Json<Value>> {
+    let mut videos = Vec::new();
+    let mut members = proxy::available_members(&state).await?;
+    members.sort_by_key(|a| a.id.to_string());
+    for member in members {
+        match member.client().call_raw("getVideos.view", &[]).await {
+            Ok(mut payload) => {
+                proxy::rewrite_ids(&mut payload, &member.id);
+                if let Some(Value::Array(found)) = payload.pointer_mut("/videos/video") {
+                    videos.append(found);
+                }
+            }
+            Err(e) => tracing::warn!(member = %member.id, error = %e, "vidéos non listées"),
+        }
+    }
+    Ok(Json(subsonic::ok(json!({ "videos": { "video": videos } }))))
+}
+
+/// `getVideoInfo` : servi par le membre propriétaire de l'id.
+async fn get_video_info(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let id = requested_id(&params)?;
+    let member = proxy::owner_member(&state, &id).await?;
+    let mut payload = member
+        .client()
+        .call_raw("getVideoInfo.view", &[("id".into(), id.local.0)])
+        .await?;
+    proxy::rewrite_ids(&mut payload, &member.id);
+    Ok(Json(subsonic::ok(payload)))
+}
+
+/// `getCaptions` : sous-titres relayés depuis le membre propriétaire.
+async fn get_captions(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Response> {
+    let id = requested_id(&params)?;
+    let member = proxy::owner_member(&state, &id).await?;
+    let mut extra = vec![("id", id.local.0)];
+    if let Some(format) = params.get("format") {
+        extra.push(("format", format.clone()));
+    }
+    let upstream = member
+        .client()
+        .fetch_binary("getCaptions.view", &extra, None)
+        .await?;
+    Ok(into_axum_response(upstream))
 }
 
 async fn stream_id(

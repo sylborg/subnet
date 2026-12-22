@@ -39,6 +39,10 @@ pub struct Member {
     /// Client HTTP vers ce membre (timeout de requête compris), partagé par
     /// tous les appels : les connexions (et leur poignée TLS) sont réutilisées.
     http: reqwest::Client,
+    /// Client des flux (`stream`), **sans délai total** : un film dure plus
+    /// que `request_timeout`, qui ne borne alors que l'attente des en-têtes.
+    stream_http: reqwest::Client,
+    pub request_timeout: std::time::Duration,
     /// Extensions OpenSubsonic annoncées (`getOpenSubsonicExtensions`).
     pub capabilities: Vec<OpenSubsonicExtension>,
     /// Statut de santé (issue #7, B3) : `up` / `degraded` / `down`.
@@ -70,6 +74,8 @@ impl Member {
             service_user: def.service_user.clone(),
             auth,
             http: OpenSubsonicClient::http_client(request_timeout),
+            stream_http: OpenSubsonicClient::safe_http_client(),
+            request_timeout,
             capabilities: Vec::new(),
             status: MemberStatus::Down,
             server_version: None,
@@ -81,6 +87,15 @@ impl Member {
     /// timeout de requête explicite).
     pub fn client(&self) -> OpenSubsonicClient {
         OpenSubsonicClient::with_client(self.url.clone(), self.auth.clone(), self.http.clone())
+    }
+
+    /// Compte de service pour un flux : voir `stream_http`.
+    pub fn stream_client(&self) -> OpenSubsonicClient {
+        OpenSubsonicClient::with_client(
+            self.url.clone(),
+            self.auth.clone(),
+            self.stream_http.clone(),
+        )
     }
 
     /// Compte de service, avec un autre délai que celui des requêtes ordinaires.

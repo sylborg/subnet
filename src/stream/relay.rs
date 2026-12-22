@@ -1,7 +1,7 @@
 //! Relais de flux via le Hub (membre derrière NAT / non joignable).
 
 use crate::domain::LocalId;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::registry::member::Member;
 
 pub struct Relay;
@@ -28,10 +28,13 @@ impl Relay {
         range: Option<&str>,
         extra: &[(&str, String)],
     ) -> Result<reqwest::Response> {
-        let resp = member
-            .client()
-            .stream_with(&content.0, extra, range)
-            .await?;
+        let client = member.stream_client();
+        let resp = tokio::time::timeout(
+            member.request_timeout,
+            client.stream_with(&content.0, extra, range),
+        )
+        .await
+        .map_err(|_| Error::MemberTimeout)??;
         // **Métrique stream** (issue #22 / F1) : flux relayé, statut HTTP du
         // membre (pas le contenu du flux).
         tracing::info!(metric = "stream.relay", member = %member.id, content = %content.0, status = resp.status().as_u16(), "flux relayé via le Hub");

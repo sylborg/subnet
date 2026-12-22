@@ -22,6 +22,8 @@ pub enum Error {
     DataNotFound(String),
     #[error("aucun membre sain disponible (tous les membres sont dégradés)")]
     NoHealthyMember,
+    #[error("le membre n'a pas répondu à temps")]
+    MemberTimeout,
     #[error("jeton de flux invalide ou expiré")]
     InvalidStreamToken,
     #[error("fonctionnalité non implémentée en v1 : {0}")]
@@ -73,6 +75,11 @@ impl IntoResponse for Error {
                 StatusCode::SERVICE_UNAVAILABLE,
                 0,
                 "aucun membre sain disponible".into(),
+            ),
+            Error::MemberTimeout => (
+                StatusCode::GATEWAY_TIMEOUT,
+                0,
+                "le membre n'a pas répondu à temps".into(),
             ),
             Error::InvalidStreamToken => (
                 StatusCode::FORBIDDEN,
