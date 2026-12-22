@@ -82,8 +82,8 @@ Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
 4. Connecter un client Subsonic existant (Symfonium, Feishin, Ultrasonic,
    DSub…) **sans modification** à l'adresse du Hub : `search3`, `getArtists`,
    `getAlbumList*`, `getAlbum`, `getCoverArt`, `stream`/`download` (formes
-   `.view` comprises), `getRandomSongs`, `getArtistInfo2`, `getTopSongs` sont
-   servis, avec des IDs composés
+   `.view` comprises), `getRandomSongs`, `getArtistInfo2`, `getTopSongs`,
+   `getVideos`, `getVideoInfo`, `getCaptions` sont servis, avec des IDs composés
    `<membre>.<idLocal>` en retour ; `getMusicFolders`, `getPlaylists`,
    `getGenres`, `scrobble` répondent localement (compat clients).
    `getPlaylists` réunit les playlists de tous les membres ; seules celles de

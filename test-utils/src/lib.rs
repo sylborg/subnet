@@ -51,6 +51,8 @@ pub struct StubState {
     pub fail_first_n: AtomicUsize,
     /// Latence artificielle ajoutée à chaque réponse (ms).
     pub latency_ms: AtomicU64,
+    /// Retard du corps de `stream`, en-têtes déjà envoyés.
+    pub body_delay_ms: AtomicU64,
     /// Nombre d'albums **générés** (0 = catalogue en dur de 2 albums / 5
     /// morceaux). Ex. 1200 → 12 000 morceaux (critère > 10k, issue #9).
     catalog_albums: AtomicUsize,
@@ -143,6 +145,7 @@ impl StubState {
             open_subsonic: AtomicBool::new(false),
             fail_first_n: AtomicUsize::new(0),
             latency_ms: AtomicU64::new(0),
+            body_delay_ms: AtomicU64::new(0),
             catalog_albums: AtomicUsize::new(catalog_albums),
             catalog: Mutex::new(None),
             extra_albums: Mutex::new(Vec::new()),
@@ -921,7 +924,7 @@ async fn stream_by_id(
 }
 
 fn stream_impl(state: &StubState, id: String, range: Option<&str>) -> Response {
-    if id.is_empty() || !state.all_songs().iter().any(|s| s["id"] == id) {
+    if id.is_empty() || (id != VIDEO_ID && !state.all_songs().iter().any(|s| s["id"] == id)) {
         return failed(70, "morceau introuvable");
     }
     let body = format!("SUBSONIC-STUB-AUDIO-{id}").into_bytes();
@@ -942,9 +945,61 @@ fn stream_impl(state: &StubState, id: String, range: Option<&str>) -> Response {
             }
         }
     }
+    let delay = state.body_delay_ms.load(Ordering::SeqCst);
+    let body = if delay == 0 {
+        axum::body::Body::from(body)
+    } else {
+        // En-têtes immédiats, corps en retard : un flux plus long que le
+        // délai des requêtes ordinaires.
+        axum::body::Body::from_stream(futures_util::stream::once(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            Ok::<_, std::io::Error>(body)
+        }))
+    };
     Response::builder()
         .header("content-type", "audio/mpeg")
-        .body(axum::body::Body::from(body))
+        .body(body)
+        .expect("réponse stub construite")
+}
+
+/// Id de la vidéo du stub.
+pub const VIDEO_ID: &str = "vid-1";
+
+async fn videos(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(e) = gate(&state, "getVideos", &params).await {
+        return e;
+    }
+    envelope_ok(json!({ "videos": { "video": [{
+        "id": VIDEO_ID, "parent": "dir-1", "coverArt": VIDEO_ID, "title": "Film",
+        "isDir": false, "isVideo": true, "suffix": "mkv", "path": "Films/Film.mkv"
+    }] } }))
+}
+
+async fn video_info(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(e) = gate(&state, "getVideoInfo", &params).await {
+        return e;
+    }
+    envelope_ok(json!({ "videoInfo": {
+        "id": params.get("id"), "captions": [{ "id": "0", "name": "Film.srt" }]
+    } }))
+}
+
+async fn captions(
+    State(state): State<Arc<StubState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(e) = gate(&state, "getCaptions", &params).await {
+        return e;
+    }
+    Response::builder()
+        .header("content-type", "text/vtt")
+        .body(axum::body::Body::from("WEBVTT\n"))
         .expect("réponse stub construite")
 }
 
@@ -1180,6 +1235,9 @@ pub fn router(state: Arc<StubState>) -> Router {
         .route("/rest/stream", get(stream))
         .route("/rest/stream/{id}", get(stream_by_id))
         .route("/rest/download/{id}", get(stream_by_id))
+        .route("/rest/getVideos.view", get(videos))
+        .route("/rest/getVideoInfo.view", get(video_info))
+        .route("/rest/getCaptions.view", get(captions))
         .route("/rest/getCoverArt", get(cover_art))
         .route("/rest/getCoverArt/{id}", get(cover_art_by_id))
         .route("/rest/getLyrics", get(get_lyrics))

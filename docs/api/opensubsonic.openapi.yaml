@@ -657,13 +657,76 @@ paths:
           $ref: "#/components/responses/SubsonicError"
         "404":
           $ref: "#/components/responses/SubsonicError"
+  /rest/getVideos:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetVideos
+      summary: Vidéos de tous les membres disponibles, lues en direct (non indexées) ; un membre en erreur ou sans vidéos est sauté. Forme `.view` acceptée.
+      x-source: "src/facade/router.rs"
+      responses:
+        "200":
+          description: Enveloppe Subsonic, IDs composés.
+          content:
+            application/json:
+              schema: { type: object }
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+        "503":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getVideoInfo:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetVideoInfo
+      summary: Détails d'une vidéo (sous-titres, pistes), servis par le membre propriétaire. Forme `.view` acceptée.
+      x-source: "src/facade/router.rs"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Enveloppe Subsonic, IDs composés.
+          content:
+            application/json:
+              schema: { type: object }
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+        "503":
+          $ref: "#/components/responses/SubsonicError"
+  /rest/getCaptions:
+    get:
+      tags: [Facade Hub]
+      operationId: facadeGetCaptions
+      summary: Sous-titres d'une vidéo, relayés depuis le membre propriétaire (`hls` n'est pas servi). Forme `.view` acceptée.
+      x-source: "src/facade/router.rs"
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Sous-titres relayés tels quels.
+          content:
+            text/vtt:
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/SubsonicError"
+        "503":
+          $ref: "#/components/responses/SubsonicError"
   /rest/download/{id}:
     get:
       tags: [Facade Hub]
       operationId: facadeDownload
-      summary: Téléchargement — alias de `stream` en v1.
+      summary: Téléchargement du fichier d'origine.
       description: |-
-        Même handler que `stream`. Formes routées : `/rest/download/{id}`,
+        Comme `stream`, avec `format=raw` imposé au membre et `maxBitRate`
+        ignoré (aucun transcodage). Formes routées : `/rest/download/{id}`,
         `/rest/download.view?id=…`, `/rest/download.view/{id}`.
         source: src/facade/router.rs:81-83
       # source: src/facade/router.rs:81-83
@@ -1132,7 +1195,7 @@ paths:
     get:
       tags: [Facade Hub]
       operationId: facadeDownloadView
-      summary: Téléchargement, forme `.view` avec `?id=…` — alias de `stream?id=…` en v1.
+      summary: Téléchargement du fichier d'origine, forme `.view` avec `?id=…` (`format=raw` imposé).
       # source: src/facade/router.rs:82,603-614
       x-source: "src/facade/router.rs:82,603-614"
       parameters:
@@ -1157,7 +1220,7 @@ paths:
     get:
       tags: [Facade Hub]
       operationId: facadeDownloadViewById
-      summary: Téléchargement par ID composé en path, forme `.view` — alias de `download/{id}` (= `stream`).
+      summary: Téléchargement par ID composé en path, forme `.view` — alias de `download/{id}`.
       # source: src/facade/router.rs:83,616-624
       x-source: "src/facade/router.rs:83,616-624"
       parameters:
