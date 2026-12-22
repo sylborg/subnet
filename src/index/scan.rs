@@ -393,6 +393,15 @@ impl Scanner {
         out
     }
 
+    /// Un membre retiré pendant son scan a réécrit des entrées : les purger
+    /// (invariant §5, pas d'orphelines).
+    pub async fn forget_if_removed(&self, registry: &Registry, id: &MemberId) -> Result<()> {
+        if registry.get(id).await.is_none() {
+            self.store.delete_member(id).await?;
+        }
+        Ok(())
+    }
+
     /// Scanne tous les membres **sains** du cluster, dans l'**ordre du
     /// manifeste** (déterministe — `Registry::members()` itère une `HashMap`,
     /// et l'ordre de scan inter-membres a un effet observable : le score de
@@ -404,6 +413,13 @@ impl Scanner {
         let order = registry.manifest_order();
         members.sort_by_key(|m| order.iter().position(|x| x == &m.id).unwrap_or(usize::MAX));
         for member in members {
+            // État relu : l'administrateur a pu agir depuis le début du tour.
+            let Some(member) = registry.get(&member.id).await else {
+                continue;
+            };
+            if member.disabled {
+                continue;
+            }
             if !member.is_available() {
                 tracing::warn!(member = %member.id, "scan sauté : membre dégradé (ping KO)");
                 continue;
@@ -411,6 +427,7 @@ impl Scanner {
             if let Err(e) = self.scan_member(&member).await {
                 tracing::warn!(member = %member.id, error = %e, "scan du membre en échec");
             }
+            self.forget_if_removed(registry, &member.id).await?;
         }
         Ok(())
     }

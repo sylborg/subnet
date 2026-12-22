@@ -123,6 +123,10 @@ pub struct UserConfig {
     /// les comptes de service, issue #5). Requis si `home_member` est posé.
     #[serde(default)]
     pub home_credential: Option<crate::registry::manifest::CredentialRef>,
+    /// Accès à l'interface d'administration `/admin` (ADR 0009). Exige un
+    /// `password` ; ne donne aucun droit sur l'API Subsonic.
+    #[serde(default)]
+    pub admin: bool,
 }
 
 fn default_manifest_path() -> String {
@@ -155,6 +159,12 @@ impl Config {
     fn validate(&self) -> Result<()> {
         if self.listen_addr.trim().is_empty() {
             return Err(Error::Config("listen_addr vide".into()));
+        }
+        if let Some(u) = self.users.iter().find(|u| u.admin && u.password.is_none()) {
+            return Err(Error::Config(format!(
+                "utilisateur '{}' : admin exige un password",
+                u.name
+            )));
         }
         if self.manifest_path.trim().is_empty() {
             return Err(Error::Config("manifest_path vide".into()));

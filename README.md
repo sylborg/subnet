@@ -173,6 +173,28 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 cd demo && docker compose up --build -d     # parcours de test : demo/README.md
 ```
 
+## Administrer les bibliothèques
+
+La page `/admin` (ADR `docs/adr/0009`) liste les bibliothèques et permet de les
+désactiver (morceaux masqués, index gardé), de les réactiver ou de les supprimer
+(retrait du manifeste et purge de l'index). L'ajout reste en ligne de commande.
+La bibliothèque de rattachement d'un utilisateur et la dernière active sont
+protégées.
+
+Mise en service :
+
+1. Poser `admin = true` sur un `[[users]]` qui a un `password`. Sans cela,
+   `/admin` répond 404.
+2. Mettre le manifeste là où le service peut l'écrire, puis pointer
+   `manifest_path` dessus :
+   ```bash
+   sudo install -m 600 -o subnet -g subnet /etc/subnet/manifest.json /var/lib/subnet/manifest.json
+   ```
+3. Redémarrer le service.
+
+N'exposer `/admin` qu'en HTTPS : l'authentification est HTTP Basic.
+<!-- source: src/facade/admin.rs, src/admin.rs, src/config.rs -->
+
 ## Rapatrier un album
 
 `subnet fetch` copie un album d'un autre membre dans ta bibliothèque

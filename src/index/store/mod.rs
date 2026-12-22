@@ -16,7 +16,11 @@ pub mod entity;
 mod entries;
 mod profiles;
 mod scans;
+mod states;
 mod stats;
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, RwLock};
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
@@ -27,6 +31,8 @@ use crate::error::Result;
 #[derive(Clone)]
 pub struct IndexStore {
     pub(crate) db: DatabaseConnection,
+    /// Membres dont les entrées sont masquées à la lecture (ADR 0009).
+    hidden: Arc<RwLock<BTreeSet<String>>>,
 }
 
 impl IndexStore {
@@ -51,12 +57,15 @@ impl IndexStore {
                 .pragma("busy_timeout", "5000")
         });
         let db = Database::connect(opt).await?;
-        Ok(Self { db })
+        Ok(Self::from_connection(db))
     }
 
     /// Store adossé à une connexion existante (ex. tests).
     pub fn from_connection(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self {
+            db,
+            hidden: Arc::default(),
+        }
     }
 
     /// Store SQLite **en mémoire** (tests) : une seule connexion, sinon
@@ -65,7 +74,7 @@ impl IndexStore {
         let mut opt = ConnectOptions::new("sqlite::memory:");
         opt.max_connections(1).sqlx_logging(false);
         let db = Database::connect(opt).await?;
-        Ok(Self { db })
+        Ok(Self::from_connection(db))
     }
 
     /// Applique les migrations du schéma (sea-orm-migration, versionnées via

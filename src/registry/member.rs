@@ -44,6 +44,9 @@ pub struct Member {
     /// Statut de santé (issue #7, B3) : `up` / `degraded` / `down`.
     /// Un membre non encore sondé est `Down` (indisponible par défaut).
     pub status: MemberStatus,
+    /// Désactivé par l'administrateur (ADR 0009) : ni sondé, ni scanné, ni
+    /// sollicité.
+    pub disabled: bool,
     /// `serverVersion` annoncé par le membre au dernier `ping` (issue #6).
     pub server_version: Option<String>,
 }
@@ -70,6 +73,7 @@ impl Member {
             capabilities: Vec::new(),
             status: MemberStatus::Down,
             server_version: None,
+            disabled: false,
         }
     }
 
@@ -99,7 +103,7 @@ impl Member {
     /// Le membre peut-il recevoir des requêtes ? (`down` est esquivé
     /// immédiatement, issue #7).
     pub fn is_available(&self) -> bool {
-        self.status.is_available()
+        !self.disabled && self.status.is_available()
     }
 }
 

@@ -65,6 +65,7 @@ fn test_config_with(member_url: &str, transport: Transport, credential: Credenti
             home_member: None,
             home_user: None,
             home_credential: None,
+            admin: false,
         },
         UserConfig {
             name: "bob".to_string(),
@@ -73,6 +74,7 @@ fn test_config_with(member_url: &str, transport: Transport, credential: Credenti
             home_member: None,
             home_user: None,
             home_credential: None,
+            admin: false,
         },
         UserConfig {
             name: "carol".to_string(),
@@ -81,6 +83,7 @@ fn test_config_with(member_url: &str, transport: Transport, credential: Credenti
             home_member: None,
             home_user: None,
             home_credential: None,
+            admin: false,
         },
     ];
     cfg

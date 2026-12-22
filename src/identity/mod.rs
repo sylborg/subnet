@@ -256,6 +256,7 @@ mod tests {
             home_member: None,
             home_user: None,
             home_credential: None,
+            admin: false,
         }];
         IdentityManager::from_resolved(&users, &[], &[])
     }
@@ -342,6 +343,7 @@ mod tests {
             home_credential: Some(crate::registry::manifest::CredentialRef::ApiKey {
                 env: "SUBNET_TEST_ALICE_NAS_KEY".into(),
             }),
+            admin: false,
         }];
         let resolved = vec![
             resolved_member("nas", "subnet", "SVC-NAS"),
@@ -383,6 +385,7 @@ mod tests {
             home_credential: Some(crate::registry::manifest::CredentialRef::ApiKey {
                 env: "SUBNET_TEST_GHOST_KEY".into(),
             }),
+            admin: false,
         }];
         let resolved = vec![resolved_member("nas", "subnet", "SVC-NAS")];
         let err = resolve_home_accounts(&users, &resolved).expect_err("home absent → rejet");

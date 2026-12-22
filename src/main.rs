@@ -214,7 +214,7 @@ async fn main() -> Result<()> {
                 )
                 .await
             }
-            MembersAction::Remove { id } => members_remove(&config, &secret, id).await,
+            MembersAction::Remove { id } => members_remove(&config, id).await,
         };
     }
 
@@ -529,7 +529,7 @@ async fn members_add(
     // Validation stricte du corps modifié (rejette notamment `direct` en v1,
     // SEC-N5, et un id/une url invalide) avant re-signature.
     signed.manifest.validate()?;
-    write_signed_manifest(&path, &signed.manifest, secret)?;
+    SignedManifest::save(&signed.manifest, &path, secret)?;
     println!(
         "membre '{id}' ajouté au manifeste {} ({} membre(s)) — redémarrer le Hub pour prise en compte",
         path.display(),
@@ -538,49 +538,18 @@ async fn members_add(
     Ok(())
 }
 
-/// `subnet members remove` (issue #23 / F2) : retire un membre du manifeste
-/// signé, re-signe et réécrit le fichier, puis purge ses entrées de l'index
-/// (invariant §5 : pas d'entrées orphelines après départ d'un membre).
-async fn members_remove(config: &Config, secret: &[u8], id: &str) -> Result<()> {
+/// `subnet members remove` (issue #23 / F2) : mêmes garde-fous et même purge
+/// que l'interface d'administration (ADR 0009).
+async fn members_remove(config: &Config, id: &str) -> Result<()> {
     use subnet::domain::MemberId;
     use subnet::index::store::IndexStore;
-    use subnet::registry::manifest::SignedManifest;
-    let path = PathBuf::from(&config.manifest_path);
-    let mut signed = SignedManifest::load(&path, secret)?;
-    let Some(pos) = signed.manifest.members.iter().position(|m| m.id == id) else {
-        return Err(subnet::error::Error::Config(format!(
-            "membre '{id}' inconnu du manifeste {}",
-            path.display()
-        )));
-    };
-    signed.manifest.members.remove(pos);
-    // Refuse un manifeste vide (validation stricte).
-    signed.manifest.validate()?;
-    let remaining = signed.manifest.members.len();
-    write_signed_manifest(&path, &signed.manifest, secret)?;
-    // Purge des entrées d'index du membre retiré (invariant §5).
     let store = IndexStore::connect(&config.database_url).await?;
     store.migrate().await?;
-    let purged = store.delete_member(&MemberId(id.to_string())).await?;
+    let (remaining, purged) =
+        subnet::admin::remove_from_cluster(config, &store, &MemberId(id.to_string())).await?;
     println!(
         "membre '{id}' retiré du manifeste {} ({remaining} membre(s)), {purged} entrée(s) d'index purgée(s) — redémarrer le Hub pour prise en compte",
-        path.display()
+        config.manifest_path
     );
-    Ok(())
-}
-
-/// Re-signe un corps de manifeste et réécrit l'enveloppe signée en place.
-fn write_signed_manifest(
-    path: &Path,
-    body: &subnet::registry::manifest::ManifestBody,
-    secret: &[u8],
-) -> Result<()> {
-    use subnet::registry::manifest::SignedManifest;
-    let signed = SignedManifest::sign(body, secret)?;
-    let json = serde_json::to_string_pretty(&signed)
-        .map_err(|e| subnet::error::Error::Config(format!("sérialisation: {e}")))?;
-    std::fs::write(path, format!("{json}\n")).map_err(|e| {
-        subnet::error::Error::Config(format!("écriture de {}: {e}", path.display()))
-    })?;
     Ok(())
 }

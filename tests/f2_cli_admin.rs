@@ -204,8 +204,8 @@ async fn cli_members_remove_resigne_et_purge_index() {
     assert!(stdout.contains("index global : 0 entrées"), "{stdout}");
 }
 
-/// `members remove` sur le **dernier** membre est refusé (un manifeste vide
-/// est invalide) ; un id inconnu est refusé ; le manifeste ne change pas.
+/// `members remove` sur le **dernier** membre est refusé (dernière bibliothèque
+/// active, ADR 0009) ; un id inconnu est refusé ; le manifeste ne change pas.
 #[tokio::test]
 async fn cli_members_remove_dernier_membre_ou_inconnu_rejete() {
     let manifest = write_signed_manifest(vec![manifest_member(
@@ -217,7 +217,7 @@ async fn cli_members_remove_dernier_membre_ou_inconnu_rejete() {
 
     let (code, _, stderr) = run_cli(&cfg, &["members", "remove", "nas"]).await;
     assert_ne!(code, Some(0), "dernier membre retiré !");
-    assert!(stderr.contains("aucun membre"), "{stderr}");
+    assert!(stderr.contains("dernière bibliothèque"), "{stderr}");
 
     let (code, _, stderr) = run_cli(&cfg, &["members", "remove", "inconnu"]).await;
     assert_ne!(code, Some(0), "membre inconnu retiré !");

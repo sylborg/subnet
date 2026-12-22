@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::domain::ComposedId;
 use crate::error::{Error, Result};
+use crate::registry::member::Member;
 use crate::registry::Registry;
 
 use super::relay::Relay;
@@ -30,6 +31,20 @@ impl StreamRouter {
         }
     }
 
+    /// Membre porteur de `id` ; une bibliothèque désactivée ne sert plus
+    /// rien, même à qui connaît l'identifiant (ADR 0009).
+    async fn source(&self, id: &ComposedId) -> Result<Member> {
+        let member = self
+            .registry
+            .get(&id.member)
+            .await
+            .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
+        if member.disabled {
+            return Err(Error::DataNotFound(format!("contenu indisponible : {id}")));
+        }
+        Ok(member)
+    }
+
     /// Relais : récupère le flux audio sur le membre et le stream vers le
     /// client. `extra` : paramètres de lecture/transcodage (`maxBitRate`,
     /// `format`…) forwardés tels quels au membre — la sémantique de la
@@ -40,11 +55,7 @@ impl StreamRouter {
         range: Option<&str>,
         extra: &[(String, String)],
     ) -> Result<reqwest::Response> {
-        let member = self
-            .registry
-            .get(&id.member)
-            .await
-            .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
+        let member = self.source(id).await?;
         // **Métrique stream** (issue #22 / F1) : décision de route — en v1,
         // toujours relais, aucun jeton émis (302 signée réservée à J3,
         // issue #58 / SEC-N5).
@@ -59,11 +70,7 @@ impl StreamRouter {
         id: &ComposedId,
         size: Option<u32>,
     ) -> Result<reqwest::Response> {
-        let member = self
-            .registry
-            .get(&id.member)
-            .await
-            .ok_or_else(|| Error::UnknownMember(id.member.to_string()))?;
+        let member = self.source(id).await?;
         self.relay.fetch_cover_art(&member, &id.local, size).await
     }
 }

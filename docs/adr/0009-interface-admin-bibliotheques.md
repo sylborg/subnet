@@ -1,6 +1,6 @@
 # ADR 0009 — Interface d'administration des bibliothèques
 
-- **Statut** : Proposé (à valider par le mainteneur).
+- **Statut** : Accepté par le mainteneur le 2026-12-22.
 - **Date** : 2026-12-22
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`). Sortie Markdown uniquement.
 
