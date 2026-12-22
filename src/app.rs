@@ -35,6 +35,8 @@ pub struct AppState {
     /// Classements communs en cache (ADR 0008).
     pub shared_lists: Arc<SharedListCache>,
     scanner: Arc<Scanner>,
+    /// Sérialise les actions d'administration (ADR 0009).
+    pub(crate) admin_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -73,6 +75,11 @@ impl AppState {
                 "entrées orphelines purgées au démarrage (membres absents du manifeste)"
             );
         }
+        // ADR 0009 : bibliothèques désactivées par l'administrateur.
+        for id in store.disabled_members().await? {
+            registry.set_disabled(&id, true).await;
+            store.set_hidden(&id, true);
+        }
         // Issue #11 (C3) : politique de sélection de l'instance source,
         // parsée/validée au chargement de la config.
         let policy = config.source_policy()?;
@@ -93,6 +100,7 @@ impl AppState {
             covers: Arc::default(),
             shared_lists: Arc::default(),
             scanner,
+            admin_lock: Arc::default(),
         })
     }
 
@@ -146,6 +154,9 @@ impl AppState {
                 Some(m) if m.is_available() => {
                     if let Err(e) = scanner.scan_member(&m).await {
                         tracing::warn!(member = %id, error = %e, "rescan ciblé /notify en échec");
+                    }
+                    if let Err(e) = scanner.forget_if_removed(&registry, &id).await {
+                        tracing::warn!(member = %id, error = %e, "purge du membre retiré en échec");
                     }
                 }
                 Some(_) => {

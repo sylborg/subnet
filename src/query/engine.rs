@@ -131,6 +131,7 @@ impl QueryEngine {
         let members = self.registry.members().await;
         let states = members
             .iter()
+            .filter(|m| !m.disabled)
             .map(|m| {
                 (
                     m.id.clone(),

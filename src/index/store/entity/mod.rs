@@ -5,3 +5,4 @@ pub mod id_alias;
 pub mod index_entry;
 pub mod member_profile;
 pub mod member_scan;
+pub mod member_state;

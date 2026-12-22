@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 
 use super::super::model::{EntryKind, IndexEntry, MatchStatus, MediaInfo};
 use super::super::reconcile;
-use super::entity::index_entry;
+use super::entity::{index_entry, member_state};
 use super::IndexStore;
 
 /// Borne des occurrences de même titre/artiste relues à la réconciliation.
@@ -323,7 +323,8 @@ impl IndexStore {
 
     /// Toutes les occurrences d'un MBID sur le cluster.
     pub async fn find_by_mbid(&self, mbid: &MusicBrainzId) -> Result<Vec<IndexEntry>> {
-        let rows = index_entry::Entity::find()
+        let rows = self
+            .visible()
             .filter(index_entry::Column::Mbid.eq(mbid.to_string()))
             .all(&self.db)
             .await?;
@@ -334,7 +335,8 @@ impl IndexStore {
     /// doublons inter-membres, même `entry_key` — MBID ou clé heuristique).
     /// Aucune fusion : chaque occurrence garde sa provenance `(member, local_id)`.
     pub async fn find_by_entry_key(&self, entry_key: &str) -> Result<Vec<IndexEntry>> {
-        let rows = index_entry::Entity::find()
+        let rows = self
+            .visible()
             .filter(index_entry::Column::EntryKey.eq(entry_key))
             .all(&self.db)
             .await?;
@@ -366,7 +368,8 @@ impl IndexStore {
     /// Occurrences d'un ID composé : une par type d'entité qui porte cet id
     /// local chez le membre, morceau d'abord.
     pub async fn find_by_composed(&self, id: &ComposedId) -> Result<Vec<IndexEntry>> {
-        let rows = index_entry::Entity::find()
+        let rows = self
+            .visible()
             .filter(index_entry::Column::Member.eq(id.member.to_string()))
             .filter(index_entry::Column::LocalId.eq(id.local.to_string()))
             .order_by_desc(index_entry::Column::Kind)
@@ -386,6 +389,9 @@ impl IndexStore {
             .exec(&txn)
             .await?;
         super::scans::delete_scan_raw(&txn, member).await?;
+        member_state::Entity::delete_by_id(member.to_string())
+            .exec(&txn)
+            .await?;
         txn.commit().await?;
         Ok(res.rows_affected)
     }
@@ -407,6 +413,10 @@ impl IndexStore {
                 .await?
         };
         super::scans::delete_scans_not_in_raw(&txn, members).await?;
+        member_state::Entity::delete_many()
+            .filter(member_state::Column::Member.is_not_in(members.iter().map(ToString::to_string)))
+            .exec(&txn)
+            .await?;
         txn.commit().await?;
         Ok(res.rows_affected)
     }
@@ -461,7 +471,8 @@ impl IndexStore {
     /// `(member, local_id)` — le regroupement par `entry_key` et le choix de
     /// l'occurrence représentative se font à la lecture (QueryEngine).
     pub async fn find_by_kind(&self, kind: EntryKind, limit: i64) -> Result<Vec<IndexEntry>> {
-        let rows = index_entry::Entity::find()
+        let rows = self
+            .visible()
             .filter(index_entry::Column::Kind.eq(kind_str(kind)))
             .order_by_asc(index_entry::Column::Member)
             .order_by_asc(index_entry::Column::LocalId)
@@ -477,7 +488,8 @@ impl IndexStore {
     pub async fn find_by_entry_keys(&self, keys: &[String]) -> Result<Vec<IndexEntry>> {
         let mut out = Vec::new();
         for chunk in keys.chunks(500) {
-            let rows = index_entry::Entity::find()
+            let rows = self
+                .visible()
                 .filter(index_entry::Column::EntryKey.is_in(chunk.iter().cloned()))
                 .all(&self.db)
                 .await?;
@@ -500,7 +512,8 @@ impl IndexStore {
     ) -> Result<Vec<IndexEntry>> {
         let mut out = Vec::new();
         for chunk in parents.chunks(500) {
-            let rows = index_entry::Entity::find()
+            let rows = self
+                .visible()
                 .filter(index_entry::Column::Member.eq(member.to_string()))
                 .filter(
                     index_entry::Column::ParentLocalId.is_in(chunk.iter().map(ToString::to_string)),
@@ -529,7 +542,8 @@ impl IndexStore {
     ) -> Result<HashMap<LocalId, String>> {
         let mut out = HashMap::new();
         for chunk in locals.chunks(500) {
-            let rows = index_entry::Entity::find()
+            let rows = self
+                .visible()
                 .filter(index_entry::Column::Member.eq(member.to_string()))
                 .filter(index_entry::Column::LocalId.is_in(chunk.iter().map(ToString::to_string)))
                 .all(&self.db)
@@ -549,7 +563,7 @@ impl IndexStore {
     /// sont **échappés** et la clause `ESCAPE '|'` est posée — une recherche
     /// « 100% » ne matche plus tout le catalogue.
     pub async fn search(&self, query: &str, limit: i64) -> Result<Vec<IndexEntry>> {
-        let rows = matching_text(index_entry::Entity::find(), query)
+        let rows = matching_text(self.visible(), query)
             .order_by_asc(index_entry::Column::Artist)
             .order_by_asc(index_entry::Column::Album)
             .order_by_asc(index_entry::Column::Title)
@@ -572,7 +586,7 @@ impl IndexStore {
         limit: i64,
     ) -> Result<Vec<String>> {
         let lowest = |c: index_entry::Column| Func::min(Expr::col(c));
-        Ok(matching(query, kind, members)
+        Ok(matching(self.visible(), query, kind, members)
             .select_only()
             .column(index_entry::Column::EntryKey)
             .group_by(index_entry::Column::EntryKey)
@@ -598,7 +612,7 @@ impl IndexStore {
     ) -> Result<Vec<IndexEntry>> {
         let mut out = Vec::new();
         for chunk in keys.chunks(500) {
-            let rows = matching(query, kind, members)
+            let rows = matching(self.visible(), query, kind, members)
                 .filter(index_entry::Column::EntryKey.is_in(chunk.iter().cloned()))
                 .all(&self.db)
                 .await?;
@@ -623,7 +637,8 @@ impl IndexStore {
     ) -> Result<Vec<String>> {
         use index_entry::Column::{ArtistNorm, Created, EntryKey, TitleNorm, Year};
         let lowest = |c: index_entry::Column| Func::min(Expr::col(c));
-        let select = index_entry::Entity::find()
+        let select = self
+            .visible()
             .select_only()
             .column(EntryKey)
             .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Album)))
@@ -674,7 +689,8 @@ impl IndexStore {
         from_year: Option<i64>,
         to_year: Option<i64>,
     ) -> Result<Vec<String>> {
-        let mut select = index_entry::Entity::find()
+        let mut select = self
+            .visible()
             .select_only()
             .column(index_entry::Column::EntryKey)
             .filter(index_entry::Column::Kind.eq(kind_str(EntryKind::Track)));
@@ -725,7 +741,12 @@ fn uses_fulltext(query: &str) -> bool {
     query.chars().count() >= 3 && !query.contains('\0')
 }
 
-fn matching(query: &str, kind: EntryKind, members: &[MemberId]) -> Select<index_entry::Entity> {
+fn matching(
+    base: Select<index_entry::Entity>,
+    query: &str,
+    kind: EntryKind,
+    members: &[MemberId],
+) -> Select<index_entry::Entity> {
     // Avec l'index plein texte, SQLite doit partir de ses `rowid` : le `+`
     // lui retire les index sur `kind` et `member`, qu'il préfère sinon (un
     // mot courant coûtait alors des secondes).
@@ -736,7 +757,7 @@ fn matching(query: &str, kind: EntryKind, members: &[MemberId]) -> Select<index_
             Expr::col((index_entry::Entity, c))
         }
     };
-    let select = index_entry::Entity::find()
+    let select = base
         .filter(column(index_entry::Column::Kind, "+index_entries.kind").eq(kind_str(kind)))
         .filter(
             column(index_entry::Column::Member, "+index_entries.member")

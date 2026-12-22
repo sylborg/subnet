@@ -46,6 +46,9 @@ impl HealthMonitor {
         let mut keep: Vec<MemberId> = Vec::with_capacity(members.len());
         for member in members.values_mut() {
             keep.push(member.id.clone());
+            if member.disabled {
+                continue;
+            }
             let client = member.client();
             match client.ping().await {
                 Ok(p) => {

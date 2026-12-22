@@ -35,7 +35,7 @@ pub struct Registry {
 
 /// Comparaison de secrets en temps constant (longueur + XOR fold) :
 /// invariant §3, un token ne doit pas fuiter par timing.
-fn tokens_equal(a: &str, b: &str) -> bool {
+pub(crate) fn tokens_equal(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -124,6 +124,20 @@ impl Registry {
 
     pub async fn get(&self, id: &MemberId) -> Option<Member> {
         self.members.read().await.get(id).cloned()
+    }
+
+    /// Active ou désactive un membre à chaud. Réactivé, il reste `down`
+    /// jusqu'au prochain sondage.
+    pub async fn set_disabled(&self, id: &MemberId, disabled: bool) {
+        if let Some(m) = self.members.write().await.get_mut(id) {
+            m.disabled = disabled;
+            m.status = status::MemberStatus::Down;
+        }
+    }
+
+    /// Retire un membre du registre à chaud.
+    pub async fn remove(&self, id: &MemberId) {
+        self.members.write().await.remove(id);
     }
 
     /// Ordre de déclaration des membres dans le manifeste (dernier recours de

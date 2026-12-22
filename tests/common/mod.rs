@@ -145,6 +145,7 @@ pub fn test_config(manifest_path: String, db_tag: &str, health_check_interval_se
             home_member: None,
             home_user: None,
             home_credential: None,
+            admin: false,
         }],
         source_policy: Vec::new(),
     }
@@ -403,6 +404,7 @@ fn homes_user(name: &str, key: &str, home: Option<(&str, &str)>) -> UserConfig {
         home_credential: home.map(|(_, env)| CredentialRef::ApiKey {
             env: env.to_string(),
         }),
+        admin: false,
     }
 }
 

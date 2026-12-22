@@ -64,6 +64,7 @@ fn config_with_urls(url_nas: &str, url_m2: &str, home_member: Option<&str>) -> C
         home_credential: Some(CredentialRef::ApiKey {
             env: ENV_ALICE_NAS.to_string(),
         }),
+        admin: false,
     }];
     cfg
 }

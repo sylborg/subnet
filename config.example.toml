@@ -69,6 +69,7 @@ scan_interval_secs = 3600
 name = "alice"
 password = "change-me"
 # api_key = "..."           # alternative à password
+# admin = true              # accès à /admin (ADR 0009), exige password
 # Bibliothèque de rattachement (issue #76 / E5) : membre du manifeste sur
 # lequel alice a SON compte (écritures + état utilisateur). Optionnel :
 # sans home_member, lecture seule. Le credential délégué est résolu depuis

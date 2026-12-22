@@ -352,6 +352,26 @@ impl SignedManifest {
     /// Charge un manifeste depuis un fichier : parsing strict → vérification
     /// de la signature → validation du schéma. **Refus intégral** si invalide
     /// (invariant §2 : aucun membre n'est chargé « à titre indicatif »).
+    /// Signe `body` et remplace le fichier de façon atomique ; la version
+    /// précédente est gardée en `.bak`.
+    pub fn save(body: &ManifestBody, path: &Path, secret: &[u8]) -> Result<()> {
+        let signed = Self::sign(body, secret)?;
+        let json = serde_json::to_string_pretty(&signed)
+            .map_err(|e| Error::Config(format!("sérialisation du manifeste: {e}")))?;
+        let sibling = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            std::path::PathBuf::from(name)
+        };
+        let tmp = sibling(".tmp");
+        std::fs::write(&tmp, json)?;
+        if path.exists() {
+            std::fs::copy(path, sibling(".bak"))?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
     pub fn load(path: &Path, secret: &[u8]) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| Error::Config(format!("lecture du manifeste {}: {e}", path.display())))?;

@@ -10,6 +10,7 @@
 //! 5. [`query`] — moteur de requêtes (v1 : index seul)
 //! 6. [`stream`] — routeur de flux (302 signée / relais)
 
+pub mod admin;
 pub mod app;
 pub mod client;
 pub mod config;

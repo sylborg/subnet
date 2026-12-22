@@ -32,6 +32,7 @@ use crate::query::engine::SearchResults;
 use crate::registry::member::Member;
 use crate::stream::cover_cache::Cover;
 
+use super::admin;
 use super::from_index;
 use super::home::{self, HomeEndpoint, NoHome, Params};
 use super::numeric_ids;
@@ -148,6 +149,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(api)
         .route("/notify", post(notify))
+        .merge(admin::routes().layer(middleware::from_fn(trace_requests)))
         .with_state(state)
 }
 
@@ -1137,6 +1139,9 @@ async fn get_scan_status(State(state): State<AppState>) -> Result<Json<Value>> {
     let scanning = scans.iter().any(|s| s.status == ScanStatus::Running);
     let mut count = 0;
     for m in state.registry.members().await {
+        if m.disabled {
+            continue;
+        }
         count += state.store.count_kind(&m.id, EntryKind::Track).await?;
     }
     Ok(Json(subsonic::ok(json!({
