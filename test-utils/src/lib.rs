@@ -1027,7 +1027,8 @@ async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) 
     let known = state.albums().iter().any(|a| a["id"] == id)
         || state.all_songs().iter().any(|s| s["id"] == id)
         || id == "ar-1"
-        || id == "ar-2";
+        || id == "ar-2"
+        || id == VIDEO_ID;
     if !known {
         return failed(70, "pas de cover");
     }
