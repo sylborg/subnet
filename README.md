@@ -197,6 +197,9 @@ la ferme. N'exposer `/admin` qu'en HTTPS : le mot de passe transite dans le
 formulaire et le cookie est `Secure`. Une pastille donne l'état de chaque
 bibliothèque : verte (active), orange (dégradée : Subsonic sans extensions
 OpenSubsonic), grise (désactivée), rouge (injoignable).
+Chaque bibliothèque indique les utilisateurs qui y sont rattachés (et leur nom de
+compte sur celle-ci, s'il diffère) ; le rattachement se change dans la
+configuration.
 <!-- source: src/facade/admin.rs, src/admin.rs, src/config.rs -->
 
 ## Rapatrier un album
