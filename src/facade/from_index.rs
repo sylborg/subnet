@@ -29,6 +29,10 @@ fn with_meta(v: &mut Value, e: &IndexEntry) {
     if let Some(created) = &m.created {
         v["created"] = json!(created);
     }
+    // La pochette annoncée par le membre, jamais déduite de l'id.
+    if let Some(cover) = &e.media.cover_art {
+        v["coverArt"] = json!(composed(&e.member, &LocalId(cover.clone())));
+    }
     if let Some(mbid) = &e.mbid {
         v["musicBrainzId"] = json!(mbid.to_string());
     }
@@ -39,14 +43,13 @@ fn composed(member: &MemberId, local: &LocalId) -> String {
     ComposedId::new(member.clone(), local.clone()).to_string()
 }
 
-/// Artiste (`ArtistID3`) : `id`/`coverArt` composés ; `albumCount` quand
+/// Artiste (`ArtistID3`) : `id` composé ; `albumCount` quand
 /// connu (détail `getArtist`), omis sinon (champ optionnel de la spec).
 pub fn artist_json(e: &IndexEntry, album_count: Option<i64>) -> Value {
     let id = composed(&e.member, &e.local_id);
     let mut v = json!({
         "id": id,
         "name": e.title,
-        "coverArt": id,
     });
     if let Some(n) = album_count {
         v["albumCount"] = json!(n);
@@ -64,7 +67,6 @@ pub fn album_json(e: &IndexEntry, song_count: Option<i64>) -> Value {
         "id": id,
         "name": e.title,
         "artist": e.artist,
-        "coverArt": id,
     });
     if let Some(n) = song_count {
         v["songCount"] = json!(n);
@@ -98,7 +100,7 @@ pub fn album_directory_json(e: &IndexEntry, song_count: Option<i64>) -> Value {
     v
 }
 
-/// Morceau (`Child`) : `parent`/`albumId`/`coverArt` = album local composé.
+/// Morceau (`Child`) : `parent`/`albumId` = album local composé.
 pub fn song_json(e: &IndexEntry) -> Value {
     let id = composed(&e.member, &e.local_id);
     let mut v = json!({
@@ -112,7 +114,6 @@ pub fn song_json(e: &IndexEntry) -> Value {
         let parent = composed(&e.member, parent);
         v["parent"] = json!(parent);
         v["albumId"] = json!(parent);
-        v["coverArt"] = json!(parent);
     }
     with_meta(&mut v, e);
     v
@@ -176,12 +177,13 @@ mod tests {
 
     #[test]
     fn song_json_compose_les_ids_avec_provenance() {
-        let e = entry(EntryKind::Track, "so-1", "Love Song", Some("al-1"));
+        let mut e = entry(EntryKind::Track, "so-1", "Love Song", Some("al-1"));
+        e.media.cover_art = Some("42".into());
         let v = song_json(&e);
         assert_eq!(v["id"], "nas.so-1");
         assert_eq!(v["parent"], "nas.al-1");
         assert_eq!(v["albumId"], "nas.al-1");
-        assert_eq!(v["coverArt"], "nas.al-1");
+        assert_eq!(v["coverArt"], "nas.42");
         assert_eq!(v["title"], "Love Song");
         assert_eq!(v["album"], "Album Un");
         assert_eq!(v["artist"], "Artiste A");
@@ -205,7 +207,7 @@ mod tests {
         assert_eq!(v["id"], "nas.al-1");
         assert_eq!(v["name"], "Album Un");
         assert_eq!(v["artistId"], "nas.ar-1");
-        assert_eq!(v["coverArt"], "nas.al-1");
+        assert!(v.get("coverArt").is_none(), "non annoncée : omise");
         assert_eq!(v["songCount"], 3);
         assert!(album_json(&e, None).get("songCount").is_none());
     }

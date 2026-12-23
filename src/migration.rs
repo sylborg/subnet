@@ -20,6 +20,7 @@ mod m0008_group_index;
 mod m0009_fulltext_index;
 mod m0010_id_aliases;
 mod m0011_member_states;
+mod m0012_cover_art;
 
 pub struct Migrator;
 
@@ -38,6 +39,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0009_fulltext_index::Migration),
             Box::new(m0010_id_aliases::Migration),
             Box::new(m0011_member_states::Migration),
+            Box::new(m0012_cover_art::Migration),
         ]
     }
 }
@@ -109,8 +111,8 @@ mod tests {
     async fn m0003_down_non_supporte_renvoie_une_erreur() {
         let store = IndexStore::connect_memory().await.expect("store mémoire");
         store.migrate().await.expect("migrations appliquées");
-        // Les cinq dernières (index, alias, états) savent redescendre.
-        let res = Migrator::down(&store.db, Some(6)).await;
+        // Les six dernières (index, alias, états, pochettes) savent redescendre.
+        let res = Migrator::down(&store.db, Some(7)).await;
         assert!(res.is_err(), "down m0003 = erreur explicite");
     }
 }

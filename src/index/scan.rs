@@ -241,7 +241,10 @@ impl Scanner {
                 match_status: MatchStatus::Heuristic,
                 entry_key: String::new(),
                 score: None,
-                media: Default::default(),
+                media: MediaInfo {
+                    cover_art: a.cover_art,
+                    ..Default::default()
+                },
             })
             .collect();
         // À la reprise, les artistes sont déjà comptés dans `entries` du
@@ -333,6 +336,7 @@ impl Scanner {
                     media: MediaInfo {
                         duration: album.duration,
                         created: album.created.clone(),
+                        cover_art: album.cover_art.clone(),
                         ..Default::default()
                     },
                 });
@@ -372,6 +376,7 @@ impl Scanner {
                             disc: song.disc_number,
                             duration: song.duration,
                             created: None,
+                            cover_art: song.cover_art.clone(),
                         },
                     });
                 }

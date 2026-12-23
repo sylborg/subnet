@@ -111,6 +111,7 @@ fn to_active_model(e: &IndexEntry, scan_id: &str) -> index_entry::ActiveModel {
         disc: Set(e.media.disc),
         duration: Set(e.media.duration),
         created: Set(e.media.created.clone()),
+        cover_art: Set(e.media.cover_art.clone()),
         title_norm: Set(reconcile::normalize_text(&e.title)),
         artist_norm: Set(reconcile::normalize_text(&e.artist)),
         scan_id: Set(scan_id.to_string()),
@@ -157,6 +158,7 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
             disc: m.disc,
             duration: m.duration,
             created: m.created,
+            cover_art: m.cover_art,
         },
     })
 }
@@ -164,7 +166,7 @@ fn entry_from_model(m: index_entry::Model) -> Result<IndexEntry> {
 /// Colonnes mises à jour en cas de conflit (upsert sur la clé composée).
 /// `scan_id` est aussi mise à jour : une entrée revue par le scan courant
 /// appartient à la génération courante (elle survivra à la purge par génération).
-const UPSERT_COLUMNS: [index_entry::Column; 16] = [
+const UPSERT_COLUMNS: [index_entry::Column; 17] = [
     index_entry::Column::ParentLocalId,
     index_entry::Column::Mbid,
     index_entry::Column::Title,
@@ -178,6 +180,7 @@ const UPSERT_COLUMNS: [index_entry::Column; 16] = [
     index_entry::Column::Disc,
     index_entry::Column::Duration,
     index_entry::Column::Created,
+    index_entry::Column::CoverArt,
     index_entry::Column::TitleNorm,
     index_entry::Column::ArtistNorm,
     index_entry::Column::ScanId,
@@ -376,6 +379,31 @@ impl IndexStore {
             .all(&self.db)
             .await?;
         rows.into_iter().map(entry_from_model).collect()
+    }
+
+    /// Entrée d'un membre qui porte la pochette `cover_art` (album d'abord,
+    /// puis artiste, puis morceau). À défaut, celle dont c'est l'id local et
+    /// qui n'annonce aucune pochette.
+    pub async fn find_by_cover_art(&self, id: &ComposedId) -> Result<Option<IndexEntry>> {
+        let cover = id.local.to_string();
+        let announced = index_entry::Column::CoverArt.eq(cover.clone());
+        let by_id = index_entry::Column::LocalId
+            .eq(cover)
+            .and(index_entry::Column::CoverArt.is_null());
+        for condition in [announced, by_id] {
+            let row = self
+                .visible()
+                .filter(index_entry::Column::Member.eq(id.member.to_string()))
+                .filter(condition)
+                .order_by_asc(index_entry::Column::Kind)
+                .order_by_asc(index_entry::Column::LocalId)
+                .one(&self.db)
+                .await?;
+            if let Some(row) = row {
+                return entry_from_model(row).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// Supprime toutes les entrées d'un membre **et** son état de scan

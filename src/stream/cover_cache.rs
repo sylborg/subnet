@@ -43,7 +43,7 @@ struct Inner {
     covers: HashMap<CoverKey, (Instant, Cover)>,
     order: VecDeque<CoverKey>,
     size: usize,
-    seen: HashMap<Fingerprint, Vec<CoverKey>>,
+    seen: HashMap<Fingerprint, Vec<(CoverKey, Option<String>)>>,
     placeholders: HashSet<Fingerprint>,
 }
 
@@ -64,7 +64,15 @@ impl CoverCache {
     /// gardées avec ces octets sont alors retirées, et le cas est retenu.
     /// Détection par contenu : la spec OpenSubsonic n'a aucun signal pour
     /// « pas de pochette », et les serveurs répondent 200 avec leur placeholder.
-    pub fn is_placeholder(&self, key: &CoverKey, member: &str, bytes: &[u8]) -> bool {
+    /// `voter` : l'album que représente `key`. Un même album a plusieurs ids de
+    /// pochette chez Subsonic (album, dossier) : il ne compte qu'une fois.
+    pub fn is_placeholder(
+        &self,
+        key: &CoverKey,
+        member: &str,
+        voter: Option<&str>,
+        bytes: &[u8],
+    ) -> bool {
         let fp: Fingerprint = (member.to_string(), key.1, Sha256::digest(bytes).into());
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.placeholders.contains(&fp) {
@@ -73,14 +81,21 @@ impl CoverCache {
         if inner.seen.len() >= SEEN_MAX {
             inner.seen.clear();
         }
-        let keys = inner.seen.entry(fp.clone()).or_default();
-        if !keys.contains(key) {
-            keys.push(key.clone());
+        let seen = inner.seen.entry(fp.clone()).or_default();
+        if !seen.iter().any(|(k, _)| k == key) {
+            seen.push((key.clone(), voter.map(str::to_string)));
         }
-        if keys.len() < PLACEHOLDER_MIN_ALBUMS {
+        let albums: HashSet<&String> = seen.iter().filter_map(|(_, v)| v.as_ref()).collect();
+        if albums.len() < PLACEHOLDER_MIN_ALBUMS {
             return false;
         }
-        let keys = inner.seen.remove(&fp).unwrap_or_default();
+        let keys: Vec<CoverKey> = inner
+            .seen
+            .remove(&fp)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         for k in &keys {
             if let Some((_, old)) = inner.covers.remove(k) {
                 inner.size -= old.bytes.len();
@@ -137,6 +152,11 @@ mod tests {
         assert!(cache.get(&key(99)).is_none(), "image trop grosse");
     }
 
+    /// Chaque clé représente son propre album.
+    fn detect(cache: &CoverCache, key: CoverKey, member: &str, img: &[u8]) -> bool {
+        cache.is_placeholder(&key, member, Some(&key.0), img)
+    }
+
     fn placeholder_key(n: usize) -> CoverKey {
         (format!("nd.al-{n}"), None)
     }
@@ -145,11 +165,11 @@ mod tests {
     fn des_octets_identiques_pour_trois_albums_sont_une_image_par_defaut() {
         let cache = CoverCache::default();
         let img = [7u8; 64];
-        assert!(!cache.is_placeholder(&placeholder_key(1), "nd", &img));
-        assert!(!cache.is_placeholder(&placeholder_key(2), "nd", &img));
-        assert!(cache.is_placeholder(&placeholder_key(3), "nd", &img));
+        assert!(!detect(&cache, placeholder_key(1), "nd", &img));
+        assert!(!detect(&cache, placeholder_key(2), "nd", &img));
+        assert!(detect(&cache, placeholder_key(3), "nd", &img));
         assert!(
-            cache.is_placeholder(&placeholder_key(4), "nd", &img),
+            detect(&cache, placeholder_key(4), "nd", &img),
             "retenu pour les albums suivants"
         );
     }
@@ -158,10 +178,10 @@ mod tests {
     fn deux_disques_partageant_une_pochette_ne_sont_pas_un_placeholder() {
         let cache = CoverCache::default();
         let img = [7u8; 64];
-        assert!(!cache.is_placeholder(&placeholder_key(1), "nd", &img));
-        assert!(!cache.is_placeholder(&placeholder_key(2), "nd", &img));
+        assert!(!detect(&cache, placeholder_key(1), "nd", &img));
+        assert!(!detect(&cache, placeholder_key(2), "nd", &img));
         assert!(
-            !cache.is_placeholder(&placeholder_key(2), "nd", &img),
+            !detect(&cache, placeholder_key(2), "nd", &img),
             "le même album relu ne compte pas deux fois"
         );
     }
@@ -170,7 +190,7 @@ mod tests {
     fn des_pochettes_differentes_ne_sont_jamais_un_placeholder() {
         let cache = CoverCache::default();
         for n in 0..10 {
-            assert!(!cache.is_placeholder(&placeholder_key(n), "nd", &[n as u8; 64]));
+            assert!(!detect(&cache, placeholder_key(n), "nd", &[n as u8; 64]));
         }
     }
 
@@ -179,9 +199,9 @@ mod tests {
         let cache = CoverCache::default();
         let img = [7u8; 64];
         for n in 1..=3 {
-            cache.is_placeholder(&placeholder_key(n), "nd", &img);
+            detect(&cache, placeholder_key(n), "nd", &img);
         }
-        assert!(!cache.is_placeholder(&("sub.al-1".into(), None), "sub", &img));
+        assert!(!detect(&cache, ("sub.al-1".into(), None), "sub", &img));
     }
 
     #[test]
@@ -190,8 +210,18 @@ mod tests {
         let img = [7u8; 64];
         for n in 1..=3 {
             cache.put(placeholder_key(n), cover(64));
-            cache.is_placeholder(&placeholder_key(n), "nd", &img);
+            detect(&cache, placeholder_key(n), "nd", &img);
         }
         assert!(cache.get(&placeholder_key(1)).is_none());
+    }
+
+    #[test]
+    fn les_pochettes_d_un_meme_album_ne_comptent_qu_une_fois() {
+        let cache = CoverCache::default();
+        let img = [7u8; 64];
+        for n in 1..=3 {
+            assert!(!cache.is_placeholder(&placeholder_key(n), "nd", Some("album"), &img));
+        }
+        assert!(!cache.is_placeholder(&placeholder_key(4), "nd", None, &img));
     }
 }

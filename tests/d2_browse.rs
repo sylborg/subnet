@@ -286,6 +286,7 @@ fn piste(local: &str, title: &str, disc: i64, track: i64) -> IndexEntry {
         disc: Some(disc),
         duration: Some(200 + track),
         created: None,
+        cover_art: None,
     };
     e
 }

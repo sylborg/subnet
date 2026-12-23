@@ -200,3 +200,30 @@ async fn get_lyrics_by_song_id_non_couverte_renvoie_501_propre_sans_appel_membre
         stub_pur.called_endpoints()
     );
 }
+
+/// Subsonic : les `coverArt` ne sont pas les ids. La facade publie ceux du
+/// membre et les lui renvoie ; artiste, album et dossier d'un même album
+/// partagent une image sans la faire passer pour l'image par défaut.
+#[tokio::test]
+async fn get_cover_art_suit_le_cover_art_annonce_par_le_membre() {
+    let (url, stub) = common::spawn_stub(false).await;
+    stub.opaque_cover_ids.store(true, Ordering::SeqCst);
+    let members = vec![manifest_member("pur", &url, pure_credential(ENV_PUR))];
+    let (hub, _state) = common::hub_scanned(members, "d4-cover-opaque").await;
+    let http = http_no_redirect();
+
+    let body = get_json(&http, &rest(&hub, "getArtist", "id=pur.ar-1")).await;
+    let artist = &body["subsonic-response"]["artist"];
+    assert_eq!(artist["coverArt"], "pur.cv-ar-1");
+    assert_eq!(artist["album"][0]["coverArt"], "pur.cv-al-1");
+    let body = get_json(&http, &rest(&hub, "getAlbum", "id=pur.al-1")).await;
+    let song = &body["subsonic-response"]["album"]["song"][0];
+    assert_eq!(song["coverArt"], "pur.cv-dir-al-1");
+
+    for cover in ["cv-ar-1", "cv-al-1", "cv-dir-al-1"] {
+        let url = rest(&hub, "getCoverArt", &format!("id=pur.{cover}"));
+        let resp = http.get(url).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "{cover}");
+        assert_eq!(resp.headers()["content-type"], "image/png", "{cover}");
+    }
+}
