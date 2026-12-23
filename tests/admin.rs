@@ -32,16 +32,48 @@ async fn hub(tag: &str, tune: impl FnOnce(&mut Config)) -> (String, AppState, Co
     (url, state, cfg)
 }
 
-async fn act(hub: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+async fn connect(hub: &str, name: &str, password: &str) -> reqwest::Response {
+    http_no_redirect()
+        .post(format!("{hub}/admin/connexion"))
+        .header("Origin", hub)
+        .form(&[("username", name), ("password", password)])
+        .send()
+        .await
+        .expect("POST /admin/connexion")
+}
+
+/// Cookie de session de l'administratrice.
+async fn session(hub: &str) -> String {
+    let resp = connect(hub, BOSS.0, BOSS.1).await;
+    let cookie = resp.headers()["set-cookie"].to_str().unwrap();
+    cookie.split(';').next().unwrap().to_string()
+}
+
+async fn show(hub: &str, cookie: &str) -> String {
+    let resp = http_no_redirect()
+        .get(format!("{hub}/admin"))
+        .header("Cookie", cookie)
+        .send()
+        .await
+        .expect("GET /admin");
+    resp.text().await.expect("corps")
+}
+
+async fn post(hub: &str, cookie: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
     let resp = http_no_redirect()
         .post(format!("{hub}/admin"))
-        .basic_auth(BOSS.0, Some(BOSS.1))
+        .header("Cookie", cookie)
         .header("Origin", hub)
         .form(fields)
         .send()
         .await
         .expect("POST /admin");
     (resp.status(), resp.text().await.expect("corps"))
+}
+
+/// Action d'une administratrice connectée.
+async fn act(hub: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+    post(hub, &session(hub).await, fields).await
 }
 
 /// Membres cités par une recherche qui ramène tout.
@@ -70,34 +102,76 @@ async fn count(state: &AppState, member: &str) -> i64 {
 #[tokio::test]
 async fn sans_administrateur_la_page_n_existe_pas() {
     let (url, _, _) = hub("sans_admin", |c| c.users[0].admin = false).await;
-    let resp = reqwest::Client::new()
-        .get(format!("{url}/admin"))
-        .basic_auth(BOSS.0, Some(BOSS.1))
-        .send()
-        .await
-        .unwrap();
+    for path in ["/admin", "/admin/polices/inter.woff2"] {
+        let resp = reqwest::get(format!("{url}{path}")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let resp = connect(&url, BOSS.0, BOSS.1).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sans_session_la_mire_ne_montre_aucune_bibliotheque() {
+    let (url, _, _) = hub("mire", |_| {}).await;
+    let page = show(&url, "").await;
+    assert!(page.contains("action=\"/admin/connexion\""), "{page}");
+    assert!(!page.contains("<article>"), "{page}");
 }
 
 #[tokio::test]
 async fn mauvais_mot_de_passe_refuse() {
     let (url, _, _) = hub("mdp", |_| {}).await;
-    let resp = reqwest::Client::new()
-        .get(format!("{url}/admin"))
-        .basic_auth(BOSS.0, Some("faux"))
+    let resp = connect(&url, BOSS.0, "faux").await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(!resp.headers().contains_key("set-cookie"));
+}
+
+#[tokio::test]
+async fn la_connexion_pose_un_cookie_protege() {
+    let (url, _, _) = hub("cookie", |_| {}).await;
+    let resp = connect(&url, BOSS.0, BOSS.1).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let cookie = resp.headers()["set-cookie"].to_str().unwrap();
+    for attribute in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/admin"] {
+        assert!(cookie.contains(attribute), "{cookie}");
+    }
+}
+
+#[tokio::test]
+async fn la_deconnexion_ferme_la_session() {
+    let (url, _, _) = hub("sortie", |_| {}).await;
+    let cookie = session(&url).await;
+    assert!(show(&url, &cookie).await.contains("<article>"));
+
+    http_no_redirect()
+        .post(format!("{url}/admin/deconnexion"))
+        .header("Cookie", &cookie)
+        .header("Origin", &url)
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert!(resp.headers().contains_key("www-authenticate"));
+    assert!(!show(&url, &cookie).await.contains("<article>"));
+}
+
+#[tokio::test]
+async fn une_action_sans_session_ne_fait_rien() {
+    let (url, state, _) = hub("anonyme", |_| {}).await;
+    let (status, _) = post(
+        &url,
+        "subnet_admin=faux",
+        &[("action", "remove"), ("id", "b"), ("confirm", "b")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(count(&state, "b").await > 0);
 }
 
 #[tokio::test]
 async fn action_venue_d_un_autre_site_refusee() {
     let (url, state, _) = hub("csrf", |_| {}).await;
-    let resp = reqwest::Client::new()
+    let resp = http_no_redirect()
         .post(format!("{url}/admin"))
-        .basic_auth(BOSS.0, Some(BOSS.1))
+        .header("Cookie", session(&url).await)
         .header("Origin", "https://ailleurs.example")
         .form(&[("action", "remove"), ("id", "b"), ("confirm", "b")])
         .send()
@@ -105,6 +179,34 @@ async fn action_venue_d_un_autre_site_refusee() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert!(count(&state, "b").await > 0);
+}
+
+/// Pastille de chaque état : vert, orange (Subsonic de base), rouge.
+#[tokio::test]
+async fn la_pastille_suit_l_etat_de_la_bibliotheque() {
+    let (url, state, _) = hub("pastilles", |_| {}).await;
+    let cookie = session(&url).await;
+    let card = "<div class=\"etat ";
+    let page = show(&url, &cookie).await;
+    assert_eq!(
+        page.matches(&format!("{card}degrade\"")).count(),
+        2,
+        "{page}"
+    );
+
+    post(&url, &cookie, &[("action", "disable"), ("id", "b")]).await;
+    state.registry.refresh_health(&state.store).await;
+    let page = show(&url, &cookie).await;
+    assert_eq!(
+        page.matches(&format!("{card}degrade\"")).count(),
+        1,
+        "{page}"
+    );
+    assert_eq!(
+        page.matches(&format!("{card}desactive\"")).count(),
+        1,
+        "{page}"
+    );
 }
 
 #[tokio::test]

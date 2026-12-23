@@ -1,58 +1,138 @@
 //! Interface d'administration des bibliothèques (ADR 0009) : pages HTML sous
-//! `/admin`, HTTP Basic, sans JavaScript.
+//! `/admin`, mire de connexion et session par cookie, sans JavaScript.
+
+mod session;
+
+use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Form, Router};
-use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::Deserialize;
 
 use crate::app::AppState;
 use crate::domain::MemberId;
 use crate::error::{Error, Result};
+use crate::registry::member::Member;
+use crate::registry::status::MemberStatus;
 use crate::registry::tokens_equal;
 
+pub use session::Sessions;
+
+const COOKIE: &str = "subnet_admin";
+const STYLE: &str = include_str!("admin/style.css");
+const INTER: &[u8] = include_bytes!("admin/inter-latin.woff2");
+const FRAUNCES: &[u8] = include_bytes!("admin/fraunces-latin.woff2");
+
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/admin", get(page).post(act))
+    Router::new()
+        .route("/admin", get(page).post(act))
+        .route("/admin/connexion", post(login))
+        .route("/admin/deconnexion", post(logout))
+        .route(
+            "/admin/polices/inter.woff2",
+            get(|state| font(state, INTER)),
+        )
+        .route(
+            "/admin/polices/fraunces.woff2",
+            get(|state| font(state, FRAUNCES)),
+        )
 }
 
-/// Nom de l'administrateur authentifié, ou la réponse de refus. Sans
-/// administrateur déclaré, l'interface n'existe pas (404).
-fn authenticate(state: &AppState, headers: &HeaderMap) -> std::result::Result<String, Response> {
-    let mut admins = state.config.users.iter().filter(|u| u.admin).peekable();
-    if admins.peek().is_none() {
-        return Err(StatusCode::NOT_FOUND.into_response());
+/// Sans administrateur déclaré, l'interface n'existe pas.
+fn enabled(state: &AppState) -> bool {
+    state.config.users.iter().any(|u| u.admin)
+}
+
+async fn font(State(state): State<AppState>, bytes: &'static [u8]) -> Response {
+    if !enabled(&state) {
+        return StatusCode::NOT_FOUND.into_response();
     }
-    let credentials = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-        .and_then(|v| BASE64_STANDARD.decode(v).ok())
-        .and_then(|v| String::from_utf8(v).ok());
-    if let Some((name, password)) = credentials.as_deref().and_then(|c| c.split_once(':')) {
-        if admins.any(|u| {
-            u.name == name
-                && u.password
-                    .as_deref()
-                    .is_some_and(|p| tokens_equal(p, password))
-        }) {
-            return Ok(name.to_string());
-        }
-    }
-    Err((
-        StatusCode::UNAUTHORIZED,
-        [(
-            header::WWW_AUTHENTICATE,
-            "Basic realm=\"Subnet\", charset=\"UTF-8\"",
-        )],
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "max-age=604800"),
+        ],
+        bytes,
     )
-        .into_response())
+        .into_response()
 }
 
-/// Protection CSRF : le navigateur renvoie seul les identifiants Basic, une
-/// action n'est donc acceptée que si elle vient de cette page.
+fn session_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// Administrateur de la session présentée.
+fn session_admin(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    state
+        .sessions
+        .admin(session_token(headers)?, Instant::now())
+}
+
+/// Retour à `/admin` avec le cookie de session posé (ou effacé).
+fn with_cookie(value: &str, max_age: u64) -> Response {
+    let cookie = format!(
+        "{COOKIE}={value}; Path=/admin; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict"
+    );
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/admin")).into_response()
+}
+
+#[derive(Deserialize)]
+struct Login {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<Login>,
+) -> Response {
+    if !enabled(&state) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let known = state.config.users.iter().any(|u| {
+        u.admin
+            && u.name == form.username
+            && u.password
+                .as_deref()
+                .is_some_and(|p| tokens_equal(p, &form.password))
+    });
+    if !known {
+        // Ni nom ni mot de passe au journal ; le 401 alimente fail2ban.
+        tracing::warn!("connexion à l'administration refusée");
+        return respond(
+            StatusCode::UNAUTHORIZED,
+            login_page(Some("Identifiant ou mot de passe refusé.")),
+        );
+    }
+    tracing::info!(admin = form.username, "connexion à l'administration");
+    let token = state.sessions.open(&form.username, Instant::now());
+    with_cookie(&token, session::TTL.as_secs())
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(token) = session_token(&headers) {
+        state.sessions.close(token);
+    }
+    with_cookie("", 0)
+}
+
+/// Protection CSRF, en plus de `SameSite=Strict` : un formulaire n'est accepté
+/// que s'il vient de cette page.
 fn same_origin(headers: &HeaderMap) -> bool {
     let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
     match (text(header::ORIGIN), text(header::HOST)) {
@@ -62,10 +142,13 @@ fn same_origin(headers: &HeaderMap) -> bool {
 }
 
 async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(refusal) = authenticate(&state, &headers) {
-        return refusal;
+    if !enabled(&state) {
+        return StatusCode::NOT_FOUND.into_response();
     }
-    match render(&state, None).await {
+    let Some(admin) = session_admin(&state, &headers) else {
+        return respond(StatusCode::OK, login_page(None));
+    };
+    match render(&state, &admin, None).await {
         Ok(html) => respond(StatusCode::OK, html),
         Err(e) => e.into_response(),
     }
@@ -84,9 +167,12 @@ async fn act(
     headers: HeaderMap,
     Form(form): Form<Action>,
 ) -> Response {
-    let admin = match authenticate(&state, &headers) {
-        Ok(name) => name,
-        Err(refusal) => return refusal,
+    if !enabled(&state) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // Session absente ou expirée : retour à la mire, sans rien faire.
+    let Some(admin) = session_admin(&state, &headers) else {
+        return Redirect::to("/admin").into_response();
     };
     if !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -108,7 +194,7 @@ async fn act(
         }
         Err(e) => {
             tracing::warn!(admin, member = %id, action = form.action, error = %e, "action d'administration refusée");
-            match render(&state, Some(&e.to_string())).await {
+            match render(&state, &admin, Some(&e.to_string())).await {
                 Ok(html) => respond(StatusCode::BAD_REQUEST, html),
                 Err(e) => e.into_response(),
             }
@@ -123,7 +209,7 @@ fn respond(status: StatusCode, html: String) -> Response {
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+                "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; frame-ancestors 'none'",
             ),
         ],
         Html(html),
@@ -138,42 +224,96 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-async fn render(state: &AppState, error: Option<&str>) -> Result<String> {
+/// Squelette commun des deux pages.
+fn document(title: &str, class: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"fr\"><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"theme-color\" content=\"#0c0c0e\">\
+         <meta name=\"robots\" content=\"noindex, nofollow\">\
+         <title>{title}</title><style>{STYLE}</style><body class=\"{class}\">{body}"
+    )
+}
+
+const LOGO: &str =
+    "<div class=\"logo\"><div class=\"disque\"></div><div>Sub<span>net</span></div></div>";
+
+fn login_page(error: Option<&str>) -> String {
+    let error = error.map(escape).unwrap_or_default();
+    document(
+        "Subnet · connexion",
+        "mire",
+        &format!(
+            "<form method=\"post\" action=\"/admin/connexion\">{LOGO}\
+             <label for=\"username\">Identifiant</label>\
+             <input id=\"username\" name=\"username\" autocomplete=\"username\" autocapitalize=\"none\" \
+             spellcheck=\"false\" required autofocus>\
+             <label for=\"password\">Mot de passe</label>\
+             <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>\
+             <button class=\"plein\">Entrer</button>\
+             <p class=\"alerte\" role=\"alert\">{error}</p>\
+             <small>Administration des bibliothèques.</small></form>"
+        ),
+    )
+}
+
+/// État affiché : classe de la pastille, libellé, précision.
+fn state_of(m: &Member) -> (&'static str, &'static str, &'static str) {
+    if m.disabled {
+        return ("desactive", "Désactivée", "masquée des applications");
+    }
+    match m.status {
+        MemberStatus::Up => ("actif", "Active", "OpenSubsonic"),
+        MemberStatus::Degraded => ("degrade", "Dégradée", "Subsonic de base"),
+        MemberStatus::Down => ("injoignable", "Injoignable", "ne répond pas"),
+    }
+}
+
+async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<String> {
     let mut members = state.registry.members().await;
     let order = state.registry.manifest_order();
     members.sort_by_key(|m| order.iter().position(|x| x == &m.id));
-    let mut rows = String::new();
-    for m in members {
+    let mut cards = String::new();
+    for m in &members {
         let id = escape(&m.id.0);
         let entries = state.store.count_member(&m.id).await?;
-        let (health, action, label) = if m.disabled {
-            ("désactivée".to_string(), "enable", "Réactiver")
+        let (class, label, detail) = state_of(m);
+        let (action, button, style) = if m.disabled {
+            ("enable", "Réactiver", "plein")
         } else {
-            (m.status.to_string(), "disable", "Désactiver")
+            ("disable", "Désactiver", "")
         };
-        rows.push_str(&format!(
-            "<tr><td>{id}</td><td>{url}</td><td>{health}</td><td>{entries}</td><td>\
-             <form method=\"post\" action=\"/admin\"><input type=\"hidden\" name=\"id\" value=\"{id}\">\
-             <button name=\"action\" value=\"{action}\">{label}</button></form>\
-             <form method=\"post\" action=\"/admin\"><input type=\"hidden\" name=\"id\" value=\"{id}\">\
-             <input name=\"confirm\" placeholder=\"retaper {id}\" required autocomplete=\"off\">\
-             <button name=\"action\" value=\"remove\">Supprimer</button></form></td></tr>",
+        cards.push_str(&format!(
+            "<article><div class=\"identite\"><h2>{id}</h2><p>{url}</p><p>{entries} entrées indexées</p></div>\
+             <div class=\"etat {class}\"><span class=\"pastille\"></span>{label}<small>{detail}</small></div>\
+             <form class=\"actions\" method=\"post\" action=\"/admin\">\
+             <input type=\"hidden\" name=\"id\" value=\"{id}\">\
+             <button class=\"{style}\" name=\"action\" value=\"{action}\">{button}</button></form>\
+             <details><summary>Supprimer…</summary><form method=\"post\" action=\"/admin\">\
+             <input type=\"hidden\" name=\"id\" value=\"{id}\">\
+             <input name=\"confirm\" placeholder=\"retaper {id}\" aria-label=\"retaper {id}\" required autocomplete=\"off\">\
+             <button class=\"danger\" name=\"action\" value=\"remove\">Supprimer</button></form></details></article>",
             url = escape(&m.url),
         ));
     }
     let error = error
-        .map(|e| format!("<p role=\"alert\"><strong>{}</strong></p>", escape(e)))
+        .map(|e| format!("<p class=\"alerte\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
-    Ok(format!(
-        "<!DOCTYPE html><html lang=\"fr\"><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width\">\
-         <title>Subnet · bibliothèques</title>\
-         <style>body{{font-family:system-ui;margin:1rem}}table{{border-collapse:collapse}}\
-         td,th{{border:1px solid #888;padding:.4rem;text-align:left}}form{{margin:.2rem 0}}</style>\
-         <h1>Bibliothèques</h1>{error}<div style=\"overflow-x:auto\"><table>\
-         <tr><th>Identifiant</th><th>Adresse</th><th>Santé</th><th>Entrées</th><th>Actions</th></tr>\
-         {rows}</table></div>\
-         <p>Désactiver masque les morceaux et garde l'index. Supprimer retire la bibliothèque du \
-         cluster et purge son index ; la remettre se fait en ligne de commande.</p></html>"
+    let admin = escape(admin);
+    Ok(document(
+        "Subnet · bibliothèques",
+        "",
+        &format!(
+            "<header>{LOGO}<form method=\"post\" action=\"/admin/deconnexion\"><span>{admin}</span>\
+             <button>Se déconnecter</button></form></header><main><h1>Bibliothèques</h1>\
+             <p class=\"sous\">Les serveurs réunis par ce hub.</p>\
+             <ul class=\"legende\"><li class=\"actif\"><span class=\"pastille\"></span>Active</li>\
+             <li class=\"degrade\"><span class=\"pastille\"></span>Dégradée</li>\
+             <li class=\"desactive\"><span class=\"pastille\"></span>Désactivée</li>\
+             <li class=\"injoignable\"><span class=\"pastille\"></span>Injoignable</li></ul>\
+             {error}{cards}<p class=\"note\">Désactiver masque les morceaux et garde l'index. Supprimer \
+             retire la bibliothèque du cluster et purge son index ; la remettre se fait en ligne de \
+             commande.</p></main>"
+        ),
     ))
 }
