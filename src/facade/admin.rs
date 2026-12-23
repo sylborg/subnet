@@ -325,11 +325,22 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
         .map(|e| format!("<p class=\"alerte\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
     let admin = escape(admin);
+    let link = state
+        .config
+        .mediatheque_url
+        .as_deref()
+        .map(|url| {
+            format!(
+                "<a href=\"{}\" rel=\"noreferrer\">Médiathèque</a>",
+                escape(url)
+            )
+        })
+        .unwrap_or_default();
     Ok(document(
         "Subnet · bibliothèques",
         "",
         &format!(
-            "<header>{LOGO}<form method=\"post\" action=\"/admin/deconnexion\"><span>{admin}</span>\
+            "<header>{LOGO}<form method=\"post\" action=\"/admin/deconnexion\">{link}<span>{admin}</span>\
              <button>Se déconnecter</button></form></header><main><h1>Bibliothèques</h1>\
              <p class=\"sous\">Les serveurs réunis par ce hub.</p>\
              <ul class=\"legende\"><li class=\"actif\"><span class=\"pastille\"></span>Active</li>\

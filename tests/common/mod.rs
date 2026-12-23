@@ -138,6 +138,7 @@ pub fn test_config(manifest_path: String, db_tag: &str, health_check_interval_se
         health_check_interval_secs,
         member_request_timeout_secs: 5,
         shared_lists: subnet::config::default_shared_lists(),
+        mediatheque_url: None,
         users: vec![UserConfig {
             name: "alice".to_string(),
             password: Some(ALICE_PASS.to_string()),

@@ -64,6 +64,10 @@ pub struct Config {
     /// tout personnel.
     #[serde(default = "default_shared_lists")]
     pub shared_lists: Vec<SharedList>,
+    /// Adresse d'une médiathèque web : l'en-tête de `/admin` y renvoie.
+    /// Absente : pas de lien.
+    #[serde(default)]
+    pub mediatheque_url: Option<String>,
 }
 
 /// Liste d'albums qui peut être commune (ADR 0008).
@@ -165,6 +169,14 @@ impl Config {
                 "utilisateur '{}' : admin exige un password",
                 u.name
             )));
+        }
+        // Posée telle quelle dans un `href` : pas de `javascript:` ni consorts.
+        if let Some(url) = &self.mediatheque_url {
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(Error::Config(
+                    "mediatheque_url doit commencer par https:// ou http://".into(),
+                ));
+            }
         }
         if self.manifest_path.trim().is_empty() {
             return Err(Error::Config("manifest_path vide".into()));

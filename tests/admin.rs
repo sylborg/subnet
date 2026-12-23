@@ -312,6 +312,21 @@ async fn chaque_bibliotheque_montre_ses_utilisateurs_rattaches() {
 }
 
 #[tokio::test]
+async fn l_en_tete_renvoie_a_la_mediatheque_si_son_adresse_est_configuree() {
+    let (url, _, _) = hub("lien", |c| {
+        c.mediatheque_url = Some("https://media.example.tld".into());
+    })
+    .await;
+
+    let page = show(&url, &session(&url).await).await;
+
+    assert!(
+        page.contains("<a href=\"https://media.example.tld\""),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn la_bibliotheque_de_rattachement_est_protegee() {
     std::env::set_var("SUBNET_TEST_ADMIN_HOME", STUB_PASSWORD);
     let (url, state, _) = hub("rattachement", |c| {
