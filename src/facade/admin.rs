@@ -286,7 +286,10 @@ fn attached(users: &[UserConfig], id: &MemberId) -> String {
     if names.is_empty() {
         return String::new();
     }
-    format!("<p>Rattachement : {}</p>", names.join(", "))
+    format!(
+        "<p class=\"legende-cadre\">Bibliothèque de rattachement de {}</p>",
+        names.join(", ")
+    )
 }
 
 async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<String> {
@@ -303,8 +306,10 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
         } else {
             ("disable", "Désactiver", "")
         };
+        let attached = attached(&state.config.users, &m.id);
+        let frame = if attached.is_empty() { "" } else { "rattachee" };
         cards.push_str(&format!(
-            "<article><div class=\"identite\"><h2>{id}</h2><p>{url}</p><p>{entries} entrées indexées</p>{attached}</div>\
+            "<article class=\"{frame}\">{attached}<div class=\"identite\"><h2>{id}</h2><p>{url}</p><p>{entries} entrées indexées</p></div>\
              <div class=\"etat {class}\"><span class=\"pastille\"></span>{label}<small>{detail}</small></div>\
              <form class=\"actions\" method=\"post\" action=\"/admin\">\
              <input type=\"hidden\" name=\"id\" value=\"{id}\">\
@@ -314,18 +319,28 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
              <input name=\"confirm\" placeholder=\"retaper {id}\" aria-label=\"retaper {id}\" required autocomplete=\"off\">\
              <button class=\"danger\" name=\"action\" value=\"remove\">Supprimer</button></form></details></article>",
             url = escape(&m.url),
-            attached = attached(&state.config.users, &m.id),
         ));
     }
     let error = error
         .map(|e| format!("<p class=\"alerte\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
     let admin = escape(admin);
+    let link = state
+        .config
+        .mediatheque_url
+        .as_deref()
+        .map(|url| {
+            format!(
+                "<a href=\"{}\" rel=\"noreferrer\">Médiathèque</a>",
+                escape(url)
+            )
+        })
+        .unwrap_or_default();
     Ok(document(
         "Subnet · bibliothèques",
         "",
         &format!(
-            "<header>{LOGO}<form method=\"post\" action=\"/admin/deconnexion\"><span>{admin}</span>\
+            "<header>{LOGO}<form method=\"post\" action=\"/admin/deconnexion\">{link}<span>{admin}</span>\
              <button>Se déconnecter</button></form></header><main><h1>Bibliothèques</h1>\
              <p class=\"sous\">Les serveurs réunis par ce hub.</p>\
              <ul class=\"legende\"><li class=\"actif\"><span class=\"pastille\"></span>Active</li>\

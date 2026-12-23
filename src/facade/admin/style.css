@@ -36,6 +36,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:16px;pa
 header .logo{font-size:21px}
 header .disque{width:26px;height:26px}
 header form{display:flex;align-items:center;gap:14px;color:var(--pale)}
+header a{color:var(--accent);text-decoration:none;margin-right:8px}
+header a:hover{text-decoration:underline}
 main{max-width:980px;margin:0 auto;padding:34px 22px 64px}
 h1{font:600 40px/1.1 var(--serif);margin:0 0 8px;letter-spacing:-.015em}
 h2{font:600 22px/1.2 var(--serif);margin:0;letter-spacing:-.01em}
@@ -57,3 +59,5 @@ summary{cursor:pointer;color:var(--pale);font-size:13px}
 summary:hover{color:var(--rouge)}
 details form{display:flex;gap:8px;margin-top:10px;max-width:420px}
 .note{color:var(--pale);font-size:13px;margin-top:26px}
+article.rattachee{position:relative;border:2px solid var(--vert);margin-top:24px}
+.legende-cadre{position:absolute;top:-10px;left:16px;margin:0;padding:0 8px;background:var(--fond);color:var(--vert);font-size:12px;line-height:18px;border-radius:6px}

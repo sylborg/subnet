@@ -60,6 +60,9 @@ scan_interval_secs = 3600
 # "frequent" (défaut : les deux). [] : chacun ne voit que ses notes et écoutes.
 # shared_lists = ["highest", "frequent"]
 
+# Adresse d'une médiathèque web : l'en-tête de /admin y renvoie (facultatif).
+# mediatheque_url = "https://media.example.tld"
+
 # Utilisateurs du Hub (clients finaux) : la facade exige une authentification
 # Subsonic standard sur tous les /rest/* (401 + code 40 sinon). Au moins un
 # credential par utilisateur : `password` (token legacy u/s/t, t = md5(password+s))

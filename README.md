@@ -199,7 +199,8 @@ bibliothèque : verte (active), orange (dégradée : Subsonic sans extensions
 OpenSubsonic), grise (désactivée), rouge (injoignable).
 Chaque bibliothèque indique les utilisateurs qui y sont rattachés (et leur nom de
 compte sur celle-ci, s'il diffère) ; le rattachement se change dans la
-configuration.
+configuration. `mediatheque_url` (facultatif) ajoute en tête de page un lien vers
+une médiathèque web.
 <!-- source: src/facade/admin.rs, src/admin.rs, src/config.rs -->
 
 ## Rapatrier un album
