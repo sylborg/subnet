@@ -17,8 +17,6 @@ repository = "https://github.com/sylborg/subnet"
 [dependencies]
 # Serveur HTTP (facade OpenSubsonic) + runtime async
 axum = "0.8"
-# Décodage de l'en-tête HTTP Basic de l'interface d'administration (ADR 0009)
-base64 = "0.22"
 tokio = { version = "1", features = ["full"] }
 # Client HTTP vers les membres (API OpenSubsonic)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

@@ -57,3 +57,12 @@ Refus, avec le motif, de désactiver ou supprimer :
 - **Purger à la désactivation** : impose un scan complet à la réactivation (écarté par le mainteneur).
 - **Page de connexion avec session** : plus confortable (déconnexion), mais ajoute cookies, expiration et jetons CSRF sans besoin présent.
 - **Application séparée** : second service à déployer sur un NAS déjà saturé.
+
+## Révision du 2026-12-23 — mire de connexion
+
+Demande du mainteneur : une vraie page de connexion, au style de la Médiathèque. Elle remplace HTTP Basic, et lève l'alternative écartée « Page de connexion avec session ».
+
+- Formulaire `POST /admin/connexion` ; refus en 401, pour le filtre fail2ban.
+- Jeton aléatoire de 256 bits en cookie `HttpOnly; Secure; SameSite=Strict; Path=/admin`, valable 8 h, gardé en mémoire : un redémarrage déconnecte.
+- Déconnexion par `POST /admin/deconnexion`.
+- La vérification d'`Origin` reste en place sur tous les formulaires.

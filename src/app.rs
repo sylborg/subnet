@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::error::Result;
+use crate::facade::admin::Sessions;
 use crate::facade::shared::SharedListCache;
 use crate::identity::IdentityManager;
 use crate::index::scan::Scanner;
@@ -37,6 +38,8 @@ pub struct AppState {
     scanner: Arc<Scanner>,
     /// Sérialise les actions d'administration (ADR 0009).
     pub(crate) admin_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Sessions de l'interface d'administration (ADR 0009).
+    pub(crate) sessions: Arc<Sessions>,
 }
 
 impl AppState {
@@ -101,6 +104,7 @@ impl AppState {
             shared_lists: Arc::default(),
             scanner,
             admin_lock: Arc::default(),
+            sessions: Arc::default(),
         })
     }
 

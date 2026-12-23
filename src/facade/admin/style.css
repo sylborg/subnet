@@ -1,0 +1,59 @@
+/* Interface d'administration : palette et typographie de la Médiathèque. */
+@font-face{font-family:"Inter";font-weight:400 700;font-display:swap;src:url(/admin/polices/inter.woff2) format("woff2")}
+@font-face{font-family:"Fraunces";font-weight:400 700;font-display:swap;src:url(/admin/polices/fraunces.woff2) format("woff2")}
+:root{--fond:#0c0c0e;--panneau:#131316;--carte:#1a1a1e;--texte:#efece6;--doux:#a7a39d;--pale:#6f6b66;
+  --accent:#e7b46a;--alerte:#eaa08c;--vert:#6fcf8f;--orange:#f0a04b;--rouge:#f0606f;--gris:#8b8884;
+  --ligne:#ffffff14;--ligne-forte:#ffffff26;--serif:"Fraunces",Georgia,serif}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--fond);color:var(--texte);font:14.5px/1.5 "Inter",system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.logo{display:flex;align-items:center;gap:12px;font:600 26px/1 var(--serif);letter-spacing:-.01em}
+.logo span{color:var(--accent);font-weight:400}
+.disque{width:32px;height:32px;border-radius:50%;flex:none;box-shadow:0 0 0 1px var(--ligne);
+  background:radial-gradient(circle,var(--fond) 0 15%,#0000 16%),repeating-radial-gradient(circle,#0000 0 2px,#00000022 2.5px 3px),conic-gradient(from 30deg,#f3cf8f,#d9785f,#e7b46a,#8f5a3c,#f3cf8f)}
+input{width:100%;background:var(--carte);border:1px solid var(--ligne);border-radius:10px;padding:10px 14px;color:var(--texte);font:inherit;font-size:16px}
+input:focus{outline:none;border-color:#e7b46a99}
+button{background:#ffffff0a;border:1px solid var(--ligne-forte);border-radius:999px;height:38px;padding:0 17px;color:var(--texte);font:inherit;font-weight:500;white-space:nowrap;cursor:pointer}
+button:hover{background:#ffffff17}
+button.plein{background:var(--texte);border-color:transparent;color:#121212;font-weight:600}
+button.plein:hover{background:#fff}
+button.danger{border-color:#f0606f66;color:var(--rouge)}
+.alerte{color:var(--alerte)}
+
+/* mire de connexion */
+body.mire{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px 16px;
+  background:radial-gradient(ellipse at 25% 15%,#e7b46a1c,transparent 50%),radial-gradient(ellipse at 80% 85%,#d9785f14,transparent 50%),var(--fond)}
+.mire form{width:min(370px,100%);background:var(--panneau);border:1px solid var(--ligne);border-radius:18px;padding:34px 30px 26px;box-shadow:0 30px 80px #000b}
+.mire .logo{margin-bottom:28px}
+.mire label{display:block;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.14em;color:var(--pale);margin:16px 0 7px}
+.mire input{padding:12px 14px}
+.mire button{width:100%;height:46px;margin-top:26px;font-size:15px}
+.mire .alerte{min-height:20px;margin:14px 0 0;text-align:center}
+.mire small{display:block;text-align:center;color:var(--pale);margin-top:4px;font-size:12.5px}
+
+/* tableau de bord */
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 22px;border-bottom:1px solid var(--ligne)}
+header .logo{font-size:21px}
+header .disque{width:26px;height:26px}
+header form{display:flex;align-items:center;gap:14px;color:var(--pale)}
+main{max-width:980px;margin:0 auto;padding:34px 22px 64px}
+h1{font:600 40px/1.1 var(--serif);margin:0 0 8px;letter-spacing:-.015em}
+h2{font:600 22px/1.2 var(--serif);margin:0;letter-spacing:-.01em}
+.sous{color:var(--doux);margin:0 0 24px}
+.legende{display:flex;flex-wrap:wrap;gap:8px 22px;margin:0 0 22px;padding:0;list-style:none;color:var(--doux)}
+.pastille{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;background:currentColor;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 18%,transparent)}
+.actif{color:var(--vert)}
+.degrade{color:var(--orange)}
+.desactive{color:var(--gris)}
+.injoignable{color:var(--rouge)}
+article{display:flex;flex-wrap:wrap;align-items:center;gap:14px 26px;background:var(--panneau);border:1px solid var(--ligne);border-radius:14px;padding:18px 22px;margin-bottom:14px}
+.identite{flex:1 1 280px;min-width:0}
+.identite p{margin:4px 0 0;color:var(--pale);overflow-wrap:anywhere}
+.etat{flex:0 0 150px;font-weight:600}
+.etat small{display:block;color:var(--pale);font-weight:400;margin:2px 0 0 19px}
+.actions{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px}
+details{flex:1 0 100%}
+summary{cursor:pointer;color:var(--pale);font-size:13px}
+summary:hover{color:var(--rouge)}
+details form{display:flex;gap:8px;margin-top:10px;max-width:420px}
+.note{color:var(--pale);font-size:13px;margin-top:26px}

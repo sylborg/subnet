@@ -2788,7 +2788,6 @@ name = "subnet"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "clap",
  "hex",
  "hmac 0.12.1",
