@@ -85,14 +85,17 @@ pub struct IndexEntry {
 
 /// Métadonnées optionnelles de la spec, reprises du membre telles quelles :
 /// ordre des morceaux dans un album (`discNumber`, `track`), `duration`
-/// (secondes, morceau ou album) et `created` (date d'ajout d'un album,
-/// ISO 8601, tri `newest` de `getAlbumList2`).
+/// (secondes, morceau ou album), `created` (date d'ajout d'un album,
+/// ISO 8601, tri `newest` de `getAlbumList2`) et `cover_art`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaInfo {
     pub track: Option<i64>,
     pub disc: Option<i64>,
     pub duration: Option<i64>,
     pub created: Option<String>,
+    /// `coverArt` annoncé par le membre. Opaque : il ne se déduit pas de l'id
+    /// (chez Subsonic, `getCoverArt?id=5` désigne le média 5, pas l'artiste 5).
+    pub cover_art: Option<String>,
 }
 
 impl IndexEntry {

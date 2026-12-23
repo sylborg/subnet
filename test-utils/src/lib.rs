@@ -80,6 +80,9 @@ pub struct StubState {
     /// Comme Subsonic : `getAlbumList2` refuse `highest`, et les ids de
     /// `getAlbumList` sont ceux des dossiers.
     pub folder_ratings: AtomicBool,
+    /// Comme Subsonic : les `coverArt` annoncés diffèrent des ids, et
+    /// `getCoverArt` n'accepte qu'eux (un id y désigne un autre média).
+    pub opaque_cover_ids: AtomicBool,
     /// Écoutes et notes par compte (`apiKey`) : (album, écoutes, note).
     annotations: Mutex<HashMap<String, Vec<Annotation>>>,
     /// État utilisateur simulé : ce qu'un vrai membre stockerait.
@@ -157,6 +160,7 @@ impl StubState {
             accepted_api_keys: Mutex::new(HashSet::new()),
             user_calls: Mutex::new(Vec::new()),
             folder_ratings: AtomicBool::new(false),
+            opaque_cover_ids: AtomicBool::new(false),
             annotations: Mutex::new(HashMap::new()),
             user_state: Mutex::new(UserState::default()),
         }
@@ -234,6 +238,29 @@ impl StubState {
     /// le verrou un-scan-à-la fois par membre tient, issue #9).
     pub fn album_list2_max_in_flight(&self) -> usize {
         self.album_list2_max_in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Réécrit les `coverArt` d'une réponse ([`StubState::opaque_cover_ids`]) :
+    /// `cv-<id>`, et `cv-dir-<id>` pour les morceaux (pochette du dossier).
+    fn cover_ids(&self, value: &mut Value) {
+        if !self.opaque_cover_ids.load(Ordering::SeqCst) {
+            return;
+        }
+        match value {
+            Value::Object(map) => {
+                let dir = if map.contains_key("isDir") {
+                    "dir-"
+                } else {
+                    ""
+                };
+                if let Some(Value::String(cover)) = map.get_mut("coverArt") {
+                    *cover = format!("cv-{dir}{cover}");
+                }
+                map.values_mut().for_each(|v| self.cover_ids(v));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.cover_ids(v)),
+            _ => {}
+        }
     }
 
     fn record(&self, endpoint: &str) {
@@ -713,12 +740,14 @@ async fn get_artists(
             }
         }
     }
-    envelope_ok(json!({
+    let mut artists = json!({
         "artists": {
             "ignoredArticles": "The",
             "index": index
         }
-    }))
+    });
+    state.cover_ids(&mut artists);
+    envelope_ok(artists)
 }
 
 async fn get_artist(
@@ -763,6 +792,7 @@ async fn get_album(
         return failed(70, "album introuvable");
     };
     base["song"] = json!(songs);
+    state.cover_ids(&mut base);
     envelope_ok(json!({ "album": base }))
 }
 
@@ -811,7 +841,9 @@ async fn get_album_list2(
         .annotated_albums(key, list)
         .unwrap_or_else(|| state.albums());
     let (from, to) = paginate(&params, albums.len());
-    let resp = envelope_ok(json!({ "albumList2": { "album": albums[from..to] } }));
+    let mut page = json!({ "albumList2": { "album": albums[from..to] } });
+    state.cover_ids(&mut page);
+    let resp = envelope_ok(page);
     state.album_list2_in_flight.fetch_sub(1, Ordering::SeqCst);
     resp
 }
@@ -1023,7 +1055,13 @@ async fn cover_art_impl(state: Arc<StubState>, params: HashMap<String, String>) 
     if let Some(e) = gate(&state, "getCoverArt", &params).await {
         return e;
     }
-    let id = params.get("id").cloned().unwrap_or_default();
+    let mut id = params.get("id").cloned().unwrap_or_default();
+    if state.opaque_cover_ids.load(Ordering::SeqCst) {
+        let Some(cover) = id.strip_prefix("cv-") else {
+            return failed(70, "pas de cover");
+        };
+        id = cover.strip_prefix("dir-").unwrap_or(cover).to_string();
+    }
     let known = state.albums().iter().any(|a| a["id"] == id)
         || state.all_songs().iter().any(|s| s["id"] == id)
         || id == "ar-1"

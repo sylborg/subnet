@@ -307,6 +307,7 @@ mod tests {
             disc: Set(None),
             duration: Set(None),
             created: Set(None),
+            cover_art: Set(None),
             title_norm: Set("titre".into()),
             artist_norm: Set("artiste".into()),
             scan_id: Set("scan-x".into()),

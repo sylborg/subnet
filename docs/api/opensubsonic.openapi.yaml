@@ -759,8 +759,8 @@ paths:
           src/stream/relay.rs ; src/client/mod.rs:496-504
         - **Image par défaut d'un membre** : un membre sans pochette sert
           souvent son image par défaut en `200`. La facade la reconnaît par
-          son contenu (mêmes octets pour au moins 3 ids distincts d'un même
-          membre et d'une même taille) et répond `404` au lieu de la relayer,
+          son contenu (mêmes octets pour au moins 3 albums distincts d'un même
+          membre et d'une même taille ; les artistes ne comptent pas, hors index chaque id compte) et répond `404` au lieu de la relayer,
           pour que le client affiche son repli. Apprentissage en mémoire :
           les premiers ids vus avant la détection sont servis une fois.
           source: src/facade/router.rs:795-802 ; src/stream/cover_cache.rs:17-27,63-92
@@ -1982,7 +1982,7 @@ components:
       description: "Critère `type` de `getAlbumList2`. source: src/client/models.rs:57-105"
     ArtistID3:
       type: object
-      description: "Artiste (socle, champs lus par le client). Facade : seulement `id`, `name`, `coverArt` (= id), `albumCount` (getArtist), `year`, `musicBrainzId`, IDs composés. source: src/client/models.rs:44-58 ; src/facade/from_index.rs:42-56"
+      description: "Artiste (socle, champs lus par le client). Facade : seulement `id`, `name`, `coverArt` (celui du membre, omis s'il n'en annonce pas), `albumCount` (getArtist), `year`, `musicBrainzId`, IDs composés. source: src/client/models.rs:44-58 ; src/facade/from_index.rs:42-56"
       required: [id, name]
       properties:
         id: { type: string }
@@ -1993,7 +1993,7 @@ components:
         starred: { type: string, nullable: true }
     AlbumID3:
       type: object
-      description: "Album (socle, champs lus par le client). Facade : seulement `id`, `name`, `artist`, `coverArt` (= id), `artistId`, `year`, `musicBrainzId` (+ `songCount` dans getAlbum), IDs composés. source: src/client/models.rs:116-143 ; src/facade/from_index.rs:58-77"
+      description: "Album (socle, champs lus par le client). Facade : seulement `id`, `name`, `artist`, `coverArt` (celui du membre, omis s'il n'en annonce pas), `artistId`, `year`, `musicBrainzId` (+ `songCount` dans getAlbum), IDs composés. source: src/client/models.rs:116-143 ; src/facade/from_index.rs:58-77"
       required: [id, name]
       properties:
         id: { type: string }
@@ -2009,7 +2009,7 @@ components:
         starred: { type: string, nullable: true }
     Child:
       type: object
-      description: "Morceau (`Child`/`Song`, socle, champs lus par le client). Facade : seulement `id`, `isDir: false`, `title`, `album`, `artist`, `parent`/`albumId`/`coverArt` (= album), `year`, `musicBrainzId`, IDs composés. source: src/client/models.rs:173-215 ; src/facade/from_index.rs:101-119"
+      description: "Morceau (`Child`/`Song`, socle, champs lus par le client). Facade : seulement `id`, `isDir: false`, `title`, `album`, `artist`, `parent`/`albumId` (= album), `coverArt` (celui du membre, omis s'il n'en annonce pas), `year`, `musicBrainzId`, IDs composés. source: src/client/models.rs:173-215 ; src/facade/from_index.rs:101-119"
       required: [id, title]
       properties:
         id: { type: string }

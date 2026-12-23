@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::app::AppState;
 use crate::client::models::AlbumListType;
 use crate::config::SharedList;
-use crate::domain::{ComposedId, MemberId};
+use crate::domain::{ComposedId, LocalId, MemberId};
 use crate::error::{Error, FailedRequest, Result};
 use crate::identity::HubUser;
 use crate::index::model::{EntryKind, IndexEntry, ScanStatus};
@@ -859,7 +859,7 @@ async fn cover_art_id(
     // le membre propriétaire si l'id est hors index ou si tous les membres
     // du groupe sont down. La disponibilité finale est du ressort du routeur
     // de flux : un membre down n'est pas rejeté ici (503), le relais est tenté.
-    let target = pick_target(&state, &composed, EntryKind::Album).await;
+    let (target, voter) = pick_cover(&state, &composed).await;
     // v1 : relais uniquement (issue #58 / SEC-N5), comme pour le flux.
     // L'utilisateur authentifié (`auth`) n'est pas transmis au membre : le
     // relais s'authentifie avec le compte de service.
@@ -884,7 +884,7 @@ async fn cover_art_id(
     // client doit recevoir un 404 pour afficher son repli (artiste, album).
     if state
         .covers
-        .is_placeholder(&key, &target.member.to_string(), &bytes)
+        .is_placeholder(&key, &target.member.to_string(), voter.as_deref(), &bytes)
     {
         return Err(Error::DataNotFound(format!("pas de pochette pour '{id}'")));
     }
@@ -895,6 +895,39 @@ async fn cover_art_id(
     };
     state.covers.put(key, cover.clone());
     Ok(cover_response(cover))
+}
+
+/// Pochette à relayer pour `requested`, et l'album au nom duquel elle compte
+/// dans la détection de l'image par défaut (`None` : un artiste ne compte pas,
+/// sa pochette est souvent celle d'un de ses albums). Comme le flux, la
+/// pochette vient de l'occurrence représentative du groupe ; hors index, l'id
+/// est relayé tel quel.
+async fn pick_cover(state: &AppState, requested: &ComposedId) -> (ComposedId, Option<String>) {
+    let Ok(Some(entry)) = state.store.find_by_cover_art(requested).await else {
+        return (requested.clone(), Some(requested.to_string()));
+    };
+    let voter = (entry.kind != EntryKind::Artist).then(|| entry.album.to_lowercase());
+    let occurrences = state
+        .query
+        .occurrences_of(&entry.composed_id(), entry.kind)
+        .await
+        .unwrap_or_default();
+    let target = state
+        .query
+        .pick_source(occurrences)
+        .await
+        .filter(|rep| rep.member != requested.member)
+        .and_then(|rep| {
+            // Membre sans `coverArt` des deux côtés : l'id est la seule poignée.
+            let cover = rep
+                .media
+                .cover_art
+                .map(LocalId)
+                .or_else(|| entry.media.cover_art.is_none().then_some(rep.local_id))?;
+            Some(ComposedId::new(rep.member, cover))
+        })
+        .unwrap_or_else(|| requested.clone());
+    (target, voter)
 }
 
 fn cover_response(cover: Cover) -> Response {

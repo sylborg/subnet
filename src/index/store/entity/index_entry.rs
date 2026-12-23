@@ -46,6 +46,8 @@ pub struct Model {
     pub disc: Option<i64>,
     pub duration: Option<i64>,
     pub created: Option<String>,
+    /// `coverArt` du membre (m0012).
+    pub cover_art: Option<String>,
     pub title_norm: String,
     pub artist_norm: String,
     pub scan_id: String,
