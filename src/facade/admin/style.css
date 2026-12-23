@@ -57,3 +57,5 @@ summary{cursor:pointer;color:var(--pale);font-size:13px}
 summary:hover{color:var(--rouge)}
 details form{display:flex;gap:8px;margin-top:10px;max-width:420px}
 .note{color:var(--pale);font-size:13px;margin-top:26px}
+article.rattachee{position:relative;border:2px solid var(--vert);margin-top:24px}
+.legende-cadre{position:absolute;top:-10px;left:16px;margin:0;padding:0 8px;background:var(--fond);color:var(--vert);font-size:12px;line-height:18px;border-radius:6px}

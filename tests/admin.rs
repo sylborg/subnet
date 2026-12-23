@@ -115,7 +115,7 @@ async fn sans_session_la_mire_ne_montre_aucune_bibliotheque() {
     let (url, _, _) = hub("mire", |_| {}).await;
     let page = show(&url, "").await;
     assert!(page.contains("action=\"/admin/connexion\""), "{page}");
-    assert!(!page.contains("<article>"), "{page}");
+    assert!(!page.contains("<article"), "{page}");
 }
 
 #[tokio::test]
@@ -141,7 +141,7 @@ async fn la_connexion_pose_un_cookie_protege() {
 async fn la_deconnexion_ferme_la_session() {
     let (url, _, _) = hub("sortie", |_| {}).await;
     let cookie = session(&url).await;
-    assert!(show(&url, &cookie).await.contains("<article>"));
+    assert!(show(&url, &cookie).await.contains("<article"));
 
     http_no_redirect()
         .post(format!("{url}/admin/deconnexion"))
@@ -150,7 +150,7 @@ async fn la_deconnexion_ferme_la_session() {
         .send()
         .await
         .unwrap();
-    assert!(!show(&url, &cookie).await.contains("<article>"));
+    assert!(!show(&url, &cookie).await.contains("<article"));
 }
 
 #[tokio::test]
@@ -292,9 +292,22 @@ async fn chaque_bibliotheque_montre_ses_utilisateurs_rattaches() {
 
     let page = show(&url, &session(&url).await).await;
 
-    let (a, b) = page.split_once("<h2>b</h2>").expect("carte b");
-    assert!(!a.contains("Rattachement :"), "{a}");
-    assert!(b.contains("Rattachement : alice (compte al&lt;ice)"), "{b}");
+    let cards: Vec<&str> = page.split("<article").skip(1).collect();
+    let card = |id: &str| {
+        let title = format!("<h2>{id}</h2>");
+        *cards.iter().find(|c| c.contains(&title)).expect("carte")
+    };
+    assert!(!card("a").contains("rattach"), "{}", card("a"));
+    assert!(
+        card("b").starts_with(" class=\"rattachee\""),
+        "{}",
+        card("b")
+    );
+    assert!(
+        card("b").contains("Bibliothèque de rattachement de alice (compte al&lt;ice)"),
+        "{}",
+        card("b")
+    );
     assert!(!page.contains(STUB_PASSWORD), "le credential ne sort pas");
 }
 
