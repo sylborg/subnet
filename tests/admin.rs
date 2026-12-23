@@ -281,6 +281,24 @@ async fn la_derniere_bibliotheque_active_est_protegee() {
 }
 
 #[tokio::test]
+async fn chaque_bibliotheque_montre_ses_utilisateurs_rattaches() {
+    std::env::set_var("SUBNET_TEST_ADMIN_ATTACHED", STUB_PASSWORD);
+    let (url, _, _) = hub("affichage", |c| {
+        c.users[0].home_member = Some("b".into());
+        c.users[0].home_user = Some("al<ice".into());
+        c.users[0].home_credential = Some(pure_credential("SUBNET_TEST_ADMIN_ATTACHED"));
+    })
+    .await;
+
+    let page = show(&url, &session(&url).await).await;
+
+    let (a, b) = page.split_once("<h2>b</h2>").expect("carte b");
+    assert!(!a.contains("Rattachement :"), "{a}");
+    assert!(b.contains("Rattachement : alice (compte al&lt;ice)"), "{b}");
+    assert!(!page.contains(STUB_PASSWORD), "le credential ne sort pas");
+}
+
+#[tokio::test]
 async fn la_bibliotheque_de_rattachement_est_protegee() {
     std::env::set_var("SUBNET_TEST_ADMIN_HOME", STUB_PASSWORD);
     let (url, state, _) = hub("rattachement", |c| {
