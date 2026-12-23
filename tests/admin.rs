@@ -181,7 +181,7 @@ async fn action_venue_d_un_autre_site_refusee() {
     assert!(count(&state, "b").await > 0);
 }
 
-/// Pastille de chaque état : vert, orange (Subsonic de base), rouge.
+/// Pastille de chaque état : orange (Subsonic de base), grise (désactivée).
 #[tokio::test]
 async fn la_pastille_suit_l_etat_de_la_bibliotheque() {
     let (url, state, _) = hub("pastilles", |_| {}).await;

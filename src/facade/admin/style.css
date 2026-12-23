@@ -2,7 +2,7 @@
 @font-face{font-family:"Inter";font-weight:400 700;font-display:swap;src:url(/admin/polices/inter.woff2) format("woff2")}
 @font-face{font-family:"Fraunces";font-weight:400 700;font-display:swap;src:url(/admin/polices/fraunces.woff2) format("woff2")}
 :root{--fond:#0c0c0e;--panneau:#131316;--carte:#1a1a1e;--texte:#efece6;--doux:#a7a39d;--pale:#6f6b66;
-  --accent:#e7b46a;--alerte:#eaa08c;--vert:#6fcf8f;--orange:#f0a04b;--rouge:#f0606f;
+  --accent:#e7b46a;--alerte:#eaa08c;--vert:#6fcf8f;--orange:#f0a04b;--rouge:#f0606f;--gris:#8b8884;
   --ligne:#ffffff14;--ligne-forte:#ffffff26;--serif:"Fraunces",Georgia,serif}
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%;background:var(--fond);color:var(--texte);font:14.5px/1.5 "Inter",system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
@@ -44,10 +44,8 @@ h2{font:600 22px/1.2 var(--serif);margin:0;letter-spacing:-.01em}
 .pastille{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;background:currentColor;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 18%,transparent)}
 .actif{color:var(--vert)}
 .degrade{color:var(--orange)}
-.desactive{color:var(--rouge)}
-/* injoignable : rouge, en anneau pour la distinguer d'une désactivation */
+.desactive{color:var(--gris)}
 .injoignable{color:var(--rouge)}
-.injoignable .pastille{background:none;border:3px solid currentColor}
 article{display:flex;flex-wrap:wrap;align-items:center;gap:14px 26px;background:var(--panneau);border:1px solid var(--ligne);border-radius:14px;padding:18px 22px;margin-bottom:14px}
 .identite{flex:1 1 280px;min-width:0}
 .identite p{margin:4px 0 0;color:var(--pale);overflow-wrap:anywhere}

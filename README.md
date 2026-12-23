@@ -196,7 +196,7 @@ La connexion se fait par une page dédiée ; la session dure 8 h et un redémarr
 la ferme. N'exposer `/admin` qu'en HTTPS : le mot de passe transite dans le
 formulaire et le cookie est `Secure`. Une pastille donne l'état de chaque
 bibliothèque : verte (active), orange (dégradée : Subsonic sans extensions
-OpenSubsonic), rouge (désactivée), anneau rouge (injoignable).
+OpenSubsonic), grise (désactivée), rouge (injoignable).
 <!-- source: src/facade/admin.rs, src/admin.rs, src/config.rs -->
 
 ## Rapatrier un album
