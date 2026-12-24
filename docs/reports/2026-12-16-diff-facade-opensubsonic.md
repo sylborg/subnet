@@ -2,7 +2,7 @@
 
 État des lieux au **2026-12-24** (`main`, commit `b5e7002`), face à la spec au
 commit `916f080` (2026-12-21) : **45 endpoints servis sur 87**, 42 absents.
-Référencé depuis `docs/api/opensubsonic.openapi.yaml` (info.description).
+Référencé depuis `../api/subnet.openapi.yaml` (info.description).
 
 ## Méthode et sources
 
@@ -12,7 +12,7 @@ Référencé depuis `docs/api/opensubsonic.openapi.yaml` (info.description).
   rattachement, ADR 0005).
 - **Spec de référence** : OpenSubsonic — <https://opensubsonic.netlify.app/docs/endpoints/>
   et schéma OpenAPI officiel <https://opensubsonic.netlify.app/docs/openapi/>.
-- Le document `docs/api/opensubsonic.openapi.yaml` documente en détail chaque
+- Le document `../api/subnet.openapi.yaml` documente en détail chaque
   endpoint **exposé ou consommé** ; ce rapport liste le **complément** (ce que
   la spec prévoit et que le Hub ne sert pas en v1) et les écarts de conformité.
 - Les écarts marqués *(exécuté)* ont été constatés en appelant un Hub de test
