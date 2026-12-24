@@ -46,7 +46,8 @@ Gonic, Airsonic-Advanced, ou un Subsonic « pur » existant :
 2. Copier `config.example.toml` en `config.toml` (gitignoré) et renseigner :
    - au moins un `[[users]]` (utilisateur du Hub : `password` pour l'auth
      token legacy `u`/`s`/`t`, ou `api_key` OpenSubsonic) — la facade exige une
-     authentification valide sur **tous** les `/rest/*` (sinon 401, code 40) ;
+     authentification valide sur tous les `/rest/*` (sinon 401, code 40), sauf
+     `getOpenSubsonicExtensions`, public selon la spec ;
    - `manifest_hmac_secret` : secret HMAC (≥ 16 octets hex, `openssl rand -hex 32`)
      pour signer/vérifier le manifeste de cluster.
    <!-- source: config.example.toml -->

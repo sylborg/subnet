@@ -71,7 +71,7 @@ signé (HMAC) avant déploiement : `subnet manifest sign/verify`
   `tests/b1_manifest.rs` (`credentials_resolus_depuis_env_et_jamais_loggues`),
   `tests/e3_comptes_service.rs`.
 - L'authentification facade accepte `apiKey` ou legacy `u`+`s`/`t` ou
-  `u`+`p` (hex, préfixe `enc:`) — `src/identity/mod.rs:104-131` — mais seul
+  `u`+`p` (en clair, ou hex préfixé `enc:`) — `src/identity/mod.rs:194-227` — mais seul
   le compte de service part vers les membres.
 
 ## Credential délégué par utilisateur — bibliothèque de rattachement (issue #76 / E5)

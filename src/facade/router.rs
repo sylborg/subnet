@@ -4,9 +4,10 @@
 //! sains (proxy + réécriture des IDs en IDs composés, cf. [`super::proxy`]) ;
 //! `stream`/`download`/`getCoverArt` passent par le routeur de flux (relais via le Hub en v1, issue #58).
 //!
-//! **Authentification** (issue #35) : toutes les routes `/rest/*` exigent un
-//! client authentifié (apiKey ou token legacy `u`/`s`/`t`, vérifié par
-//! [`crate::identity::IdentityManager`]) — middleware [`require_auth`].
+//! **Authentification** (issue #35) : les routes `/rest/*` exigent un client
+//! authentifié (apiKey, token legacy `u`/`s`/`t` ou `u`/`p`, vérifié par
+//! [`crate::identity::IdentityManager`]) — middleware [`require_auth`]. Seule
+//! exception, imposée par la spec : `getOpenSubsonicExtensions`.
 
 use std::collections::HashMap;
 
@@ -22,7 +23,7 @@ use rand_core::RngCore;
 use serde_json::{json, Value};
 
 use crate::app::AppState;
-use crate::client::models::AlbumListType;
+use crate::client::models::{AlbumListType, OpenSubsonicExtension};
 use crate::config::SharedList;
 use crate::domain::{ComposedId, LocalId, MemberId};
 use crate::error::{Error, FailedRequest, Result};
@@ -42,23 +43,15 @@ use super::subsonic;
 use super::xml;
 
 pub fn router(state: AppState) -> Router {
-    // Toutes les routes `/rest/*` passent par le middleware d'authentification
-    // (issue #35) : aucun endpoint de la facade n'est servi sans credentials
-    // valides. `/notify` (fédération inter-serveurs, issue #8) est hors de ce
-    // périmètre mais a sa propre authentification (token du manifeste).
+    // Les routes `/rest/*` passent par le middleware d'authentification (issue
+    // #35) : aucun endpoint de la facade n'est servi sans credentials valides,
+    // sauf `getOpenSubsonicExtensions`. `/notify` (fédération, issue #8) est
+    // hors de ce périmètre mais a sa propre auth (token du manifeste).
     let api = home_routes(Router::new())
         .route("/rest/ping", rest(ping))
         .route("/rest/ping.view", rest(ping))
         .route("/rest/getLicense", rest(get_license))
         .route("/rest/getLicense.view", rest(get_license))
-        .route(
-            "/rest/getOpenSubsonicExtensions",
-            rest(open_subsonic_extensions),
-        )
-        .route(
-            "/rest/getOpenSubsonicExtensions.view",
-            rest(open_subsonic_extensions),
-        )
         // Navigation par dossiers et recherche historique (clients sans ID3).
         .route("/rest/getIndexes", rest(get_indexes))
         .route("/rest/getIndexes.view", rest(get_indexes))
@@ -85,6 +78,7 @@ pub fn router(state: AppState) -> Router {
         .route("/rest/stream/{id}", rest(stream_by_id))
         .route("/rest/stream.view/{id}", rest(stream_by_id))
         // `download` : le fichier d'origine (les clients appellent `download.view`).
+        .route("/rest/download", rest(download))
         .route("/rest/download/{id}", rest(download_by_id))
         .route("/rest/download.view", rest(download))
         .route("/rest/download.view/{id}", rest(download_by_id))
@@ -142,6 +136,16 @@ pub fn router(state: AppState) -> Router {
                 .layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // Seul endpoint public, exigé par la spec OpenSubsonic : déclaré après
+        // `route_layer`, il échappe à require_auth.
+        .route(
+            "/rest/getOpenSubsonicExtensions",
+            rest(open_subsonic_extensions),
+        )
+        .route(
+            "/rest/getOpenSubsonicExtensions.view",
+            rest(open_subsonic_extensions),
+        )
         // Ids numériques (ADR 0007) : au plus près des handlers, sur le JSON.
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -195,7 +199,7 @@ async fn log_refusals(req: Request, next: Next) -> Response {
 }
 
 /// Route `/rest/*` : GET, ou POST pour l'extension OpenSubsonic `formPost`
-/// (ré-annoncée par la facade dès qu'un membre sain l'annonce).
+/// (toujours annoncée par la facade, qui la sert elle-même).
 fn rest<H, T>(handler: H) -> MethodRouter<AppState>
 where
     H: Handler<T, AppState>,
@@ -324,11 +328,8 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-async fn ping(State(_state): State<AppState>) -> Json<Value> {
-    Json(subsonic::ok(json!({
-        "serverVersion": env!("CARGO_PKG_VERSION"),
-        "openSubsonic": true
-    })))
+async fn ping() -> Json<Value> {
+    Json(subsonic::ok(json!({})))
 }
 
 /// `getLicense` : pseudo-endpoint système servi **localement** par le Hub
@@ -349,11 +350,25 @@ async fn rest_unknown() -> Response {
     Error::NotImplemented("endpoint non exposé par la facade du Hub (v1)").into_response()
 }
 
-/// Capacités agrégées des membres sains. Si aucun membre n'annonce
-/// d'extension (Subsonic pur), la liste est vide : la facade se comporte
-/// comme un serveur Subsonic noyau 1.13+ (dégradation propre, invariant §4).
+/// Extensions servies par le Hub lui-même, quels que soient les membres.
+const HUB_EXTENSIONS: [&str; 2] = ["apiKeyAuthentication", "formPost"];
+
+/// Extensions que la facade relaie : annoncées seulement si un membre sain les
+/// couvre (`transcodeOffset` : `timeOffset` transmis par `stream`).
+const RELAYED_EXTENSIONS: [&str; 2] = ["songLyrics", "transcodeOffset"];
+
+/// Extensions réellement servies par la facade. Une extension de membre que la
+/// facade ne relaie pas (`transcoding`…) n'est pas annoncée (invariant §4).
 async fn open_subsonic_extensions(State(state): State<AppState>) -> Json<Value> {
-    let extensions = state.registry.capabilities().await;
+    let relayed = state.registry.capabilities().await.into_iter();
+    let extensions: Vec<OpenSubsonicExtension> = HUB_EXTENSIONS
+        .map(|name| OpenSubsonicExtension {
+            name: name.into(),
+            versions: vec![1],
+        })
+        .into_iter()
+        .chain(relayed.filter(|e| RELAYED_EXTENSIONS.contains(&e.name.as_str())))
+        .collect();
     Json(subsonic::ok(
         json!({ "openSubsonicExtensions": extensions }),
     ))

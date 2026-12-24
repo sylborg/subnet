@@ -283,7 +283,7 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     .await;
     assert_eq!(body["subsonic-response"]["status"], "ok");
 
-    // getOpenSubsonicExtensions : liste vide (aucune extension côté membre).
+    // getOpenSubsonicExtensions : celles du Hub seules (aucune côté membre).
     let body = get_json(
         &http,
         &format!("{hub}/rest/getOpenSubsonicExtensions.view?v=1.16.1&c=test&f=json&{auth}"),
@@ -291,8 +291,8 @@ async fn facade_serves_subsonic_member_with_composed_ids() {
     .await;
     assert_eq!(
         body["subsonic-response"]["openSubsonicExtensions"],
-        json!([]),
-        "Subsonic pur → facade n'annonce aucune extension"
+        common::hub_extensions(),
+        "Subsonic pur → aucune extension de membre annoncée"
     );
 
     // search3 : résultats du membre, id composé `nas.so-1`, MBID conservé quand présent.

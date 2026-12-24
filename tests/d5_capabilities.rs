@@ -8,12 +8,12 @@
 //! apiKeyAuthentication, formPost) et `pur` (stub Subsonic pur, rôle du
 //! serveur hétérogène type Gonic sans annonce — noyau 1.13+ seul).
 //!
-//! - les deux up : `getOpenSubsonicExtensions` = union (songLyrics présent),
+//! - les deux up : `getOpenSubsonicExtensions` annonce songLyrics,
 //!   `getLyricsBySongId` servie (proxy vers `open`), endpoints noyau OK ;
-//! - `open` down : plus aucune extension annoncée, `getLyricsBySongId` → 501/code 0
+//! - `open` down : plus aucune extension de membre annoncée, `getLyricsBySongId` → 501/code 0
 //!   propre et **aucun appel** getLyricsBySongId vers `pur`, endpoints noyau
 //!   toujours servis (dégradation propre) ;
-//! - cluster 100% Subsonic pur : extensions vides, `getLyricsBySongId` 501,
+//! - cluster 100% Subsonic pur : extensions du Hub seules, `getLyricsBySongId` 501,
 //!   noyau toujours servi.
 
 mod common;
@@ -41,8 +41,8 @@ fn extensions(body: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// Matrice, les deux membres up : la facade annonce l'union des extensions
-/// des membres sains (songLyrics, transcoding, apiKeyAuthentication, formPost) ;
+/// Matrice, les deux membres up : la facade annonce ses extensions et celles
+/// des membres sains qu'elle relaie (songLyrics) ;
 /// `getLyricsBySongId` est servie (proxy vers `open`) ; les endpoints noyau
 /// (search3, getArtists, getCoverArt) répondent ok.
 #[tokio::test]
@@ -51,15 +51,10 @@ async fn matrice_extensions_union_des_membres_sains_et_songlyrics_servie() {
         common::hub_open_pur_scanned(ENV_OPEN, ENV_PUR, Transport::Relay, "d5").await;
     let http = http_no_redirect();
 
-    // getOpenSubsonicExtensions = union des membres sains.
+    // Extensions du Hub + extensions relayées des membres sains.
     let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
     let exts = extensions(&body);
-    for attendu in [
-        "songLyrics",
-        "transcoding",
-        "apiKeyAuthentication",
-        "formPost",
-    ] {
+    for attendu in ["songLyrics", "apiKeyAuthentication", "formPost"] {
         assert!(
             exts.contains(&attendu.to_string()),
             "{attendu} annoncé: {exts:?}"
@@ -118,12 +113,12 @@ async fn matrice_open_down_plus_d_extensions_et_songlyrics_501_propre() {
     state.registry.refresh_health(&state.store).await;
     let calls_pur_avant = stub_pur.called_endpoints().len();
 
-    // Plus aucune extension annoncée (pur seul, Subsonic pur).
+    // Plus aucune extension de membre annoncée (pur seul, Subsonic pur).
     let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
     assert_eq!(
         body["subsonic-response"]["openSubsonicExtensions"],
-        serde_json::json!([]),
-        "open down → plus d'extensions annoncées"
+        common::hub_extensions(),
+        "open down → plus d'extensions de membre annoncées"
     );
 
     // getLyricsBySongId non couverte → 501/code 0 propre.
@@ -193,7 +188,7 @@ async fn matrice_repli_membre_couvrant_down_songlyrics_servie_par_l_autre() {
     assert_eq!(body["subsonic-response"]["status"], "ok");
 }
 
-/// Cluster 100% Subsonic pur (rôle Gonic sans annonce) : extensions vides,
+/// Cluster 100% Subsonic pur (rôle Gonic sans annonce) : extensions du Hub seules,
 /// getLyricsBySongId 501 propre, noyau servi.
 #[tokio::test]
 async fn matrice_cluster_pur_uniquement_noyau_seul() {
@@ -205,7 +200,7 @@ async fn matrice_cluster_pur_uniquement_noyau_seul() {
     let body = get_json(&http, &rest(&hub, "getOpenSubsonicExtensions", "")).await;
     assert_eq!(
         body["subsonic-response"]["openSubsonicExtensions"],
-        serde_json::json!([])
+        common::hub_extensions()
     );
 
     let (status, body) =

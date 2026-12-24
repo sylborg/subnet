@@ -104,7 +104,7 @@ paths:
       x-source: "src/facade/router.rs:45-46,305-310"
       responses:
         "200":
-          description: "Enveloppe `ok` avec `serverVersion` et `openSubsonic: true`."
+          description: "Enveloppe `ok` sans autre contenu."
           content:
             application/json:
               schema:
@@ -113,6 +113,7 @@ paths:
                 subsonic-response:
                   status: ok
                   version: "1.16.1"
+                  type: subnet
                   serverVersion: 0.1.0
                   openSubsonic: true
         "401":
@@ -126,7 +127,7 @@ paths:
       x-source: "src/facade/router.rs:46,305-310 ; src/client/mod.rs:386-388"
       responses:
         "200":
-          description: Enveloppe `ok` (payload vide côté client, `serverVersion` + `openSubsonic` côté facade).
+          description: Enveloppe `ok` (sans autre contenu).
           content:
             application/json:
               schema:
@@ -152,6 +153,9 @@ paths:
                 subsonic-response:
                   status: ok
                   version: "1.16.1"
+                  type: subnet
+                  serverVersion: 0.1.0
+                  openSubsonic: true
                   license:
                     valid: true
         "401":
@@ -160,15 +164,19 @@ paths:
     get:
       tags: [Facade Hub]
       operationId: facadeGetOpenSubsonicExtensions
-      summary: Capacités OpenSubsonic agrégées du cluster (découverte des extensions supportées).
+      summary: Extensions OpenSubsonic servies par la facade (accès public).
       description: |-
-        Union des extensions annoncées par les membres **disponibles**
-        (`up`/`degraded`), versions fusionnées et triées ; liste vide si aucun
-        membre n'en annonce (facade Subsonic noyau 1.13+). Forme `.view`
-        servie aussi.
-        source: src/facade/router.rs:49-56,330-338 ; src/registry/mod.rs:142-165
-      # source: src/facade/router.rs:49-56,330-338 ; src/registry/mod.rs:142-165
-      x-source: "src/facade/router.rs:49-56,330-338 ; src/registry/mod.rs:142-165"
+        Extensions servies par la facade : `apiKeyAuthentication` et
+        `formPost` toujours (servies par le Hub) ; `songLyrics` et
+        `transcodeOffset` si un membre **disponible** (`up`/`degraded`) les
+        annonce, versions fusionnées et triées. Une extension de membre que
+        la facade ne relaie pas (`transcoding`…) n'est pas annoncée.
+        **Public** : seul endpoint `/rest/*` sans authentification, comme
+        l'exige la spec. Forme `.view` servie aussi.
+        source: src/facade/router.rs:139-148,353-375 ; src/registry/mod.rs:156-177
+      # source: src/facade/router.rs:139-148,353-375 ; src/registry/mod.rs:156-177
+      x-source: "src/facade/router.rs:139-148,353-375 ; src/registry/mod.rs:156-177"
+      security: []
       responses:
         "200":
           description: Enveloppe `ok` avec `openSubsonicExtensions`.
@@ -180,18 +188,22 @@ paths:
                 subsonic-response:
                   status: ok
                   version: "1.16.1"
+                  type: subnet
+                  serverVersion: 0.1.0
+                  openSubsonic: true
                   openSubsonicExtensions:
                     - name: apiKeyAuthentication
                       versions: [1]
-        "401":
-          $ref: "#/components/responses/SubsonicError"
+                    - name: formPost
+                      versions: [1]
   /rest/getOpenSubsonicExtensions.view:
     get:
       tags: [Facade Hub, Socle OpenSubsonic]
       operationId: getOpenSubsonicExtensionsView
       summary: "Capacités (forme canonique `.view`). Facade : comme la forme sans `.view` ; membre : capacités annoncées."
-      # source: src/facade/router.rs:53-56,330-338 ; src/client/mod.rs:506-514
-      x-source: "src/facade/router.rs:53-56,330-338 ; src/client/mod.rs:506-514"
+      # source: src/facade/router.rs:145-148,353-375 ; src/client/mod.rs:506-514
+      x-source: "src/facade/router.rs:145-148,353-375 ; src/client/mod.rs:506-514"
+      security: []
       responses:
         "200":
           description: "Enveloppe `ok` avec `openSubsonicExtensions: [{name, versions[]}]`."
@@ -727,7 +739,8 @@ paths:
       description: |-
         Comme `stream`, avec `format=raw` imposé au membre et `maxBitRate`
         ignoré (aucun transcodage). Formes routées : `/rest/download/{id}`,
-        `/rest/download.view?id=…`, `/rest/download.view/{id}`.
+        `/rest/download?id=…`, `/rest/download.view?id=…`,
+        `/rest/download.view/{id}`.
         source: src/facade/router.rs:81-83
       # source: src/facade/router.rs:81-83
       x-source: "src/facade/router.rs:81-83"
@@ -1195,7 +1208,7 @@ paths:
     get:
       tags: [Facade Hub]
       operationId: facadeDownloadView
-      summary: Téléchargement du fichier d'origine, forme `.view` avec `?id=…` (`format=raw` imposé).
+      summary: Téléchargement du fichier d'origine, forme `.view` avec `?id=…` (`format=raw` imposé ; forme sans `.view` acceptée).
       # source: src/facade/router.rs:82,603-614
       x-source: "src/facade/router.rs:82,603-614"
       parameters:
@@ -1745,6 +1758,9 @@ paths:
                 subsonic-response:
                   status: ok
                   version: "1.16.1"
+                  type: subnet
+                  serverVersion: 0.1.0
+                  openSubsonic: true
                   notified: navidrome-maison
                   rescan: scheduled
         "400":
@@ -1775,9 +1791,10 @@ components:
       in: query
       name: p
       description: >-
-        **Facade uniquement** : auth legacy `u` + `p` (mot de passe
-        hex-encodé, préfixe `enc:` accepté, ex. Ultrasonic). Jamais émise par
-        le client Hub. source: src/identity/mod.rs:194-224
+        **Facade uniquement** : auth legacy `u` + `p` (mot de passe en
+        clair, ou hex-encodé avec le préfixe `enc:`, ex. Ultrasonic ;
+        l'hexadécimal sans préfixe reste toléré). Jamais émise par le client
+        Hub. source: src/identity/mod.rs:194-227
     subsonicBasic:
       type: http
       scheme: basic
@@ -1864,8 +1881,7 @@ components:
         rejetée par [`FormPostRejected`](#/components/responses/FormPostRejected).
         Un `POST` d'un autre type de contenu est traité sans lire le corps
         (seule la query string compte).
-        La facade n'annonce `formPost` dans `getOpenSubsonicExtensions` que si
-        un membre disponible l'annonce.
+        La facade annonce toujours `formPost` dans `getOpenSubsonicExtensions`.
         source: src/facade/router.rs:189-222 ; src/registry/mod.rs:142-163
       # source: src/facade/router.rs:189-222 ; src/registry/mod.rs:142-163
       x-source: "src/facade/router.rs:189-222 ; src/registry/mod.rs:142-163"
@@ -1893,6 +1909,9 @@ components:
             subsonic-response:
               status: failed
               version: "1.16.1"
+              type: subnet
+              serverVersion: 0.1.0
+              openSubsonic: true
               error:
                 code: 10
                 message: corps formPost illisible ou trop volumineux
@@ -1928,12 +1947,16 @@ components:
               example: "1.16.1"
             error:
               $ref: "#/components/schemas/SubsonicError"
+            type:
+              type: string
+              description: "Nom du serveur : `subnet` côté facade, même quand la réponse d'un membre est relayée. source: src/facade/subsonic.rs:21-30"
+              example: subnet
             serverVersion:
               type: string
-              description: "Renvoyé par `ping` (facade). source: src/facade/router.rs:305-310"
+              description: "Version du Hub, dans toute réponse de la facade. source: src/facade/subsonic.rs:21-30"
             openSubsonic:
               type: boolean
-              description: "`true` côté facade (`ping`). source: src/facade/router.rs:305-310"
+              description: "`true` dans toute réponse de la facade. source: src/facade/subsonic.rs:21-30"
             openSubsonicExtensions:
               type: array
               items:

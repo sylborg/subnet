@@ -1,6 +1,5 @@
-//! Extension OpenSubsonic `formPost` : la facade la ré-annonce dès qu'un
-//! membre sain l'annonce (union des capacités, cf. `d5_capabilities`), elle
-//! doit donc accepter un POST `application/x-www-form-urlencoded` dont les
+//! Extension OpenSubsonic `formPost` : la facade l'annonce toujours, elle doit
+//! donc accepter un POST `application/x-www-form-urlencoded` dont les
 //! paramètres (credentials compris) sont dans le corps — et y répondre
 //! exactement comme au GET équivalent (invariant §4 : une capacité annoncée
 //! est servie).

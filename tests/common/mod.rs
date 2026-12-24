@@ -580,3 +580,12 @@ pub async fn run_cli_env(
     .expect("timeout 30 s dépassé pour le binaire subnet")
     .expect("tâche spawn_blocking du binaire subnet")
 }
+
+/// `openSubsonicExtensions` annoncées sans aucune extension de membre : celles
+/// que le Hub sert lui-même.
+pub fn hub_extensions() -> Value {
+    serde_json::json!([
+        { "name": "apiKeyAuthentication", "versions": [1] },
+        { "name": "formPost", "versions": [1] },
+    ])
+}

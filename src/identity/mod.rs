@@ -185,8 +185,8 @@ impl IdentityManager {
     /// Authentifie un client de la facade à partir des paramètres de la
     /// requête : `apiKey` (extension OpenSubsonic) prioritaire, sinon legacy
     /// `u`/`s`/`t` avec `t = md5hex(password + s)`, sinon legacy `p` =
-    /// mot de passe hex-encodé (préfixe `enc:` accepté — ex. Ultrasonic
-    /// envoie `p=enc:<hex>`). Retourne l'utilisateur Hub si les credentials
+    /// mot de passe en clair ou hex-encodé (`enc:<hex>`, ex. Ultrasonic).
+    /// Retourne l'utilisateur Hub si les credentials
     /// sont valides, `None` sinon.
     ///
     /// Le `u` non authentifié ne sert jamais d'identité : sans vérification
@@ -201,17 +201,17 @@ impl IdentityManager {
         }
         let user = params.get("u")?;
         let auth = self.users.get(&HubUser(user.clone()))?;
-        // Legacy `p` : mot de passe hex-encodé, éventuellement préfixé "enc:"
-        // (certains clients, ex. Ultrasonic, envoient p=enc:<hex>).
+        // Legacy `p` : en clair, ou hex-encodé avec le préfixe "enc:" (ex.
+        // Ultrasonic). L'hexadécimal sans préfixe reste toléré.
         if let Some(p) = params.get("p").filter(|v| !v.is_empty()) {
-            let hex_str = p.strip_prefix("enc:").unwrap_or(p);
-            let decoded = hex::decode(hex_str)
+            let password = auth.password.as_deref()?;
+            let hex_str = p.strip_prefix("enc:");
+            let decoded = hex::decode(hex_str.unwrap_or(p))
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok());
-            if let (Some(given), Some(password)) = (decoded, auth.password.as_deref()) {
-                return ct_eq(&given, password).then(|| HubUser(user.clone()));
-            }
-            return None;
+            let valid = decoded.is_some_and(|given| ct_eq(&given, password))
+                || (hex_str.is_none() && ct_eq(p, password));
+            return valid.then(|| HubUser(user.clone()));
         }
         let salt = params.get("s")?;
         let token = params.get("t")?;
@@ -287,7 +287,7 @@ mod tests {
         let hex_pwd = hex::encode(TEST_PASSWORD);
         let p = params(&[("u", TEST_USER), ("p", &format!("enc:{hex_pwd}"))]);
         assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
-        // sans le préfixe enc: aussi accepté (spec legacy : p = hex)
+        // hex sans le préfixe enc: : toléré
         let p = params(&[("u", TEST_USER), ("p", &hex_pwd)]);
         assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
         // mauvais mot de passe hex -> None
@@ -296,6 +296,18 @@ mod tests {
         assert_eq!(m.authenticate(&p), None);
         // hex invalide -> None (pas de panic)
         let p = params(&[("u", TEST_USER), ("p", "enc:zz")]);
+        assert_eq!(m.authenticate(&p), None);
+    }
+
+    #[test]
+    fn auth_param_p_en_clair() {
+        let m = manager();
+        let p = params(&[("u", TEST_USER), ("p", TEST_PASSWORD)]);
+        assert_eq!(m.authenticate(&p), Some(HubUser(TEST_USER.into())));
+        let p = params(&[("u", TEST_USER), ("p", "mauvais")]);
+        assert_eq!(m.authenticate(&p), None);
+        // `enc:` annonce de l'hexadécimal, jamais du clair
+        let p = params(&[("u", TEST_USER), ("p", &format!("enc:{TEST_PASSWORD}"))]);
         assert_eq!(m.authenticate(&p), None);
     }
 

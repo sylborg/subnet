@@ -7,27 +7,38 @@ pub const API_VERSION: &str = "1.16.1";
 
 /// Réponse `status: ok` : `{"subsonic-response": {"status":"ok", ...}}`.
 pub fn ok(extra: Value) -> Value {
-    let mut response = json!({
-        "subsonic-response": { "status": "ok", "version": API_VERSION }
-    });
-    if let (Some(obj), Some(extra)) = (
-        response["subsonic-response"].as_object_mut(),
-        extra.as_object(),
-    ) {
-        for (k, v) in extra {
-            obj.insert(k.clone(), v.clone());
-        }
-    }
-    response
+    envelope("ok", extra)
 }
 
 /// Réponse `status: failed` avec code d'erreur Subsonic.
 pub fn failed(code: i64, message: &str) -> Value {
-    json!({
-        "subsonic-response": {
-            "status": "failed",
-            "version": API_VERSION,
-            "error": { "code": code, "message": message }
-        }
-    })
+    envelope(
+        "failed",
+        json!({ "error": { "code": code, "message": message } }),
+    )
+}
+
+/// Champs obligatoires de toute réponse OpenSubsonic, posés après `body` : la
+/// réponse relayée d'un membre porte les siens, qui ne sont pas ceux du Hub.
+fn envelope(status: &str, mut body: Value) -> Value {
+    body["status"] = status.into();
+    body["version"] = API_VERSION.into();
+    body["type"] = "subnet".into();
+    body["serverVersion"] = env!("CARGO_PKG_VERSION").into();
+    body["openSubsonic"] = true.into();
+    json!({ "subsonic-response": body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l_identite_du_hub_remplace_celle_du_membre_relaye() {
+        let relayed = json!({ "type": "navidrome", "serverVersion": "0.58", "lyrics": {} });
+        let sr = ok(relayed)["subsonic-response"].take();
+        assert_eq!(sr["type"], "subnet");
+        assert_eq!(sr["serverVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(sr["lyrics"], json!({}));
+    }
 }

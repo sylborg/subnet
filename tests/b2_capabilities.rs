@@ -17,8 +17,6 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use serde_json::json;
-
 use subnet::app::AppState;
 use subnet::config::Config;
 use subnet::domain::MemberId;
@@ -126,7 +124,7 @@ async fn profil_opensubsonic_persiste_avec_extensions_annoncees() {
 }
 
 /// La facade `getOpenSubsonicExtensions` annonce les capacités du membre
-/// OpenSubsonic sain (profil agrégé = source d'affichage côté client).
+/// OpenSubsonic sain qu'elle sert (profil agrégé = source d'affichage côté client).
 #[tokio::test]
 async fn facade_annonce_les_extensions_du_membre_opensubsonic() {
     let (_stub, state) = hub_with_open_member().await;
@@ -144,18 +142,21 @@ async fn facade_annonce_les_extensions_du_membre_opensubsonic() {
         .unwrap()
         .iter()
         .any(|e| e["name"] == "songLyrics"));
-    assert!(exts
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["name"] == "transcoding"));
+    assert!(
+        !exts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "transcoding"),
+        "annoncée par le membre, non servie par la facade"
+    );
 }
 
 // --- Critère 2 : comportement défini pour un membre sans annonce (noyau 1.13+) ---
 
 /// Membre Subsonic pur (aucune annonce) : profil persisté `announced=false`,
 /// capacités vides, membre sain ; **aucun appel hors noyau** tenté vers lui
-/// pendant la découverte, et la facade n'annonce aucune extension.
+/// pendant la découverte, et la facade n'annonce aucune extension de membre.
 #[tokio::test]
 async fn profil_sans_annonce_noyau_113_persiste_et_aucun_appel_hors_noyau() {
     let (stub, state) = hub_with_pure_member().await;
@@ -192,7 +193,7 @@ async fn profil_sans_annonce_noyau_113_persiste_et_aucun_appel_hors_noyau() {
     assert!(called.contains(&"ping".to_string()));
     assert!(called.contains(&"getOpenSubsonicExtensions".to_string()));
 
-    // La facade se comporte comme un serveur noyau 1.13+ : liste vide.
+    // La facade se comporte comme un serveur noyau 1.13+ : aucune extension de membre.
     let hub = spawn_hub(state).await;
     let http = reqwest::Client::new();
     let auth = auth_q("alice", ALICE_PASS);
@@ -203,8 +204,8 @@ async fn profil_sans_annonce_noyau_113_persiste_et_aucun_appel_hors_noyau() {
     .await;
     assert_eq!(
         body["subsonic-response"]["openSubsonicExtensions"],
-        json!([]),
-        "membre sans annonce → facade en mode noyau 1.13+"
+        common::hub_extensions(),
+        "membre sans annonce → extensions du Hub seules"
     );
 }
 
