@@ -43,7 +43,8 @@ impl Home {
     /// `Ok(None)` : utilisateur sans bibliothèque de rattachement (lecture
     /// seule). Bibliothèque `down` : erreur, sans repli (ADR 0005 §6).
     pub async fn of(state: &AppState, user: &HubUser) -> Result<Option<Home>> {
-        let Some(account) = state.identity.home_of(user) else {
+        let accounts = state.accounts();
+        let Some(account) = accounts.identity.home_of(user) else {
             return Ok(None);
         };
         let member = state

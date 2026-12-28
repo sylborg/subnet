@@ -36,6 +36,12 @@ impl Sessions {
             .map(|(admin, _)| admin.clone())
     }
 
+    /// Ferme toutes les sessions de `user` : mot de passe changé, compte supprimé.
+    pub fn close_user(&self, user: &str) {
+        let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|_, (name, _)| name != user);
+    }
+
     pub fn close(&self, token: &str) {
         let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
         sessions.remove(&digest(token));

@@ -42,6 +42,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use crate::accounts::Secrets;
 use crate::domain::MemberId;
 use crate::error::{Error, Result};
 
@@ -200,8 +201,15 @@ impl CredentialRef {
     /// Résout le credential depuis l'environnement. La valeur n'est jamais
     /// logguée ; une variable absente ou vide est une erreur de config.
     pub fn resolve(&self, member_id: &str) -> Result<Credential> {
+        self.resolve_with(member_id, &Secrets::new())
+    }
+
+    /// Idem, `secrets` (accès enregistrés dans `/admin`, ADR 0014) passant
+    /// avant l'environnement.
+    pub fn resolve_with(&self, member_id: &str, secrets: &Secrets) -> Result<Credential> {
         let var = self.env_var();
-        let value = std::env::var(var).map_err(|_| {
+        let known = secrets.get(var).cloned();
+        let value = known.or_else(|| std::env::var(var).ok()).ok_or_else(|| {
             Error::Config(format!(
                 "membre '{member_id}' : variable d'environnement '{var}' absente (credential non fourni)"
             ))
@@ -390,13 +398,18 @@ impl SignedManifest {
     /// Résout les credentials (et tokens `/notify`, issue #8) de tous les
     /// membres depuis l'environnement.
     pub fn resolve_members(&self) -> Result<Vec<ResolvedMember>> {
+        self.resolve_members_with(&Secrets::new())
+    }
+
+    /// Idem, avec les accès enregistrés dans `/admin` (ADR 0014).
+    pub fn resolve_members_with(&self, secrets: &Secrets) -> Result<Vec<ResolvedMember>> {
         self.manifest
             .members
             .iter()
             .map(|m| {
                 Ok(ResolvedMember {
                     def: m.clone(),
-                    credential: m.credential.resolve(&m.id)?,
+                    credential: m.credential.resolve_with(&m.id, secrets)?,
                     notify_token: match &m.notify {
                         Some(n) => Some(n.resolve(&m.id)?),
                         None => None,

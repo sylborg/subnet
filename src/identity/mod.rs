@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use crate::accounts::Secrets;
 use crate::client::auth::md5_hex;
 use crate::config::UserConfig;
 use crate::domain::MemberId;
@@ -72,6 +73,7 @@ pub struct HomeAccount {
 pub fn resolve_home_accounts(
     users_cfg: &[UserConfig],
     resolved: &[ResolvedMember],
+    secrets: &Secrets,
 ) -> Result<Vec<HomeAccount>> {
     let known: std::collections::HashSet<&str> =
         resolved.iter().map(|r| r.def.id.as_str()).collect();
@@ -90,7 +92,7 @@ pub fn resolve_home_accounts(
         let cred_ref = u.home_credential.as_ref().ok_or_else(|| {
             Error::Config(format!("utilisateur '{}' : home_credential requis", u.name))
         })?;
-        let credential = cred_ref.resolve(home)?;
+        let credential = cred_ref.resolve_with(home, secrets)?;
         out.push(HomeAccount {
             user: HubUser(u.name.clone()),
             member: MemberId(home.clone()),
@@ -388,7 +390,8 @@ mod tests {
             admin: false,
         }];
         let resolved = vec![resolved_member("nas", "subnet", "SVC-NAS")];
-        let err = resolve_home_accounts(&users, &resolved).expect_err("home absent → rejet");
+        let err = resolve_home_accounts(&users, &resolved, &Secrets::new())
+            .expect_err("home absent → rejet");
         let msg = err.to_string();
         assert!(msg.contains("ghost") && msg.contains("manifeste"), "{msg}");
     }

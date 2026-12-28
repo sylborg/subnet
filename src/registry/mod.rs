@@ -27,6 +27,8 @@ use member::Member;
 pub struct Registry {
     members: RwLock<HashMap<MemberId, Member>>,
     manifest: SignedManifest,
+    /// Membres ajoutés à chaud, à la suite de ceux du manifeste chargé.
+    added: std::sync::Mutex<Vec<MemberId>>,
     health: HealthMonitor,
     /// Tokens d'authentification `POST /notify` par membre (résolus depuis
     /// l'env au chargement, issue #8) — jamais loggués.
@@ -90,6 +92,7 @@ impl Registry {
         Ok(Self {
             members: RwLock::new(members),
             manifest,
+            added: Default::default(),
             health: HealthMonitor::new(),
             notify_tokens,
         })
@@ -135,6 +138,15 @@ impl Registry {
         }
     }
 
+    /// Ajoute un membre, ou remplace son accès, à chaud.
+    pub async fn put(&self, member: Member) {
+        if !self.manifest_order().contains(&member.id) {
+            let mut added = self.added.lock().unwrap_or_else(|e| e.into_inner());
+            added.push(member.id.clone());
+        }
+        self.members.write().await.insert(member.id.clone(), member);
+    }
+
     /// Retire un membre du registre à chaud.
     pub async fn remove(&self, id: &MemberId) {
         self.members.write().await.remove(id);
@@ -143,11 +155,11 @@ impl Registry {
     /// Ordre de déclaration des membres dans le manifeste (dernier recours de
     /// la politique de sélection de source, issue #11 / C3).
     pub fn manifest_order(&self) -> Vec<MemberId> {
-        self.manifest
-            .manifest
-            .members
-            .iter()
+        let added = self.added.lock().unwrap_or_else(|e| e.into_inner());
+        let declared = self.manifest.manifest.members.iter();
+        declared
             .map(|m| MemberId(m.id.clone()))
+            .chain(added.iter().cloned())
             .collect()
     }
 

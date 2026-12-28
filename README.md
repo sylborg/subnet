@@ -173,11 +173,11 @@ sqlite3 subnet.db 'select match_status, count(*) from index_entries group by 1;'
 cd demo && docker compose up --build -d     # parcours de test : demo/README.md
 ```
 
-## Administrer les bibliothèques
+## Administrer les bibliothèques et les comptes
 
 La page `/admin` (ADR `docs/adr/0009`) liste les bibliothèques et permet de les
 désactiver (morceaux masqués, index gardé), de les réactiver ou de les supprimer
-(retrait du manifeste et purge de l'index). L'ajout reste en ligne de commande.
+(retrait du manifeste et purge de l'index).
 La bibliothèque de rattachement d'un utilisateur et la dernière active sont
 protégées.
 
@@ -198,10 +198,23 @@ formulaire et le cookie est `Secure`. Une pastille donne l'état de chaque
 bibliothèque : verte (active), orange (dégradée : Subsonic sans extensions
 OpenSubsonic), grise (désactivée), rouge (injoignable).
 Chaque bibliothèque indique les utilisateurs qui y sont rattachés (et leur nom de
-compte sur celle-ci, s'il diffère) ; le rattachement se change dans la
-configuration. `mediatheque_url` (facultatif) ajoute en tête de page un lien vers
-une médiathèque web.
-<!-- source: src/facade/admin.rs, src/admin.rs, src/config.rs -->
+compte sur celle-ci, s'il diffère). `mediatheque_url` (facultatif) ajoute en tête de page un
+lien vers une médiathèque web.
+
+La page ajoute aussi une bibliothèque, change son accès et gère les comptes (ADR
+`docs/adr/0014`), sans redémarrage. Elle redemande à chaque fois le mot de passe de
+l'administrateur et essaie la connexion avant d'enregistrer. Ces comptes et ces
+accès sont gardés dans `manifest.comptes.json`, à côté du manifeste, lisible du seul
+service : **il contient des mots de passe en clair**, à sauvegarder et protéger
+comme `config.toml`.
+
+Pour un compte de `config.toml`, seul le rattachement se change ici ; le nom, le mot
+de passe et le rôle restent dans ce fichier. Le rattachement choisi dans la page
+l'emporte alors sur `home_member`, `home_user` et `home_credential`, même après un
+redémarrage. Pour revenir à ceux de `config.toml`, retirer le compte de `homes` dans
+`manifest.comptes.json` et redémarrer le service. Les favoris, notes et playlists déjà
+enregistrés restent sur l'ancienne bibliothèque.
+<!-- source: src/facade/admin.rs, src/facade/admin/manage.rs, src/admin.rs, src/accounts.rs -->
 
 ## Rapatrier un album
 

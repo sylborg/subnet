@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté par le mainteneur le 2026-12-22.
 - **Date** : 2026-12-22
+- **Révision proposée** : l'ADR 0014 ajoute les bibliothèques et les comptes à cette interface.
 - **Rôle** : Architecte (`docs/ai/agents/architecte.md`). Sortie Markdown uniquement.
 
 ## Contexte

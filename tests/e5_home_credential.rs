@@ -79,7 +79,8 @@ async fn account_for_home_renvoie_le_compte_delegue() {
     let state = build_state(config_with_urls(&url_nas, &url_m2, Some("nas"))).await;
 
     let alice = HubUser("alice".into());
-    let home = state
+    let accounts = state.accounts();
+    let home = accounts
         .identity
         .account_for(&alice, &MemberId("nas".into()))
         .expect("compte délégué sur la bibliothèque de rattachement");
@@ -88,7 +89,7 @@ async fn account_for_home_renvoie_le_compte_delegue() {
     assert_eq!(home.member, MemberId("nas".into()));
 
     // Autre membre → compte de service (mapping par défaut "*").
-    let other = state
+    let other = accounts
         .identity
         .account_for(&alice, &MemberId("m2".into()))
         .expect("compte de service sur m2");
