@@ -203,17 +203,37 @@ lien vers une médiathèque web.
 
 La page ajoute aussi une bibliothèque, change son accès et gère les comptes (ADR
 `docs/adr/0014`), sans redémarrage. Elle redemande à chaque fois le mot de passe de
-l'administrateur et essaie la connexion avant d'enregistrer. Ces comptes et ces
-accès sont gardés dans `manifest.comptes.json`, à côté du manifeste, lisible du seul
-service : **il contient des mots de passe en clair**, à sauvegarder et protéger
-comme `config.toml`.
+l'administrateur et essaie la connexion avant d'enregistrer.
+
+Ces comptes et ces accès sont **chiffrés** (ChaCha20-Poly1305) dans
+`manifest.comptes`, à côté du manifeste. Sans clé, cette partie de la page reste
+fermée : rien n'est jamais écrit en clair. Mise en place avec systemd (250 ou plus),
+qui garde la clé elle-même chiffrée et ne la remet qu'au service :
+
+```bash
+openssl rand -hex 32     # à garder dans un gestionnaire de mots de passe
+sudo systemd-creds encrypt --name=comptes - /etc/subnet/comptes.cred   # coller la clé, Entrée, Ctrl-D
+sudo systemctl edit subnet
+#   [Service]
+#   LoadCredentialEncrypted=comptes:/etc/subnet/comptes.cred
+```
+
+Puis, dans `config.toml`, avant les sections `[[users]]` :
+`accounts_key_file = "/run/credentials/subnet.service/comptes"`, et redémarrer.
+Sauvegarder `manifest.comptes` avec le manifeste, mais **la clé ailleurs** :
+`comptes.cred` ne s'ouvre que sur cette machine. Clé perdue : supprimer
+`manifest.comptes`, retirer les bibliothèques ajoutées ici
+(`subnet members remove`), puis tout ressaisir.
+
+Le chiffrement protège le fichier, ses copies et ses sauvegardes, pas une machine
+déjà compromise : le service doit connaître les mots de passe pour répondre aux
+applications Subsonic. Ceux de `config.toml` restent en clair dans ce fichier.
 
 Pour un compte de `config.toml`, seul le rattachement se change ici ; le nom, le mot
 de passe et le rôle restent dans ce fichier. Le rattachement choisi dans la page
 l'emporte alors sur `home_member`, `home_user` et `home_credential`, même après un
-redémarrage. Pour revenir à ceux de `config.toml`, retirer le compte de `homes` dans
-`manifest.comptes.json` et redémarrer le service. Les favoris, notes et playlists déjà
-enregistrés restent sur l'ancienne bibliothèque.
+redémarrage. Les favoris, notes et playlists déjà enregistrés restent sur l'ancienne
+bibliothèque.
 <!-- source: src/facade/admin.rs, src/facade/admin/manage.rs, src/admin.rs, src/accounts.rs -->
 
 ## Rapatrier un album

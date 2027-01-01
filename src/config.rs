@@ -68,6 +68,10 @@ pub struct Config {
     /// Absente : pas de lien.
     #[serde(default)]
     pub mediatheque_url: Option<String>,
+    /// Fichier contenant la clé (32 octets en hex) qui chiffre les comptes et
+    /// accès gérés dans `/admin` (ADR 0014). Absent : cette gestion est fermée.
+    #[serde(default)]
+    pub accounts_key_file: Option<String>,
 }
 
 /// Liste d'albums qui peut être commune (ADR 0008).
@@ -202,6 +206,22 @@ impl Config {
             .map_err(|e| Error::Config(format!("secret HMAC du manifeste invalide: {e}")))?;
         crate::registry::manifest::normalize_secret(&bytes)?;
         Ok(bytes)
+    }
+
+    /// Clé des comptes gérés dans `/admin`, lue dans `accounts_key_file`.
+    pub fn accounts_key(&self) -> Result<Option<[u8; 32]>> {
+        let Some(path) = &self.accounts_key_file else {
+            return Ok(None);
+        };
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::Config(format!("accounts_key_file : lecture de {path}: {e}")))?;
+        let mut key = [0u8; 32];
+        hex::decode_to_slice(text.trim(), &mut key).map_err(|_| {
+            Error::Config(format!(
+                "accounts_key_file : {path} doit contenir 64 chiffres hexadécimaux (openssl rand -hex 32)"
+            ))
+        })?;
+        Ok(Some(key))
     }
 
     /// Secret HMAC des jetons de flux.

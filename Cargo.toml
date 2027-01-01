@@ -31,6 +31,8 @@ toml = "0.8"
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
+# Chiffrement des comptes gérés dans /admin (ADR 0014) ; déjà tiré par rustls.
+ring = "0.17"
 # Auth token Subsonic : t = md5(password + salt)
 md-5 = "0.10"
 # Génération du salt aléatoire de l'auth token
