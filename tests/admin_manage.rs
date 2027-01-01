@@ -136,6 +136,26 @@ impl Hub {
     }
 }
 
+/// Un échec annoncé ne laisse pas la bibliothèque à moitié enregistrée.
+#[tokio::test]
+async fn base_en_echec_la_bibliotheque_n_est_pas_enregistree() {
+    use sea_orm::{sea_query::Table, ConnectionTrait, Database};
+
+    let hub = Hub::new("g_base").await;
+    let (b, _) = spawn_stub(false).await;
+    let manifest = std::fs::read(&hub.config.manifest_path).unwrap();
+    let db = Database::connect(&hub.config.database_url).await.unwrap();
+    db.execute(Table::drop().table("member_states"))
+        .await
+        .unwrap();
+
+    let (status, _) = hub.add("b", &b, STUB_PASSWORD).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!hub.secrets_file().exists());
+    assert_eq!(std::fs::read(&hub.config.manifest_path).unwrap(), manifest);
+}
+
 #[tokio::test]
 async fn sans_le_mot_de_passe_rien_ne_change() {
     let hub = Hub::new("g_reauth").await;

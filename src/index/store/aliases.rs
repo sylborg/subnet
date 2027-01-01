@@ -33,6 +33,7 @@ impl IndexStore {
                 composed: Set(c.clone()),
                 ..Default::default()
             });
+            let _turn = self.write_turn().await;
             id_alias::Entity::insert_many(new)
                 .on_conflict(
                     OnConflict::column(id_alias::Column::Composed)

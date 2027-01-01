@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::error::Result;
 
@@ -33,6 +34,9 @@ pub struct IndexStore {
     pub(crate) db: DatabaseConnection,
     /// Membres dont les entrées sont masquées à la lecture (ADR 0009).
     hidden: Arc<RwLock<BTreeSet<String>>>,
+    /// Une écriture à la fois, servies dans l'ordre d'arrivée : SQLite n'a
+    /// pas de file d'attente, un scan y prendrait le verrou à chaque fois.
+    writes: Arc<Mutex<()>>,
 }
 
 impl IndexStore {
@@ -50,11 +54,12 @@ impl IndexStore {
         // PRAGMA appliqués à chaque connexion du pool (via SqliteConnectOptions) :
         // WAL + synchronous=NORMAL (un commit ne fsync plus à chaque requête,
         // sinon ~1 s par INSERT sur disque lent → scan interminable) +
-        // busy_timeout (évite les SQLITE_BUSY avec la concurrence du scan).
+        // busy_timeout (écritures d'un autre processus, ex. `subnet scan` ; celles
+        // du Hub passent par `write_turn`).
         opt.map_sqlx_sqlite_opts(|o| {
             o.pragma("journal_mode", "WAL")
                 .pragma("synchronous", "NORMAL")
-                .pragma("busy_timeout", "5000")
+                .pragma("busy_timeout", "30000")
         });
         let db = Database::connect(opt).await?;
         Ok(Self::from_connection(db))
@@ -65,7 +70,13 @@ impl IndexStore {
         Self {
             db,
             hidden: Arc::default(),
+            writes: Arc::default(),
         }
+    }
+
+    /// À prendre avant toute écriture (et avant d'ouvrir sa transaction).
+    async fn write_turn(&self) -> MutexGuard<'_, ()> {
+        self.writes.lock().await
     }
 
     /// Store SQLite **en mémoire** (tests) : une seule connexion, sinon
@@ -216,6 +227,33 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    /// Un scan écrit des milliers d'entrées d'un coup : une autre écriture
+    /// passe entre deux paquets, sans attendre la fin du lot.
+    #[tokio::test]
+    async fn une_ecriture_passe_pendant_un_gros_lot() {
+        let store = in_memory_store().await.expect("store en mémoire");
+        let entries: Vec<IndexEntry> = (0..2000)
+            .map(|i| IndexEntry {
+                local_id: LocalId(format!("so-{i}")),
+                ..entry("nas", "x")
+            })
+            .collect();
+        let other = async {
+            while store.count().await.unwrap() == 0 {
+                tokio::task::yield_now().await;
+            }
+            store
+                .set_disabled(&MemberId("b".into()), false)
+                .await
+                .unwrap();
+            store.count().await.unwrap()
+        };
+        let (batch, written) = tokio::join!(store.upsert_batch(&entries, "s"), other);
+        batch.unwrap();
+        assert!(written < 2000, "l'écriture a attendu tout le lot");
+        assert_eq!(store.count().await.unwrap(), 2000);
     }
 
     /// Bench manuel (pas un assert de temps) : 2000 entrées par lots de 100

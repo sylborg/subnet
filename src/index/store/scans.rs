@@ -115,6 +115,7 @@ impl IndexStore {
     /// Démarre un nouveau scan (`scan_id` neuf) : la ligne du membre est
     /// remplacée (une ligne par membre), statut `running`, checkpoint à 0.
     pub async fn start_scan(&self, member: &MemberId, scan_id: &str) -> Result<()> {
+        let _turn = self.write_turn().await;
         let txn = self.db.begin().await?;
         delete_scan_raw(&txn, member).await?;
         member_scan::ActiveModel {
@@ -143,6 +144,7 @@ impl IndexStore {
         offset: i64,
         entries: i64,
     ) -> Result<()> {
+        let _turn = self.write_turn().await;
         let res = member_scan::Entity::update_many()
             .col_expr(member_scan::Column::Offset, Expr::value(offset))
             .col_expr(member_scan::Column::Entries, Expr::value(entries))
@@ -163,6 +165,7 @@ impl IndexStore {
     /// Marque un scan en échec définitif (`failed`) : **aucune purge** des
     /// entrées, l'index reste un cache périmé mais cohérent (invariant §5).
     pub async fn mark_scan_failed(&self, member: &MemberId, scan_id: &str) -> Result<()> {
+        let _turn = self.write_turn().await;
         member_scan::Entity::update_many()
             .col_expr(
                 member_scan::Column::Status,
@@ -187,6 +190,7 @@ impl IndexStore {
         scan_id: &str,
         entries: i64,
     ) -> Result<u64> {
+        let _turn = self.write_turn().await;
         let txn = self.db.begin().await?;
         // Purge par génération (dans la transaction).
         let res = super::entries::purge_stale_entries_raw(&txn, member, scan_id).await?;
