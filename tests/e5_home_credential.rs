@@ -10,7 +10,7 @@
 //! remises au client ni les réponses ; le credential envoyé par le client au
 //! Hub n'est jamais transmis au membre.
 
-mod common;
+use crate::common;
 
 use subnet::app::AppState;
 use subnet::config::{Config, UserConfig};

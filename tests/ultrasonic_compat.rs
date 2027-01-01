@@ -14,7 +14,7 @@
 //! En v1 tout le flux est **relayé via le Hub** (issue #58 / SEC-N5 : le
 //! mode `direct` / 302 est refusé au chargement du manifeste).
 
-mod common;
+use crate::common;
 
 use serde_json::Value;
 

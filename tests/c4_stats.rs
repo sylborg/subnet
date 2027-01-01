@@ -12,7 +12,7 @@
 //!   `subnet index stats`), la commande stats lit la base **sans contacter** les
 //!   membres (aucun stub requis au moment du stats).
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

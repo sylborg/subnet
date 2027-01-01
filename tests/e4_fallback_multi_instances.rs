@@ -10,7 +10,7 @@
 //! Critère d'acceptation couvert : test avec l'instance source coupée
 //! pendant la lecture → le flux est servi par l'autre membre.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

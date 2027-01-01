@@ -9,7 +9,7 @@
 //! `merge_artists` perdait (le `let … else { return; }` sortait à chaque
 //! fois, aucun test à 2 membres ne couvrait getArtists).
 
-mod common;
+use crate::common;
 
 use common::{get_json, http_no_redirect, rest};
 

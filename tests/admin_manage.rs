@@ -1,11 +1,12 @@
 //! Comptes et bibliothèques gérés depuis `/admin` (ADR 0014).
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 
 use common::*;
 use reqwest::StatusCode;
+use subnet::accounts::Managed;
 use subnet::app::AppState;
 use subnet::config::{Config, UserConfig};
 use subnet::domain::MemberId;
@@ -37,6 +38,9 @@ impl Hub {
         let mut config = config_with_members(vec![member], tag, 3600);
         config.users[0].admin = true;
         change(&mut config.users[0]);
+        let key = format!("{}.cle", config.manifest_path);
+        std::fs::write(&key, "la phrase que j'ai choisie\n").unwrap();
+        config.accounts_key_file = Some(key);
         let (url, state) = hub_from_config(config.clone()).await;
         let mut hub = Self {
             url,
@@ -122,8 +126,13 @@ impl Hub {
         build_state(config).await
     }
 
+    /// Contenu déchiffré du fichier des comptes.
+    fn saved(&self) -> String {
+        serde_json::to_string(&Managed::load(&self.config).unwrap()).unwrap()
+    }
+
     fn secrets_file(&self) -> PathBuf {
-        PathBuf::from(&self.config.manifest_path).with_extension("comptes.json")
+        PathBuf::from(&self.config.manifest_path).with_extension("comptes")
     }
 }
 
@@ -222,7 +231,7 @@ async fn compte_cree_a_chaud_garde_au_redemarrage_puis_supprime() {
     ];
     assert_eq!(hub.post("comptes", &delete).await.0, StatusCode::SEE_OTHER);
     assert_eq!(hub.rest_status("lea", "encore-un-autre").await, 401);
-    let file = std::fs::read_to_string(hub.secrets_file()).unwrap();
+    let file = hub.saved();
     assert!(!file.contains(STUB_PASSWORD), "accès du compte oublié");
 }
 
@@ -294,7 +303,7 @@ async fn rattachement_d_un_compte_de_config_toml_change_a_chaud() {
     assert_eq!(attach("", "").await.0, StatusCode::SEE_OTHER);
     assert_eq!(home_of(&hub.state), None);
     assert_eq!(home_of(&hub.restarted().await), None);
-    let file = std::fs::read_to_string(hub.secrets_file()).unwrap();
+    let file = hub.saved();
     assert!(!file.contains("SUBNET_WEB_HOME"), "{file}");
 }
 
@@ -370,7 +379,7 @@ async fn bibliotheque_ajoutee_a_chaud_scannee_et_gardee_au_redemarrage() {
     assert!(refused.to_string().contains("lea"), "{refused}");
     hub.state.delete_account("lea").await.unwrap();
     hub.state.remove_member(&id).await.unwrap();
-    let file = std::fs::read_to_string(hub.secrets_file()).unwrap();
+    let file = hub.saved();
     assert!(!file.contains(STUB_PASSWORD), "accès oublié avec elle");
 }
 
@@ -415,4 +424,50 @@ async fn bibliotheque_impossible_refusee_et_acces_change() {
     assert_eq!(hub.state.registry.members().await[0].url, b);
     let again = hub.restarted().await;
     assert_eq!(again.registry.members().await[0].url, b);
+}
+
+#[tokio::test]
+async fn aucun_mot_de_passe_lisible_sur_le_disque() {
+    let hub = Hub::new("g_chiffre").await;
+    let home = [("home_member", "a"), ("home_password", STUB_PASSWORD)];
+    assert_eq!(hub.create("lea", &home).await.0, StatusCode::SEE_OTHER);
+    let saved = hub.saved();
+    assert!(saved.contains(NEW_PASS) && saved.contains(STUB_PASSWORD));
+    let file = std::fs::read(hub.secrets_file()).unwrap();
+    for text in [NEW_PASS, STUB_PASSWORD, "lea"] {
+        let found = file.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(!found, "{text} lisible");
+    }
+
+    // Autre clé, ou plus de clé : le Hub refuse de démarrer, il n'oublie rien.
+    let mut config = hub.config.clone();
+    std::fs::write(
+        config.accounts_key_file.as_ref().unwrap(),
+        "une autre phrase choisie",
+    )
+    .unwrap();
+    let error = AppState::build(config.clone()).await.err().unwrap();
+    assert!(error.to_string().contains("autre clé"), "{error}");
+    config.accounts_key_file = None;
+    let error = AppState::build(config).await.err().unwrap();
+    assert!(error.to_string().contains("accounts_key_file"), "{error}");
+}
+
+#[tokio::test]
+async fn sans_cle_de_chiffrement_rien_n_est_enregistre() {
+    let mut hub = Hub::new("g_sans_cle").await;
+    hub.config.accounts_key_file = None;
+    (hub.url, hub.state) = hub_from_config(hub.config.clone()).await;
+    hub.cookie = hub.login("/admin/connexion", "alice", ALICE_PASS).await.1;
+    let page = hub.page().await;
+    assert!(page.contains("accounts_key_file") && !page.contains("/admin/comptes"));
+    let (b, _) = spawn_stub(false).await;
+    for (status, page) in [
+        hub.create("lea", &[]).await,
+        hub.add("b", &b, STUB_PASSWORD).await,
+    ] {
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(page.contains("accounts_key_file absent"));
+    }
+    assert!(!hub.secrets_file().exists());
 }

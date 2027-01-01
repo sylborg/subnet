@@ -10,7 +10,7 @@
 //! - **ré-index ciblé au membre notifié** : seul le membre notifié est
 //!   rescanné, les autres membres ne reçoivent aucun appel.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

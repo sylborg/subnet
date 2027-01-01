@@ -11,7 +11,7 @@
 //! - `getAlbum`/`getArtist` avec un id inconnu de l'index → 404, code 70 ;
 //! - index vide (pas de scan) → listes vides, pas d'erreur.
 
-mod common;
+use crate::common;
 
 use serde_json::Value;
 

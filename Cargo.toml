@@ -12,6 +12,8 @@ edition = "2021"
 rust-version = "1.94"
 description = "Surcouche de fédération pour serveurs Subsonic/OpenSubsonic : agrège un cluster de bibliothèques musicales en une unique API OpenSubsonic."
 license = "GPL-3.0-only"
+# Tests réunis dans tests/main.rs (un seul exécutable).
+autotests = false
 repository = "https://github.com/sylborg/subnet"
 
 [dependencies]
@@ -31,6 +33,8 @@ toml = "0.8"
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
+# Chiffrement des comptes gérés dans /admin (ADR 0014) ; déjà tiré par rustls.
+ring = "0.17"
 # Auth token Subsonic : t = md5(password + salt)
 md-5 = "0.10"
 # Génération du salt aléatoire de l'auth token
@@ -52,6 +56,16 @@ sea-orm-migration = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tok
 # version requise par cargo-deny (bans.wildcards = "deny") même sur un path.
 subnet-stub = { path = "test-utils", version = "0.1.0" }
 
+[[test]]
+name = "main"
+
+# Exécutables à part : ces suites installent un logger global au processus.
+[[test]]
+name = "client_mock"
+
+[[test]]
+name = "f1_observability"
+
 # SonarCloud (SonarScanner for Cargo, `cargo sonar-scanner`) : les clés en
 # kebab-case reçoivent le préfixe `sonar.` (ex. project-key → sonar.projectKey).
 # Le token d'analyse se fournit via la variable d'environnement SONAR_TOKEN
@@ -65,6 +79,18 @@ organization = "sylborg"
 strip = true
 lto = true
 codegen-units = 1
+
+[profile.dev]
+# Infos de débogage réduites : target/ gonflait de plusieurs Go par jour. Les
+# traces gardent les numéros de ligne ; pour inspecter les variables au débogueur, "full".
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.ring]
+# Dérivation de clé volontairement coûteuse : sans cela, les tests traînent.
+opt-level = 3
 
 [lints.clippy]
 # Invariant §7 : pas de unwrap() hors tests (exemption via clippy.toml).

@@ -13,7 +13,7 @@
 //!   (issue #14 / D2), continue de répondre depuis le cache sur l'occurrence
 //!   représentative restante.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 

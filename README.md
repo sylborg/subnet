@@ -121,7 +121,7 @@ pointant dessus (`id = "stub"`, `url = "http://127.0.0.1:4599"`,
 `credential = {"type": "password", "env": "SUBNET_MEMBER_STUB_PASSWORD"}` avec
 `export SUBNET_MEMBER_STUB_PASSWORD=stub-password`).
 <!-- source: test-utils/src/lib.rs, test-utils/src/bin/subsonic_stub.rs, manifest.example.json -->
-Tests d'intégration : `cargo test --test a5_subsonic_member`.
+Tests d'intégration : `cargo test --test main` (une suite : `cargo test --test main a5_subsonic_member`).
 
 ### Valider contre un vrai serveur (hors CI)
 
@@ -203,17 +203,62 @@ lien vers une médiathèque web.
 
 La page ajoute aussi une bibliothèque, change son accès et gère les comptes (ADR
 `docs/adr/0014`), sans redémarrage. Elle redemande à chaque fois le mot de passe de
-l'administrateur et essaie la connexion avant d'enregistrer. Ces comptes et ces
-accès sont gardés dans `manifest.comptes.json`, à côté du manifeste, lisible du seul
-service : **il contient des mots de passe en clair**, à sauvegarder et protéger
-comme `config.toml`.
+l'administrateur et essaie la connexion avant d'enregistrer.
+
+Ces comptes et ces accès sont **chiffrés** (ChaCha20-Poly1305) dans
+`manifest.comptes`, à côté du manifeste. Sans clé, cette partie de la page reste
+fermée : rien n'est jamais écrit en clair.
+
+**Choisis toi-même la clé** : une phrase d'au moins 20 caractères, plutôt six mots
+sans rapport entre eux, gardée dans un gestionnaire de mots de passe. systemd (250 ou
+plus) la conserve chiffrée et ne la remet qu'au service. La commande la demande sans
+l'afficher ni la laisser dans l'historique :
+
+```bash
+systemd-ask-password -n "Clé des comptes :" \
+  | sudo systemd-creds encrypt --name=comptes - /etc/subnet/comptes.cred
+```
+
+Les mots de passe de `config.toml` suivent le même chemin, un fichier par compte :
+
+```bash
+systemd-ask-password -n "Mot de passe d'alice :" \
+  | sudo systemd-creds encrypt --name=alice - /etc/subnet/alice.cred
+sudo systemctl edit subnet
+#   [Service]
+#   LoadCredentialEncrypted=comptes:/etc/subnet/comptes.cred
+#   LoadCredentialEncrypted=alice:/etc/subnet/alice.cred
+```
+
+```toml
+# config.toml ; accounts_key_file se place avant les sections [[users]]
+accounts_key_file = "/run/credentials/subnet.service/comptes"
+
+[[users]]
+name = "alice"
+password = { file = "/run/credentials/subnet.service/alice" }
+```
+
+Redémarrer le service. Ces fichiers n'existent que pendant qu'il tourne : les commandes
+`subnet` se lancent alors service démarré, avec `sudo -u subnet`. Les accès aux
+bibliothèques encore donnés par l'environnement passent dans le fichier chiffré en
+les ressaisissant dans `/admin` (« Changer l'accès », « Changer le rattachement ») ;
+leurs variables, et le `home_credential` du compte, peuvent ensuite être retirés.
+
+Sauvegarder `manifest.comptes` avec le manifeste, mais **la clé ailleurs** : les
+fichiers `.cred` ne s'ouvrent que sur cette machine. Clé perdue : supprimer
+`manifest.comptes`, retirer les bibliothèques ajoutées ici
+(`subnet members remove`), puis tout ressaisir.
+
+Le chiffrement protège les fichiers, leurs copies et leurs sauvegardes, pas une machine
+déjà compromise : le service doit connaître les mots de passe pour répondre aux
+applications Subsonic.
 
 Pour un compte de `config.toml`, seul le rattachement se change ici ; le nom, le mot
 de passe et le rôle restent dans ce fichier. Le rattachement choisi dans la page
 l'emporte alors sur `home_member`, `home_user` et `home_credential`, même après un
-redémarrage. Pour revenir à ceux de `config.toml`, retirer le compte de `homes` dans
-`manifest.comptes.json` et redémarrer le service. Les favoris, notes et playlists déjà
-enregistrés restent sur l'ancienne bibliothèque.
+redémarrage. Les favoris, notes et playlists déjà enregistrés restent sur l'ancienne
+bibliothèque.
 <!-- source: src/facade/admin.rs, src/facade/admin/manage.rs, src/admin.rs, src/accounts.rs -->
 
 ## Rapatrier un album

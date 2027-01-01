@@ -2,7 +2,7 @@
 //! propre (lisible par les clients), jamais en 404 HTML d'axum — et il
 //! reste soumis à l'authentification (401 sans credentials).
 
-mod common;
+use crate::common;
 
 use common::*;
 

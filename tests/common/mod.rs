@@ -2,7 +2,7 @@
 //! `b2_capabilities`, `b3_health`) : stub Subsonic, manifeste signé de test,
 //! config TOML, serveur de facade en test, client HTTP.
 //!
-//! Partagé via `mod common;` dans chaque suite de test — évite la duplication
+//! Déclaré dans `tests/main.rs`, partagé via `use crate::common;` — évite la duplication
 //! de helpers entre fichiers (remontée SonarCloud « duplicated lines »).
 
 #![allow(dead_code)]
@@ -139,6 +139,7 @@ pub fn test_config(manifest_path: String, db_tag: &str, health_check_interval_se
         member_request_timeout_secs: 5,
         shared_lists: subnet::config::default_shared_lists(),
         mediatheque_url: None,
+        accounts_key_file: None,
         users: vec![UserConfig {
             name: "alice".to_string(),
             password: Some(ALICE_PASS.to_string()),

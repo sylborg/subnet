@@ -13,7 +13,7 @@
 //! sont des stubs locaux (`spawn_stub`), les membres fictifs (add/remove)
 //! ne sont jamais contactés.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

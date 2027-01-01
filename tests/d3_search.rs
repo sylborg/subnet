@@ -12,7 +12,7 @@
 //! - membre down : search3 répond depuis l'index, aucun appel ne lui est
 //!   adressé, l'occurrence représentative bascule sur le membre sain.
 
-mod common;
+use crate::common;
 
 use std::time::Instant;
 

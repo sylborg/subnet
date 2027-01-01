@@ -5,7 +5,7 @@
 //! exactement comme au GET équivalent (invariant §4 : une capacité annoncée
 //! est servie).
 
-mod common;
+use crate::common;
 
 use serde_json::Value;
 

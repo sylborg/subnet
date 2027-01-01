@@ -2794,6 +2794,7 @@ dependencies = [
  "md-5 0.10.6",
  "rand_core 0.6.4",
  "reqwest",
+ "ring",
  "sea-orm",
  "sea-orm-migration",
  "serde",

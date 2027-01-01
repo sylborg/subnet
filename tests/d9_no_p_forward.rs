@@ -4,7 +4,7 @@
 //! invariant §3 (pas de retransmission des credentials finaux). Seuls les
 //! credentials du **compte de service** partent vers le membre.
 
-mod common;
+use crate::common;
 
 use common::{
     get_json, http_no_redirect, hub_scanned, manifest_member, open_credential, rest_as, spawn_stub,

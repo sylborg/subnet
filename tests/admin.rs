@@ -1,6 +1,6 @@
 //! Interface d'administration des bibliothèques (ADR 0009).
 
-mod common;
+use crate::common;
 
 use common::*;
 use reqwest::StatusCode;

@@ -8,7 +8,7 @@
 //!   D10) servie **seulement si un membre sain l'annonce** — sinon 501/code
 //!   0 propre et aucun appel vers les membres.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 

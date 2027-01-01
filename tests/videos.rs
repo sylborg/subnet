@@ -1,7 +1,7 @@
 //! Vidéos (`getVideos`, `getVideoInfo`, `getCaptions`, `download`) : lues en
 //! direct chez les membres, IDs composés, flux relayé sans délai total.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

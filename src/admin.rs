@@ -114,12 +114,12 @@ pub async fn remove_from_cluster(
     if body.members.len() == before {
         return Err(Error::UnknownMember(id.0.clone()));
     }
-    let mut managed = Managed::load(path)?;
+    let mut managed = Managed::load(config)?;
     guard(&managed.all_users(&config.users), &active, id)?;
     body.validate()?;
     SignedManifest::save(&body, path, &secret)?;
     if managed.secrets.remove(&member_key(id)).is_some() {
-        managed.save(path)?;
+        managed.save(config)?;
     }
     let purged = store.delete_member(id).await?;
     Ok((body.members.len(), purged))
@@ -167,11 +167,11 @@ impl AppState {
         }
         let members = signed.resolve_members_with(&managed.secrets)?;
         let accounts = Accounts::new(&self.config.users, managed, &members)?;
-        let before = Managed::load(path)?;
-        managed.save(path)?;
+        let before = Managed::load(&self.config)?;
+        managed.save(&self.config)?;
         if let Some(body) = &body {
             if let Err(e) = SignedManifest::save(body, path, &secret) {
-                before.save(path)?;
+                before.save(&self.config)?;
                 return Err(e);
             }
         }
@@ -179,14 +179,19 @@ impl AppState {
         Ok(())
     }
 
+    /// Comptes et accès à modifier ; refus sans clé pour les chiffrer.
     fn managed(&self) -> Result<Managed> {
-        Managed::load(Path::new(&self.config.manifest_path))
+        if self.config.accounts_key_file.is_none() {
+            return Err(Managed::closed());
+        }
+        Managed::load(&self.config)
     }
 
     /// Ajoute une bibliothèque, ou change l'accès de `library.id`
     /// (`existing`), à chaud. Son compte de service est essayé d'abord.
     pub async fn save_library(&self, library: Library, existing: bool) -> Result<()> {
         let _lock = self.admin_lock.lock().await;
+        let mut managed = self.managed()?;
         let id = library.id;
         let path = Path::new(&self.config.manifest_path);
         let secret = self.config.manifest_secret_bytes()?;
@@ -236,7 +241,6 @@ impl AppState {
         let mut member = Member::from_manifest(&def, &library.credential, timeout);
         try_login(member.client_with_timeout(TRY_TIMEOUT), "La bibliothèque").await?;
 
-        let mut managed = self.managed()?;
         let (Credential::ApiKey(value) | Credential::Password(value)) = library.credential;
         managed.secrets.insert(env, value);
         self.commit(&managed, Some(body))?;

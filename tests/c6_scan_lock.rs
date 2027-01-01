@@ -7,7 +7,7 @@
 //! en cours → un seul scan effectif par membre à un instant donné (le
 //! rescan est mis en file sur le verrou ; aucun appel concurrent au membre).
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

@@ -295,6 +295,8 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
     let order = state.registry.manifest_order();
     members.sort_by_key(|m| order.iter().position(|x| x == &m.id));
     let accounts = state.accounts();
+    // Sans clé pour les chiffrer, ni compte ni accès ne s'enregistre ici.
+    let managing = state.config.accounts_key_file.is_some();
     let mut cards = String::new();
     for m in &members {
         let id = escape(&m.id.0);
@@ -317,7 +319,7 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
              <input type=\"hidden\" name=\"id\" value=\"{id}\">\
              <input name=\"confirm\" placeholder=\"retaper {id}\" aria-label=\"retaper {id}\" required autocomplete=\"off\">\
              <button class=\"danger\" name=\"action\" value=\"remove\">Supprimer</button></form></details>{access}</article>",
-            access = manage::access_form(m),
+            access = if managing { manage::access_form(m) } else { String::new() },
             url = escape(&m.url),
         ));
     }
@@ -337,6 +339,16 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
             )
         })
         .unwrap_or_default();
+    let (add, people) = if managing {
+        (
+            manage::add_library_form(),
+            manage::accounts_section(&accounts, &members, admin_name),
+        )
+    } else {
+        let note = "<p class=\"note\">Pour ajouter une bibliothèque ou gérer les comptes ici, \
+                    renseigner accounts_key_file dans la configuration.</p>";
+        (note.to_string(), String::new())
+    };
     Ok(document(
         "Subnet · administration",
         "",
@@ -350,8 +362,6 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
              <li class=\"injoignable\"><span class=\"pastille\"></span>Injoignable</li></ul>\
              {error}{cards}{add}<p class=\"note\">Désactiver masque les morceaux et garde l'index. Supprimer \
              retire la bibliothèque du hub et purge son index.</p>{people}</main>",
-            add = manage::add_library_form(),
-            people = manage::accounts_section(&accounts, &members, admin_name),
         ),
     ))
 }

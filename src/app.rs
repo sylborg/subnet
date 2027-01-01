@@ -49,7 +49,7 @@ impl AppState {
         // l'environnement — aucun credential en clair dans le dépôt.
         let manifest_secret = config.manifest_secret_bytes()?;
         let signed = SignedManifest::load(Path::new(&config.manifest_path), &manifest_secret)?;
-        let managed = Managed::load(Path::new(&config.manifest_path))?;
+        let managed = Managed::load(&config)?;
         let resolved = signed.resolve_members_with(&managed.secrets)?;
         let timeout = Duration::from_secs(config.member_request_timeout_secs);
         let registry = Arc::new(Registry::from_resolved(signed, &resolved, timeout)?);

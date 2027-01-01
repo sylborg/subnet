@@ -12,7 +12,7 @@
 //! - codes d'erreur conformes à la spec : 401/code 40 sans credentials ou
 //!   mauvais credentials, 400/code 10 paramètre requis manquant ou id invalide.
 
-mod common;
+use crate::common;
 
 use common::{
     get_json, get_json_status, http_no_redirect, hub_fresh, manifest_member, pure_credential, rest,

@@ -12,7 +12,7 @@
 //!   (paramètre = nom d'artiste, pas un id) ;
 //! - aucun credential du client final n'est transmis au membre (invariant §3).
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 
