@@ -207,27 +207,52 @@ l'administrateur et essaie la connexion avant d'enregistrer.
 
 Ces comptes et ces accès sont **chiffrés** (ChaCha20-Poly1305) dans
 `manifest.comptes`, à côté du manifeste. Sans clé, cette partie de la page reste
-fermée : rien n'est jamais écrit en clair. Mise en place avec systemd (250 ou plus),
-qui garde la clé elle-même chiffrée et ne la remet qu'au service :
+fermée : rien n'est jamais écrit en clair.
+
+**Choisis toi-même la clé** : une phrase d'au moins 20 caractères, plutôt six mots
+sans rapport entre eux, gardée dans un gestionnaire de mots de passe. systemd (250 ou
+plus) la conserve chiffrée et ne la remet qu'au service. La commande la demande sans
+l'afficher ni la laisser dans l'historique :
 
 ```bash
-openssl rand -hex 32     # à garder dans un gestionnaire de mots de passe
-sudo systemd-creds encrypt --name=comptes - /etc/subnet/comptes.cred   # coller la clé, Entrée, Ctrl-D
+systemd-ask-password -n "Clé des comptes :" \
+  | sudo systemd-creds encrypt --name=comptes - /etc/subnet/comptes.cred
+```
+
+Les mots de passe de `config.toml` suivent le même chemin, un fichier par compte :
+
+```bash
+systemd-ask-password -n "Mot de passe d'alice :" \
+  | sudo systemd-creds encrypt --name=alice - /etc/subnet/alice.cred
 sudo systemctl edit subnet
 #   [Service]
 #   LoadCredentialEncrypted=comptes:/etc/subnet/comptes.cred
+#   LoadCredentialEncrypted=alice:/etc/subnet/alice.cred
 ```
 
-Puis, dans `config.toml`, avant les sections `[[users]]` :
-`accounts_key_file = "/run/credentials/subnet.service/comptes"`, et redémarrer.
-Sauvegarder `manifest.comptes` avec le manifeste, mais **la clé ailleurs** :
-`comptes.cred` ne s'ouvre que sur cette machine. Clé perdue : supprimer
+```toml
+# config.toml ; accounts_key_file se place avant les sections [[users]]
+accounts_key_file = "/run/credentials/subnet.service/comptes"
+
+[[users]]
+name = "alice"
+password = { file = "/run/credentials/subnet.service/alice" }
+```
+
+Redémarrer le service. Ces fichiers n'existent que pendant qu'il tourne : les commandes
+`subnet` se lancent alors service démarré, avec `sudo -u subnet`. Les accès aux
+bibliothèques encore donnés par l'environnement passent dans le fichier chiffré en
+les ressaisissant dans `/admin` (« Changer l'accès », « Changer le rattachement ») ;
+leurs variables, et le `home_credential` du compte, peuvent ensuite être retirés.
+
+Sauvegarder `manifest.comptes` avec le manifeste, mais **la clé ailleurs** : les
+fichiers `.cred` ne s'ouvrent que sur cette machine. Clé perdue : supprimer
 `manifest.comptes`, retirer les bibliothèques ajoutées ici
 (`subnet members remove`), puis tout ressaisir.
 
-Le chiffrement protège le fichier, ses copies et ses sauvegardes, pas une machine
+Le chiffrement protège les fichiers, leurs copies et leurs sauvegardes, pas une machine
 déjà compromise : le service doit connaître les mots de passe pour répondre aux
-applications Subsonic. Ceux de `config.toml` restent en clair dans ce fichier.
+applications Subsonic.
 
 Pour un compte de `config.toml`, seul le rattachement se change ici ; le nom, le mot
 de passe et le rôle restent dans ce fichier. Le rattachement choisi dans la page

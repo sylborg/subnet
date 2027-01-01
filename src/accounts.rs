@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use rand_core::{OsRng, RngCore};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
+use ring::pbkdf2;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{validate_users, Config, UserConfig};
@@ -93,32 +95,46 @@ impl ManagedUser {
 /// En-tête du fichier, authentifié avec son contenu.
 const HEADER: &[u8] = b"subnet-comptes-v1\n";
 
-fn cipher(key: &[u8; 32]) -> Result<LessSafeKey> {
-    let key = UnboundKey::new(&CHACHA20_POLY1305, key)
+const SALT_LEN: usize = 16;
+/// Recommandation OWASP pour PBKDF2-HMAC-SHA256 : la clé est une phrase choisie.
+const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
+
+fn cipher(key: &str, salt: &[u8]) -> Result<LessSafeKey> {
+    let mut derived = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ROUNDS,
+        salt,
+        key.as_bytes(),
+        &mut derived,
+    );
+    let key = UnboundKey::new(&CHACHA20_POLY1305, &derived)
         .map_err(|_| Error::Config("clé des comptes inutilisable".into()))?;
     Ok(LessSafeKey::new(key))
 }
 
-/// En-tête, nonce tiré au hasard à chaque écriture, puis texte chiffré.
-fn encrypt(key: &[u8; 32], mut data: Vec<u8>) -> Result<Vec<u8>> {
-    let mut nonce = [0u8; NONCE_LEN];
+/// En-tête, sel et nonce tirés au hasard à chaque écriture, texte chiffré.
+fn encrypt(key: &str, mut data: Vec<u8>) -> Result<Vec<u8>> {
+    let (mut salt, mut nonce) = ([0u8; SALT_LEN], [0u8; NONCE_LEN]);
+    OsRng.fill_bytes(&mut salt);
     OsRng.fill_bytes(&mut nonce);
-    cipher(key)?
+    cipher(key, &salt)?
         .seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(HEADER),
             &mut data,
         )
         .map_err(|_| Error::Config("chiffrement des comptes impossible".into()))?;
-    Ok([HEADER, &nonce, &data].concat())
+    Ok([HEADER, &salt, &nonce, &data].concat())
 }
 
 /// `None` : autre clé, fichier modifié ou non chiffré.
-fn decrypt(key: &[u8; 32], file: &[u8]) -> Option<Vec<u8>> {
-    let (nonce, data) = file.strip_prefix(HEADER)?.split_at_checked(NONCE_LEN)?;
+fn decrypt(key: &str, file: &[u8]) -> Option<Vec<u8>> {
+    let (salt, rest) = file.strip_prefix(HEADER)?.split_at_checked(SALT_LEN)?;
+    let (nonce, data) = rest.split_at_checked(NONCE_LEN)?;
     let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
     let mut data = data.to_vec();
-    let plain = cipher(key)
+    let plain = cipher(key, salt)
         .ok()?
         .open_in_place(nonce, Aad::from(HEADER), &mut data)
         .ok()?;
@@ -238,25 +254,27 @@ impl Accounts {
 mod tests {
     use super::*;
 
+    const KEY: &str = "la phrase que j'ai choisie";
+
     #[test]
     fn le_fichier_ne_s_ouvre_qu_intact_et_avec_sa_cle() {
-        let key = [7u8; 32];
-        let file = encrypt(&key, b"mot-de-passe".to_vec()).unwrap();
+        let file = encrypt(KEY, b"mot-de-passe".to_vec()).unwrap();
         assert!(!file.windows(12).any(|w| w == b"mot-de-passe"));
-        assert_eq!(decrypt(&key, &file).unwrap(), b"mot-de-passe");
-        assert!(decrypt(&[8u8; 32], &file).is_none(), "autre clé");
-        for i in 0..file.len() {
+        assert_eq!(decrypt(KEY, &file).unwrap(), b"mot-de-passe");
+        assert!(decrypt("une autre phrase choisie", &file).is_none());
+        let salt = HEADER.len();
+        let nonce = salt + SALT_LEN;
+        for i in [0, salt, nonce, nonce + NONCE_LEN, file.len() - 1] {
             let mut altered = file.clone();
             altered[i] ^= 1;
-            assert!(decrypt(&key, &altered).is_none(), "octet {i} modifié");
+            assert!(decrypt(KEY, &altered).is_none(), "octet {i} modifié");
         }
-        assert!(decrypt(&key, b"{}").is_none(), "non chiffré");
+        assert!(decrypt(KEY, b"{}").is_none(), "non chiffré");
     }
 
     #[test]
     fn deux_ecritures_identiques_different() {
-        let key = [7u8; 32];
-        let write = || encrypt(&key, b"x".to_vec()).unwrap();
+        let write = || encrypt(KEY, b"x".to_vec()).unwrap();
         assert_ne!(write(), write());
     }
 }

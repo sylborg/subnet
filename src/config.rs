@@ -68,7 +68,7 @@ pub struct Config {
     /// Absente : pas de lien.
     #[serde(default)]
     pub mediatheque_url: Option<String>,
-    /// Fichier contenant la clé (32 octets en hex) qui chiffre les comptes et
+    /// Fichier contenant la clé (phrase au choix) qui chiffre les comptes et
     /// accès gérés dans `/admin` (ADR 0014). Absent : cette gestion est fermée.
     #[serde(default)]
     pub accounts_key_file: Option<String>,
@@ -109,11 +109,12 @@ pub fn default_shared_lists() -> Vec<SharedList> {
 #[derive(Debug, Clone, Deserialize)]
 pub struct UserConfig {
     pub name: String,
-    /// Mot de passe : auth token legacy `t = md5hex(password + s)`.
-    #[serde(default)]
+    /// Mot de passe : auth token legacy `t = md5hex(password + s)`. En clair,
+    /// ou `{ file = "chemin" }` (credential systemd, ADR 0014).
+    #[serde(default, deserialize_with = "secret")]
     pub password: Option<String>,
-    /// apiKey OpenSubsonic (alternative au mot de passe).
-    #[serde(default)]
+    /// apiKey OpenSubsonic (alternative au mot de passe), mêmes écritures.
+    #[serde(default, deserialize_with = "secret")]
     pub api_key: Option<String>,
     /// **Bibliothèque de rattachement** (issue #76 / E5, modèle tranché par
     /// #75) : id d'un membre du manifeste — la bibliothèque « fait foi » de
@@ -135,6 +136,34 @@ pub struct UserConfig {
     /// `password` ; ne donne aucun droit sur l'API Subsonic.
     #[serde(default)]
     pub admin: bool,
+}
+
+/// Longueur minimale de la clé des comptes : elle peut être attaquée hors ligne.
+const MIN_KEY: usize = 20;
+
+/// Secret seul dans son fichier, sans le saut de ligne final.
+fn read_secret(path: &str) -> std::result::Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("lecture de {path}: {e}"))?;
+    match text.trim_end_matches(['\r', '\n']) {
+        "" => Err(format!("{path} est vide")),
+        secret => Ok(secret.to_string()),
+    }
+}
+
+/// `"valeur"` ou `{ file = "chemin" }`.
+fn secret<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Secret {
+        Plain(String),
+        File { file: String },
+    }
+    match Secret::deserialize(d)? {
+        Secret::Plain(value) => Ok(Some(value)),
+        Secret::File { file } => read_secret(&file)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 fn default_manifest_path() -> String {
@@ -208,19 +237,19 @@ impl Config {
         Ok(bytes)
     }
 
-    /// Clé des comptes gérés dans `/admin`, lue dans `accounts_key_file`.
-    pub fn accounts_key(&self) -> Result<Option<[u8; 32]>> {
+    /// Clé des comptes gérés dans `/admin` : la phrase choisie par
+    /// l'administrateur, lue dans `accounts_key_file`.
+    pub fn accounts_key(&self) -> Result<Option<String>> {
         let Some(path) = &self.accounts_key_file else {
             return Ok(None);
         };
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| Error::Config(format!("accounts_key_file : lecture de {path}: {e}")))?;
-        let mut key = [0u8; 32];
-        hex::decode_to_slice(text.trim(), &mut key).map_err(|_| {
-            Error::Config(format!(
-                "accounts_key_file : {path} doit contenir 64 chiffres hexadécimaux (openssl rand -hex 32)"
-            ))
-        })?;
+        let key =
+            read_secret(path).map_err(|e| Error::Config(format!("accounts_key_file : {e}")))?;
+        if key.chars().count() < MIN_KEY {
+            return Err(Error::Config(format!(
+                "accounts_key_file : clé trop courte, {MIN_KEY} caractères au moins"
+            )));
+        }
         Ok(Some(key))
     }
 
@@ -403,5 +432,52 @@ home_credential = {{ type = "api_key", env = "SUBNET_TEST_B_KEY" }}
 "#
         );
         load_tmp("distincts", &body).expect("comptes distincts sur le même membre → accepté");
+    }
+
+    /// Configuration minimale lue depuis le disque ; `secret` : contenu du
+    /// fichier cité par `password`.
+    fn load_with_password_file(tag: &str, secret: Option<&str>) -> Result<Config> {
+        let base = std::env::temp_dir().join(format!("subnet-{tag}-{}", std::process::id()));
+        let (path, file) = (base.with_extension("toml"), base.with_extension("secret"));
+        if let Some(secret) = secret {
+            std::fs::write(&file, secret).unwrap();
+        }
+        let hex = "11".repeat(32);
+        let text = format!(
+            r#"
+listen_addr = "127.0.0.1:0"
+database_url = "sqlite::memory:"
+manifest_hmac_secret = "hex:{hex}"
+stream_token_secret = "hex:{hex}"
+stream_token_ttl_secs = 300
+scan_interval_secs = 3600
+accounts_key_file = '{file}'
+[[users]]
+name = "alice"
+password = {{ file = '{file}' }}
+"#,
+            file = file.display()
+        );
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path);
+        let _ = std::fs::remove_file(&path);
+        config
+    }
+
+    #[test]
+    fn mot_de_passe_lu_dans_un_fichier_sans_le_saut_de_ligne() {
+        let config = load_with_password_file("mdp", Some(" avec espaces \n")).unwrap();
+        assert_eq!(config.users[0].password.as_deref(), Some(" avec espaces "));
+        let error = config.accounts_key().unwrap_err().to_string();
+        assert!(error.contains("trop courte"), "{error}");
+        assert!(!error.contains("avec espaces"), "{error}");
+    }
+
+    #[test]
+    fn fichier_de_mot_de_passe_absent_ou_vide_refuse() {
+        let missing = load_with_password_file("absent", None).unwrap_err();
+        assert!(missing.to_string().contains("lecture de"), "{missing}");
+        let empty = load_with_password_file("vide", Some("\n")).unwrap_err();
+        assert!(empty.to_string().contains("est vide"), "{empty}");
     }
 }

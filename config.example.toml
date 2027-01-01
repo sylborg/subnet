@@ -64,7 +64,7 @@ scan_interval_secs = 3600
 # mediatheque_url = "https://media.example.tld"
 
 # Clé qui chiffre les comptes et accès gérés dans /admin (ADR 0014) : chemin d'un
-# fichier contenant `openssl rand -hex 32`. Avec systemd, voir le README. Absente :
+# fichier contenant une phrase de ton choix, 20 caractères au moins. Avec systemd, voir le README. Absente :
 # /admin ne gère ni comptes ni accès.
 # accounts_key_file = "/run/credentials/subnet.service/comptes"
 
@@ -76,6 +76,8 @@ scan_interval_secs = 3600
 [[users]]
 name = "alice"
 password = "change-me"
+# Hors de ce fichier (credential systemd, voir le README ; vaut aussi pour api_key) :
+# password = { file = "/run/credentials/subnet.service/alice" }
 # api_key = "..."           # alternative à password
 # admin = true              # accès à /admin (ADR 0009), exige password
 # Bibliothèque de rattachement (issue #76 / E5) : membre du manifeste sur

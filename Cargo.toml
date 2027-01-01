@@ -68,6 +68,10 @@ strip = true
 lto = true
 codegen-units = 1
 
+[profile.dev.package.ring]
+# Dérivation de clé volontairement coûteuse : sans cela, les tests traînent.
+opt-level = 3
+
 [lints.clippy]
 # Invariant §7 : pas de unwrap() hors tests (exemption via clippy.toml).
 unwrap_used = "warn"

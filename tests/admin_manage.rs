@@ -39,7 +39,7 @@ impl Hub {
         config.users[0].admin = true;
         change(&mut config.users[0]);
         let key = format!("{}.cle", config.manifest_path);
-        std::fs::write(&key, "42".repeat(32)).unwrap();
+        std::fs::write(&key, "la phrase que j'ai choisie\n").unwrap();
         config.accounts_key_file = Some(key);
         let (url, state) = hub_from_config(config.clone()).await;
         let mut hub = Self {
@@ -441,7 +441,11 @@ async fn aucun_mot_de_passe_lisible_sur_le_disque() {
 
     // Autre clé, ou plus de clé : le Hub refuse de démarrer, il n'oublie rien.
     let mut config = hub.config.clone();
-    std::fs::write(config.accounts_key_file.as_ref().unwrap(), "43".repeat(32)).unwrap();
+    std::fs::write(
+        config.accounts_key_file.as_ref().unwrap(),
+        "une autre phrase choisie",
+    )
+    .unwrap();
     let error = AppState::build(config.clone()).await.err().unwrap();
     assert!(error.to_string().contains("autre clé"), "{error}");
     config.accounts_key_file = None;
