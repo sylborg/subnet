@@ -30,6 +30,8 @@ const FRAUNCES: &[u8] = include_bytes!("admin/fraunces-latin.woff2");
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin", get(page).post(act))
+        // Sinon le repli Subsonic répond « credentials invalides » au navigateur.
+        .route("/admin/", get(|| async { Redirect::to("/admin") }))
         .route("/admin/bibliotheques", post(manage::library))
         .route("/admin/comptes", post(manage::account))
         .route("/admin/connexion", post(login))

@@ -345,3 +345,15 @@ async fn la_bibliotheque_de_rattachement_est_protegee() {
     }
     assert!(count(&state, "b").await > 0);
 }
+
+#[tokio::test]
+async fn la_barre_oblique_finale_mene_a_la_page() {
+    let (hub, ..) = hub("slash", |_| ()).await;
+    let resp = http_no_redirect()
+        .get(format!("{hub}/admin/"))
+        .send()
+        .await
+        .expect("GET /admin/");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(resp.headers()["location"], "/admin");
+}
