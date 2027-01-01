@@ -52,8 +52,11 @@ async fn confirmed(
     let lock = state.admin_lock.lock().await;
     tokio::time::sleep(REFUSED_PAUSE).await;
     drop(lock);
-    let text = "Ton mot de passe est refusé : rien n'a été changé.";
-    Err(show(state, &admin, StatusCode::UNAUTHORIZED, text).await)
+    let text = format!(
+        "Rien n'a été changé : le dernier champ attend le mot de passe Subnet du compte « {admin} », \
+         celui de ta connexion à cette page."
+    );
+    Err(show(state, &admin, StatusCode::UNAUTHORIZED, &text).await)
 }
 
 async fn show(state: &AppState, admin: &str, status: StatusCode, error: &str) -> Response {
@@ -224,7 +227,7 @@ async fn change_account(state: &AppState, form: &AccountForm, admin: &str) -> Re
 /// Dernière ligne de chaque formulaire.
 fn confirm(action: &str, button: &str, class: &str) -> String {
     format!(
-        "<label>Ton mot de passe d'administrateur<input name=\"admin_password\" type=\"password\" \
+        "<label>Ton mot de passe Subnet (celui de ta connexion à cette page)<input name=\"admin_password\" type=\"password\" \
          autocomplete=\"current-password\" required></label>\
          <button class=\"{class}\" name=\"action\" value=\"{action}\">{button}</button></form>"
     )

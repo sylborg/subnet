@@ -154,7 +154,7 @@ async fn sans_le_mot_de_passe_rien_ne_change() {
     let library = hub.post("bibliotheques", &library).await;
     for (status, page) in [account, library] {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert!(page.contains("mot de passe est refusé"));
+        assert!(page.contains("mot de passe Subnet du compte « alice »"));
     }
     assert!(!hub.secrets_file().exists());
     assert_eq!(std::fs::read(&hub.config.manifest_path).unwrap(), manifest);
