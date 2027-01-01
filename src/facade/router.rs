@@ -249,7 +249,7 @@ async fn form_post_to_query(req: Request, next: Next) -> Response {
 /// 401, code Subsonic 40. Le `u` seul ne suffit jamais.
 async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let params = parse_query(req.uri().query().unwrap_or(""));
-    match state.identity.authenticate(&params) {
+    match state.accounts().identity.authenticate(&params) {
         Some(user) => {
             req.extensions_mut().insert(user);
             next.run(req).await
@@ -1228,7 +1228,7 @@ async fn get_user(
             "lecture du compte d'un autre utilisateur".into(),
         ));
     }
-    let writes = state.identity.home_of(&user).is_some();
+    let writes = state.accounts().identity.home_of(&user).is_some();
     Ok(Json(subsonic::ok(json!({
         "user": {
             "username": user.0,

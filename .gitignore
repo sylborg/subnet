@@ -8,6 +8,9 @@ config.toml
 # Manifeste de cluster signé réel (issue #5) : contient les vraies URL des
 # membres — jamais commité (les credentials restent en env, hors dépôt).
 /manifest.json
+# Comptes et accès créés dans /admin (mots de passe).
+*.comptes.json
+*.comptes.tmp
 env/manifest.json
 env/manifest.unsigned.json
 .idea/

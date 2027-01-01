@@ -1,14 +1,14 @@
 //! État partagé entre les briques du Hub.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use crate::accounts::{Accounts, Managed};
 use crate::config::Config;
 use crate::error::Result;
 use crate::facade::admin::Sessions;
 use crate::facade::shared::SharedListCache;
-use crate::identity::IdentityManager;
 use crate::index::scan::Scanner;
 use crate::index::store::IndexStore;
 use crate::query::engine::QueryEngine;
@@ -23,8 +23,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     /// Brique 2.
     pub registry: Arc<Registry>,
-    /// Brique 3.
-    pub identity: Arc<IdentityManager>,
+    /// Brique 3 : comptes en vigueur (configuration et `/admin`).
+    pub(crate) accounts: Arc<RwLock<Arc<Accounts>>>,
     /// Brique 4 (stockage de l'index global).
     pub store: Arc<IndexStore>,
     /// Brique 5.
@@ -49,18 +49,14 @@ impl AppState {
         // l'environnement — aucun credential en clair dans le dépôt.
         let manifest_secret = config.manifest_secret_bytes()?;
         let signed = SignedManifest::load(Path::new(&config.manifest_path), &manifest_secret)?;
-        let resolved = signed.resolve_members()?;
+        let managed = Managed::load(Path::new(&config.manifest_path))?;
+        let resolved = signed.resolve_members_with(&managed.secrets)?;
         let timeout = Duration::from_secs(config.member_request_timeout_secs);
         let registry = Arc::new(Registry::from_resolved(signed, &resolved, timeout)?);
         // Issue #76 (E5) : bibliothèques de rattachement des utilisateurs —
         // home_member doit être un membre du manifeste vérifié (rejet au
         // chargement sinon), credential délégué résolu depuis l'env.
-        let homes = crate::identity::resolve_home_accounts(&config.users, &resolved)?;
-        let identity = Arc::new(IdentityManager::from_resolved(
-            &config.users,
-            &resolved,
-            &homes,
-        ));
+        let accounts = Accounts::new(&config.users, &managed, &resolved)?;
         let store = IndexStore::connect(&config.database_url).await?;
         store.migrate().await?;
         // Issue #54 (C7, invariant §5 « pas d'orphelines ») : au démarrage,
@@ -96,7 +92,7 @@ impl AppState {
         Ok(Self {
             config: Arc::new(config),
             registry,
-            identity,
+            accounts: Arc::new(RwLock::new(Arc::new(accounts))),
             store: Arc::new(store),
             query,
             stream,
@@ -106,6 +102,16 @@ impl AppState {
             admin_lock: Arc::default(),
             sessions: Arc::default(),
         })
+    }
+
+    /// Comptes en vigueur au moment de l'appel.
+    pub fn accounts(&self) -> Arc<Accounts> {
+        let accounts = self.accounts.read().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(&accounts)
+    }
+
+    pub(crate) fn set_accounts(&self, accounts: Accounts) {
+        *self.accounts.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(accounts);
     }
 
     /// **Sondage de santé continu** (issue #7, B3) : `ping` + découverte des

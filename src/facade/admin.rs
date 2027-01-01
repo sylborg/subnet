@@ -1,6 +1,7 @@
-//! Interface d'administration des bibliothèques (ADR 0009) : pages HTML sous
-//! `/admin`, mire de connexion et session par cookie, sans JavaScript.
+//! Interface d'administration (ADR 0009 et 0014) : pages HTML sous `/admin`,
+//! mire de connexion et session par cookie, sans JavaScript.
 
+mod manage;
 mod session;
 
 use std::time::Instant;
@@ -18,7 +19,6 @@ use crate::domain::MemberId;
 use crate::error::{Error, Result};
 use crate::registry::member::Member;
 use crate::registry::status::MemberStatus;
-use crate::registry::tokens_equal;
 
 pub use session::Sessions;
 
@@ -30,6 +30,8 @@ const FRAUNCES: &[u8] = include_bytes!("admin/fraunces-latin.woff2");
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin", get(page).post(act))
+        .route("/admin/bibliotheques", post(manage::library))
+        .route("/admin/comptes", post(manage::account))
         .route("/admin/connexion", post(login))
         .route("/admin/deconnexion", post(logout))
         .route(
@@ -44,7 +46,7 @@ pub fn routes() -> Router<AppState> {
 
 /// Sans administrateur déclaré, l'interface n'existe pas.
 fn enabled(state: &AppState) -> bool {
-    state.config.users.iter().any(|u| u.admin)
+    state.accounts().users.iter().any(|u| u.admin)
 }
 
 async fn font(State(state): State<AppState>, bytes: &'static [u8]) -> Response {
@@ -102,13 +104,9 @@ async fn login(
     if !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let known = state.config.users.iter().any(|u| {
-        u.admin
-            && u.name == form.username
-            && u.password
-                .as_deref()
-                .is_some_and(|p| tokens_equal(p, &form.password))
-    });
+    let accounts = state.accounts();
+    let known = accounts.is_admin(&form.username)
+        && accounts.check_password(&form.username, &form.password);
     if !known {
         // Ni nom ni mot de passe au journal ; le 401 alimente fail2ban.
         tracing::warn!("connexion à l'administration refusée");
@@ -253,7 +251,7 @@ fn login_page(error: Option<&str>) -> String {
              <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>\
              <button class=\"plein\">Entrer</button>\
              <p class=\"alerte\" role=\"alert\">{error}</p>\
-             <small>Administration des bibliothèques.</small></form>"
+             <small>Administration.</small></form>"
         ),
     )
 }
@@ -296,6 +294,7 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
     let mut members = state.registry.members().await;
     let order = state.registry.manifest_order();
     members.sort_by_key(|m| order.iter().position(|x| x == &m.id));
+    let accounts = state.accounts();
     let mut cards = String::new();
     for m in &members {
         let id = escape(&m.id.0);
@@ -306,7 +305,7 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
         } else {
             ("disable", "Désactiver", "")
         };
-        let attached = attached(&state.config.users, &m.id);
+        let attached = attached(&accounts.users, &m.id);
         let frame = if attached.is_empty() { "" } else { "rattachee" };
         cards.push_str(&format!(
             "<article class=\"{frame}\">{attached}<div class=\"identite\"><h2>{id}</h2><p>{url}</p><p>{entries} entrées indexées</p></div>\
@@ -317,13 +316,15 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
              <details><summary>Supprimer…</summary><form method=\"post\" action=\"/admin\">\
              <input type=\"hidden\" name=\"id\" value=\"{id}\">\
              <input name=\"confirm\" placeholder=\"retaper {id}\" aria-label=\"retaper {id}\" required autocomplete=\"off\">\
-             <button class=\"danger\" name=\"action\" value=\"remove\">Supprimer</button></form></details></article>",
+             <button class=\"danger\" name=\"action\" value=\"remove\">Supprimer</button></form></details>{access}</article>",
+            access = manage::access_form(m),
             url = escape(&m.url),
         ));
     }
     let error = error
         .map(|e| format!("<p class=\"alerte\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
+    let admin_name = admin;
     let admin = escape(admin);
     let link = state
         .config
@@ -337,7 +338,7 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
         })
         .unwrap_or_default();
     Ok(document(
-        "Subnet · bibliothèques",
+        "Subnet · administration",
         "",
         &format!(
             "<header>{LOGO}<form method=\"post\" action=\"/admin/deconnexion\">{link}<span>{admin}</span>\
@@ -347,9 +348,10 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
              <li class=\"degrade\"><span class=\"pastille\"></span>Dégradée</li>\
              <li class=\"desactive\"><span class=\"pastille\"></span>Désactivée</li>\
              <li class=\"injoignable\"><span class=\"pastille\"></span>Injoignable</li></ul>\
-             {error}{cards}<p class=\"note\">Désactiver masque les morceaux et garde l'index. Supprimer \
-             retire la bibliothèque du cluster et purge son index ; la remettre se fait en ligne de \
-             commande.</p></main>"
+             {error}{cards}{add}<p class=\"note\">Désactiver masque les morceaux et garde l'index. Supprimer \
+             retire la bibliothèque du hub et purge son index.</p>{people}</main>",
+            add = manage::add_library_form(),
+            people = manage::accounts_section(&accounts, &members, admin_name),
         ),
     ))
 }

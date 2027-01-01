@@ -164,12 +164,6 @@ impl Config {
         if self.listen_addr.trim().is_empty() {
             return Err(Error::Config("listen_addr vide".into()));
         }
-        if let Some(u) = self.users.iter().find(|u| u.admin && u.password.is_none()) {
-            return Err(Error::Config(format!(
-                "utilisateur '{}' : admin exige un password",
-                u.name
-            )));
-        }
         // Posée telle quelle dans un `href` : pas de `javascript:` ni consorts.
         if let Some(url) = &self.mediatheque_url {
             if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -189,78 +183,7 @@ impl Config {
                 "health_check_interval_secs doit être > 0".into(),
             ));
         }
-        if self.users.is_empty() {
-            return Err(Error::Config(
-                "aucun utilisateur déclaré (section [[users]] requise : la facade exige une auth)"
-                    .into(),
-            ));
-        }
-        let mut user_names = std::collections::HashSet::new();
-        // ADR 0005 §2 : unicité du compte délégué par bibliothèque — la paire
-        // (home_member, home_user) identifie un compte sur un membre ; deux
-        // utilisateurs Hub ne peuvent pas la partager (leurs écritures seraient
-        // confondues sur le membre).
-        let mut home_accounts = std::collections::HashSet::new();
-        for u in &self.users {
-            // Le nom d'utilisateur entre dans le payload du jeton HMAC scopé
-            // utilisateur (séparateur '.') : un '.' casserait le parsage (C5).
-            if u.name.trim().is_empty() || u.name.contains('.') || u.name.contains(' ') {
-                return Err(Error::Config(format!(
-                    "nom d'utilisateur '{}' invalide : non vide, sans '.' ni espace",
-                    u.name
-                )));
-            }
-            if !user_names.insert(u.name.clone()) {
-                return Err(Error::Config(format!(
-                    "utilisateur '{}' déclaré en double",
-                    u.name
-                )));
-            }
-            let has_key = u.api_key.as_deref().is_some_and(|k| !k.is_empty());
-            let has_pass = u.password.as_deref().is_some_and(|p| !p.is_empty());
-            if !has_key && !has_pass {
-                return Err(Error::Config(format!(
-                    "utilisateur '{}' : au moins un credential requis (password ou api_key)",
-                    u.name
-                )));
-            }
-            // Issue #76 (E5) : bibliothèque de rattachement + credential délégué.
-            if let Some(home) = &u.home_member {
-                let id = crate::domain::MemberId(home.clone());
-                if !id.is_valid_segment() {
-                    return Err(Error::Config(format!(
-                        "utilisateur '{}' : home_member '{home}' invalide (segment non vide, sans '.' ni espace)",
-                        u.name
-                    )));
-                }
-                if u.home_credential.is_none() {
-                    return Err(Error::Config(format!(
-                        "utilisateur '{}' : home_member '{home}' exige home_credential (référence env, jamais de secret en clair)",
-                        u.name
-                    )));
-                }
-                let home_user = u.home_user.as_deref().unwrap_or(u.name.as_str());
-                if !home_accounts.insert((home.as_str(), home_user)) {
-                    return Err(Error::Config(format!(
-                        "utilisateur '{}' : le compte '{home_user}' sur la bibliothèque '{home}' est déjà la bibliothèque de rattachement d'un autre utilisateur (unicité du compte délégué par membre, ADR 0005 §2)",
-                        u.name
-                    )));
-                }
-            } else if u.home_credential.is_some() {
-                return Err(Error::Config(format!(
-                    "utilisateur '{}' : home_credential sans home_member",
-                    u.name
-                )));
-            }
-            if let Some(hu) = &u.home_user {
-                if hu.trim().is_empty() || hu.contains('.') || hu.contains(' ') {
-                    return Err(Error::Config(format!(
-                        "utilisateur '{}' : home_user '{hu}' invalide (non vide, sans '.' ni espace)",
-                        u.name
-                    )));
-                }
-            }
-        }
+        validate_users(&self.users)?;
         // Issue #11 (C3) : la politique de sélection est validée au chargement
         // (échec précoce sur un critère inconnu).
         self.source_policy()?;
@@ -289,6 +212,89 @@ impl Config {
             .ok_or_else(|| Error::Config("stream_token_secret doit commencer par 'hex:'".into()))?;
         hex::decode(hex_str).map_err(|e| Error::Config(format!("secret de jeton invalide: {e}")))
     }
+}
+
+/// Règles communes aux comptes de la configuration et de `/admin`.
+pub fn validate_users(users: &[UserConfig]) -> Result<()> {
+    if let Some(u) = users.iter().find(|u| u.admin && u.password.is_none()) {
+        return Err(Error::Config(format!(
+            "utilisateur '{}' : admin exige un password",
+            u.name
+        )));
+    }
+    if users.is_empty() {
+        return Err(Error::Config(
+            "aucun utilisateur déclaré (section [[users]] requise : la facade exige une auth)"
+                .into(),
+        ));
+    }
+    let mut user_names = std::collections::HashSet::new();
+    // ADR 0005 §2 : unicité du compte délégué par bibliothèque — la paire
+    // (home_member, home_user) identifie un compte sur un membre ; deux
+    // utilisateurs Hub ne peuvent pas la partager (leurs écritures seraient
+    // confondues sur le membre).
+    let mut home_accounts = std::collections::HashSet::new();
+    for u in users {
+        // Le nom d'utilisateur entre dans le payload du jeton HMAC scopé
+        // utilisateur (séparateur '.') : un '.' casserait le parsage (C5).
+        if u.name.trim().is_empty() || u.name.contains('.') || u.name.contains(' ') {
+            return Err(Error::Config(format!(
+                "nom d'utilisateur '{}' invalide : non vide, sans '.' ni espace",
+                u.name
+            )));
+        }
+        if !user_names.insert(u.name.clone()) {
+            return Err(Error::Config(format!(
+                "utilisateur '{}' déclaré en double",
+                u.name
+            )));
+        }
+        let has_key = u.api_key.as_deref().is_some_and(|k| !k.is_empty());
+        let has_pass = u.password.as_deref().is_some_and(|p| !p.is_empty());
+        if !has_key && !has_pass {
+            return Err(Error::Config(format!(
+                "utilisateur '{}' : au moins un credential requis (password ou api_key)",
+                u.name
+            )));
+        }
+        // Issue #76 (E5) : bibliothèque de rattachement + credential délégué.
+        if let Some(home) = &u.home_member {
+            let id = crate::domain::MemberId(home.clone());
+            if !id.is_valid_segment() {
+                return Err(Error::Config(format!(
+                        "utilisateur '{}' : home_member '{home}' invalide (segment non vide, sans '.' ni espace)",
+                        u.name
+                    )));
+            }
+            if u.home_credential.is_none() {
+                return Err(Error::Config(format!(
+                        "utilisateur '{}' : home_member '{home}' exige home_credential (référence env, jamais de secret en clair)",
+                        u.name
+                    )));
+            }
+            let home_user = u.home_user.as_deref().unwrap_or(u.name.as_str());
+            if !home_accounts.insert((home.as_str(), home_user)) {
+                return Err(Error::Config(format!(
+                        "utilisateur '{}' : le compte '{home_user}' sur la bibliothèque '{home}' est déjà la bibliothèque de rattachement d'un autre utilisateur (unicité du compte délégué par membre, ADR 0005 §2)",
+                        u.name
+                    )));
+            }
+        } else if u.home_credential.is_some() {
+            return Err(Error::Config(format!(
+                "utilisateur '{}' : home_credential sans home_member",
+                u.name
+            )));
+        }
+        if let Some(hu) = &u.home_user {
+            if hu.trim().is_empty() || hu.contains('.') || hu.contains(' ') {
+                return Err(Error::Config(format!(
+                    "utilisateur '{}' : home_user '{hu}' invalide (non vide, sans '.' ni espace)",
+                    u.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

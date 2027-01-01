@@ -129,7 +129,7 @@ async fn read(home: Home, list: SharedList) -> Result<Contribution> {
 /// erreur est sautée.
 async fn contributions(state: &AppState, list: SharedList) -> Vec<Contribution> {
     let mut calls = JoinSet::new();
-    for user in &state.config.users {
+    for user in &state.accounts().users {
         match Home::of(state, &HubUser(user.name.clone())).await {
             Ok(Some(home)) => {
                 calls.spawn(read(home, list));
