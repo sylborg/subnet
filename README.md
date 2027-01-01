@@ -121,7 +121,7 @@ pointant dessus (`id = "stub"`, `url = "http://127.0.0.1:4599"`,
 `credential = {"type": "password", "env": "SUBNET_MEMBER_STUB_PASSWORD"}` avec
 `export SUBNET_MEMBER_STUB_PASSWORD=stub-password`).
 <!-- source: test-utils/src/lib.rs, test-utils/src/bin/subsonic_stub.rs, manifest.example.json -->
-Tests d'intégration : `cargo test --test a5_subsonic_member`.
+Tests d'intégration : `cargo test --test main` (une suite : `cargo test --test main a5_subsonic_member`).
 
 ### Valider contre un vrai serveur (hors CI)
 

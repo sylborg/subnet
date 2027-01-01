@@ -1,7 +1,7 @@
 //! Listes d'albums communes (ADR 0008) : alice est rattachée à m1, bob à m2,
 //! carol n'a pas de bibliothèque.
 
-mod common;
+use crate::common;
 
 use common::{hub_homes, HomesHub, ALICE_KEY, ALICE_ON_M1, BOB_KEY, BOB_ON_M2, CAROL_KEY};
 use serde_json::Value;

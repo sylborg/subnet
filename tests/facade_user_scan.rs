@@ -4,7 +4,7 @@
 //! alice est rattachée à m1, carol n'a pas de bibliothèque (fixture
 //! `hub_homes` : m1 a 5 morceaux, m2 les mêmes + 2 de l'album `al-solo`).
 
-mod common;
+use crate::common;
 
 use common::{get_json_status, http_no_redirect, hub_homes, ALICE_KEY, CAROL_KEY};
 

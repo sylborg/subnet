@@ -12,6 +12,8 @@ edition = "2021"
 rust-version = "1.94"
 description = "Surcouche de fédération pour serveurs Subsonic/OpenSubsonic : agrège un cluster de bibliothèques musicales en une unique API OpenSubsonic."
 license = "GPL-3.0-only"
+# Tests réunis dans tests/main.rs (un seul exécutable).
+autotests = false
 repository = "https://github.com/sylborg/subnet"
 
 [dependencies]
@@ -54,6 +56,16 @@ sea-orm-migration = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tok
 # version requise par cargo-deny (bans.wildcards = "deny") même sur un path.
 subnet-stub = { path = "test-utils", version = "0.1.0" }
 
+[[test]]
+name = "main"
+
+# Exécutables à part : ces suites installent un logger global au processus.
+[[test]]
+name = "client_mock"
+
+[[test]]
+name = "f1_observability"
+
 # SonarCloud (SonarScanner for Cargo, `cargo sonar-scanner`) : les clés en
 # kebab-case reçoivent le préfixe `sonar.` (ex. project-key → sonar.projectKey).
 # Le token d'analyse se fournit via la variable d'environnement SONAR_TOKEN
@@ -67,6 +79,14 @@ organization = "sylborg"
 strip = true
 lto = true
 codegen-units = 1
+
+[profile.dev]
+# Infos de débogage réduites : target/ gonflait de plusieurs Go par jour. Les
+# traces gardent les numéros de ligne ; pour inspecter les variables au débogueur, "full".
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.dev.package.ring]
 # Dérivation de clé volontairement coûteuse : sans cela, les tests traînent.

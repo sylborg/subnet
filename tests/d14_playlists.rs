@@ -4,7 +4,7 @@
 //! alice est rattachée à m1, carol n'a pas de bibliothèque ; m2 porte en
 //! plus l'album `al-solo`, absent de m1 (fixture `hub_homes`).
 
-mod common;
+use crate::common;
 
 use serde_json::Value;
 

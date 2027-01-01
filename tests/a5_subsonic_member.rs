@@ -15,7 +15,7 @@
 //!   SEC-N5 : aucune 302, le credential du compte de service ne fuit pas) ;
 //! - `getAlbumList2` / `getArtists` / `getAlbum` / `getCoverArt` acheminés.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

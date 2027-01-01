@@ -1,7 +1,7 @@
 //! ADR 0007 : l'application Subsonic officielle (`c=android`) reçoit des ids
 //! numériques et peut les renvoyer.
 
-mod common;
+use crate::common;
 
 use serde_json::Value;
 

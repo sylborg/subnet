@@ -2,7 +2,7 @@
 //! officielle, DSub) : réponses XML par défaut, navigation par dossiers
 //! (`getIndexes`, `getMusicDirectory`) et `search2`.
 
-mod common;
+use crate::common;
 
 use serde_json::Value;
 

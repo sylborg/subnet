@@ -17,7 +17,7 @@
 //! concurrence sont en tests unitaires de `src/index/scan.rs` ; ici on reste
 //! au niveau Hub.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

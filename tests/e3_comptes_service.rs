@@ -7,7 +7,7 @@
 //! reflété dans une réponse d'erreur. La doc de provisioning par type de
 //! serveur est `docs/provisioning-comptes-service.md`.
 
-mod common;
+use crate::common;
 
 use common::{
     get_json, get_json_status, http_no_redirect, hub_scanned, manifest_member, pure_credential,

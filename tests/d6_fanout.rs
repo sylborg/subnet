@@ -18,7 +18,7 @@
 //! - tous les membres couvrant en panne → erreur propre (JSON Subsonic
 //!   `failed`), jamais de panique ni de 500 HTML.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 

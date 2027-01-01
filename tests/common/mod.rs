@@ -2,7 +2,7 @@
 //! `b2_capabilities`, `b3_health`) : stub Subsonic, manifeste signé de test,
 //! config TOML, serveur de facade en test, client HTTP.
 //!
-//! Partagé via `mod common;` dans chaque suite de test — évite la duplication
+//! Déclaré dans `tests/main.rs`, partagé via `use crate::common;` — évite la duplication
 //! de helpers entre fichiers (remontée SonarCloud « duplicated lines »).
 
 #![allow(dead_code)]

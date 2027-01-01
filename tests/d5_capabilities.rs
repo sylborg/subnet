@@ -16,7 +16,7 @@
 //! - cluster 100% Subsonic pur : extensions vides, `getLyricsBySongId` 501,
 //!   noyau toujours servi.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 

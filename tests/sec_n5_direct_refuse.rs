@@ -13,7 +13,7 @@
 //! - aucune réponse de la facade ne contient de redirection (302) ni
 //!   d'apiKey/u/s/t du compte de service — le flux est servi en relais (200).
 
-mod common;
+use crate::common;
 
 use subnet::app::AppState;
 use subnet::registry::manifest::CredentialRef;

@@ -13,7 +13,7 @@
 //! Le stub OpenSubsonic annonce désormais `songLyrics` (versions [1, 2]) et
 //! non `lyrics`.
 
-mod common;
+use crate::common;
 
 use subnet::registry::member::Transport;
 

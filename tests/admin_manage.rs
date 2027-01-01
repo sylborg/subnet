@@ -1,6 +1,6 @@
 //! Comptes et bibliothèques gérés depuis `/admin` (ADR 0014).
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

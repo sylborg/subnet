@@ -1,7 +1,7 @@
 //! ADR 0008 : rapatriement d'un album. Le membre source est un petit serveur
 //! local dont les téléchargements sont contrôlés par le test.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

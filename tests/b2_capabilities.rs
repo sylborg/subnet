@@ -13,7 +13,7 @@
 //! - `ping` KO → profil dégradé persisté, mis à jour au refresh suivant ;
 //! - un membre retiré du registre voit son profil supprimé (pas d'orphelin).
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 

@@ -12,7 +12,7 @@
 //!   `(member, local_id)`, la provenance est requêtable (`occurrences_of`,
 //!   `content_group`, `find_by_composed`).
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

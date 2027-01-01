@@ -5,7 +5,7 @@
 //! alice est rattachée à m1, bob à m2, carol n'a pas de bibliothèque ; m2
 //! porte en plus l'album `al-solo`, absent de m1 (fixture `hub_homes`).
 
-mod common;
+use crate::common;
 
 use common::{
     get_json, http_no_redirect, hub_homes, user_calls_to, values_of, HomesHub, ALICE_KEY,
