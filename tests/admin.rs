@@ -357,3 +357,39 @@ async fn la_barre_oblique_finale_mene_a_la_page() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(resp.headers()["location"], "/admin");
 }
+
+/// Le nombre d'entrées vient du dernier scan : recompter l'index prenait plus
+/// de dix secondes sur un disque dur.
+#[tokio::test]
+async fn les_entrees_affichees_viennent_du_dernier_scan() {
+    let (url, state, _) = hub("entrees", |_| {}).await;
+    let cookie = session(&url).await;
+    assert_eq!(
+        show(&url, &cookie)
+            .await
+            .matches("9 entrées indexées")
+            .count(),
+        2
+    );
+
+    let a = MemberId("a".into());
+    state.store.start_scan(&a, "s2").await.unwrap();
+    state
+        .store
+        .update_scan_checkpoint(&a, "s2", 500, 42)
+        .await
+        .unwrap();
+    let html = show(&url, &cookie).await;
+    assert!(html.contains("Scan en cours : 42 entrées lues"), "{html}");
+
+    state.store.mark_scan_failed(&a, "s2").await.unwrap();
+    let html = show(&url, &cookie).await;
+    assert!(
+        html.contains("Dernier scan en échec après 42 entrées lues"),
+        "{html}"
+    );
+
+    state.store.delete_member(&a).await.unwrap();
+    let html = show(&url, &cookie).await;
+    assert!(html.contains("Pas encore scannée"), "{html}");
+}

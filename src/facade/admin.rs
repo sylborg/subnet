@@ -17,6 +17,7 @@ use crate::app::AppState;
 use crate::config::UserConfig;
 use crate::domain::MemberId;
 use crate::error::{Error, Result};
+use crate::index::model::{MemberScan, ScanStatus};
 use crate::registry::member::Member;
 use crate::registry::status::MemberStatus;
 
@@ -270,6 +271,23 @@ fn state_of(m: &Member) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// Entrées d'une bibliothèque d'après son dernier scan. Jamais un `COUNT` de
+/// l'index : il en lit des milliers de pages, soit plus de dix secondes sur un
+/// disque dur.
+fn entries_of(scan: Option<&MemberScan>) -> String {
+    let Some(MemberScan {
+        status, entries, ..
+    }) = scan
+    else {
+        return "Pas encore scannée".into();
+    };
+    match status {
+        ScanStatus::Complete => format!("{entries} entrées indexées"),
+        ScanStatus::Running => format!("Scan en cours : {entries} entrées lues"),
+        ScanStatus::Failed => format!("Dernier scan en échec après {entries} entrées lues"),
+    }
+}
+
 /// Utilisateurs dont `id` est la bibliothèque de rattachement, avec le nom de
 /// leur compte sur celle-ci ; lecture seule, jamais le credential.
 fn attached(users: &[UserConfig], id: &MemberId) -> String {
@@ -299,10 +317,11 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
     let accounts = state.accounts();
     // Sans clé pour les chiffrer, ni compte ni accès ne s'enregistre ici.
     let managing = state.config.accounts_key_file.is_some();
+    let scans = state.store.all_scans().await?;
     let mut cards = String::new();
     for m in &members {
         let id = escape(&m.id.0);
-        let entries = state.store.count_member(&m.id).await?;
+        let entries = entries_of(scans.iter().find(|s| s.member == m.id));
         let (class, label, detail) = state_of(m);
         let (action, button, style) = if m.disabled {
             ("enable", "Réactiver", "plein")
@@ -312,7 +331,7 @@ async fn render(state: &AppState, admin: &str, error: Option<&str>) -> Result<St
         let attached = attached(&accounts.users, &m.id);
         let frame = if attached.is_empty() { "" } else { "rattachee" };
         cards.push_str(&format!(
-            "<article class=\"{frame}\">{attached}<div class=\"identite\"><h2>{id}</h2><p>{url}</p><p>{entries} entrées indexées</p></div>\
+            "<article class=\"{frame}\">{attached}<div class=\"identite\"><h2>{id}</h2><p>{url}</p><p>{entries}</p></div>\
              <div class=\"etat {class}\"><span class=\"pastille\"></span>{label}<small>{detail}</small></div>\
              <form class=\"actions\" method=\"post\" action=\"/admin\">\
              <input type=\"hidden\" name=\"id\" value=\"{id}\">\
