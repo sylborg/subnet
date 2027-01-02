@@ -243,7 +243,6 @@ impl AppState {
 
         let (Credential::ApiKey(value) | Credential::Password(value)) = library.credential;
         managed.secrets.insert(env, value);
-        self.commit(&managed, Some(body))?;
         member.disabled = match self.registry.get(&id).await {
             Some(old) => old.disabled,
             None => false,
@@ -251,8 +250,10 @@ impl AppState {
         if !member.disabled {
             // Elle vient de répondre ; le sondage dira ses capacités.
             member.status = MemberStatus::Degraded;
+            // Avant le manifeste : en cas d'échec, rien n'est enregistré.
             self.store.set_disabled(&id, false).await?;
         }
+        self.commit(&managed, Some(body))?;
         self.registry.put(member).await;
         let state = self.clone();
         tokio::spawn(async move {

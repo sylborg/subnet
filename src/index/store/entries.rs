@@ -186,6 +186,9 @@ const UPSERT_COLUMNS: [index_entry::Column; 17] = [
     index_entry::Column::ScanId,
 ];
 
+/// Entrées écrites par transaction dans [`IndexStore::upsert_batch`].
+const WRITE_CHUNK: usize = 200;
+
 impl IndexStore {
     pub async fn upsert(&self, e: &IndexEntry, scan_id: &str) -> Result<()> {
         self.upsert_batch(std::slice::from_ref(e), scan_id).await
@@ -258,8 +261,9 @@ impl IndexStore {
         Ok(rekeyed)
     }
 
-    /// Upsert d'un lot d'entrées dans **une seule transaction** (un commit
-    /// pour tout le lot) : indispensable pour la perf du scan (~10k+ entrées).
+    /// Upsert d'un lot d'entrées, par transactions de [`WRITE_CHUNK`] : assez
+    /// grosses pour la perf du scan (~10k+ entrées), assez courtes pour que les
+    /// autres écritures passent. Lot interrompu : le scan le réécrit en entier.
     /// Toutes les entrées du lot reçoivent le `scan_id` courant.
     /// La réconciliation (entry_key/score/statut, issue #10) est recalculée ici :
     /// c'est le seul point d'écriture de l'index.
@@ -285,31 +289,43 @@ impl IndexStore {
             .iter()
             .map(|e| to_active_model(e, scan_id))
             .collect();
-        let txn = self.db.begin().await?;
-        for m in models {
-            index_entry::Entity::insert(m)
-                .on_conflict(
-                    OnConflict::columns([
-                        index_entry::Column::Member,
-                        index_entry::Column::LocalId,
-                        index_entry::Column::Kind,
-                    ])
-                    .update_columns(UPSERT_COLUMNS)
-                    .to_owned(),
-                )
-                .exec(&txn)
-                .await?;
+        let mut models = models.into_iter().peekable();
+        while models.peek().is_some() {
+            let _turn = self.write_turn().await;
+            let txn = self.db.begin().await?;
+            for m in models.by_ref().take(WRITE_CHUNK) {
+                index_entry::Entity::insert(m)
+                    .on_conflict(
+                        OnConflict::columns([
+                            index_entry::Column::Member,
+                            index_entry::Column::LocalId,
+                            index_entry::Column::Kind,
+                        ])
+                        .update_columns(UPSERT_COLUMNS)
+                        .to_owned(),
+                    )
+                    .exec(&txn)
+                    .await?;
+            }
+            txn.commit().await?;
         }
-        for e in rekeyed {
-            index_entry::Entity::update_many()
-                .col_expr(index_entry::Column::EntryKey, Expr::value(e.entry_key))
-                .filter(index_entry::Column::Member.eq(e.member.to_string()))
-                .filter(index_entry::Column::LocalId.eq(e.local_id.to_string()))
-                .filter(index_entry::Column::Kind.eq(kind_str(e.kind)))
-                .exec(&txn)
-                .await?;
+        for chunk in rekeyed.chunks(WRITE_CHUNK) {
+            let _turn = self.write_turn().await;
+            let txn = self.db.begin().await?;
+            for e in chunk {
+                index_entry::Entity::update_many()
+                    .col_expr(
+                        index_entry::Column::EntryKey,
+                        Expr::value(e.entry_key.as_str()),
+                    )
+                    .filter(index_entry::Column::Member.eq(e.member.to_string()))
+                    .filter(index_entry::Column::LocalId.eq(e.local_id.to_string()))
+                    .filter(index_entry::Column::Kind.eq(kind_str(e.kind)))
+                    .exec(&txn)
+                    .await?;
+            }
+            txn.commit().await?;
         }
-        txn.commit().await?;
         Ok(())
     }
 
@@ -320,6 +336,7 @@ impl IndexStore {
     /// [`IndexStore::complete_scan_tx`]) : un scan interrompu ou en échec ne
     /// purge jamais rien. Retourne le nombre de lignes supprimées.
     pub async fn purge_stale_entries(&self, member: &MemberId, scan_id: &str) -> Result<u64> {
+        let _turn = self.write_turn().await;
         let res = purge_stale_entries_raw(&self.db, member, scan_id).await?;
         Ok(res)
     }
@@ -411,6 +428,7 @@ impl IndexStore {
     /// pas laisser d'entrées orphelines persistantes (invariant §5). Retourne
     /// le nombre d'entrées supprimées.
     pub async fn delete_member(&self, member: &MemberId) -> Result<u64> {
+        let _turn = self.write_turn().await;
         let txn = self.db.begin().await?;
         let res = index_entry::Entity::delete_many()
             .filter(index_entry::Column::Member.eq(member.to_string()))
@@ -429,6 +447,7 @@ impl IndexStore {
     /// Hub (issue #54 / C7) : un membre retiré du manifeste ne laisse aucune
     /// entrée derrière lui. Retourne le nombre d'entrées supprimées.
     pub async fn purge_absent_members(&self, members: &[MemberId]) -> Result<u64> {
+        let _turn = self.write_turn().await;
         let txn = self.db.begin().await?;
         let res = if members.is_empty() {
             // Manifeste vide : aucun membre attendu, tout est orphelin.

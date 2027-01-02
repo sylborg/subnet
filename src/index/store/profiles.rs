@@ -55,6 +55,7 @@ const UPSERT_COLUMNS: [member_profile::Column; 6] = [
 impl IndexStore {
     /// Persiste (upsert) le profil de capacités d'un membre (issue #6, B2).
     pub async fn upsert_member_profile(&self, p: &MemberProfile) -> Result<()> {
+        let _turn = self.write_turn().await;
         member_profile::Entity::insert(to_active_model(p)?)
             .on_conflict(
                 OnConflict::column(member_profile::Column::Member)
@@ -88,6 +89,7 @@ impl IndexStore {
     /// (membre retiré du manifeste) : pas de profil orphelin persistant.
     /// Retourne le nombre de profils supprimés.
     pub async fn prune_member_profiles_except(&self, keep: &[MemberId]) -> Result<u64> {
+        let _turn = self.write_turn().await;
         let all = self.member_profiles().await?;
         let mut removed = 0u64;
         for p in all {

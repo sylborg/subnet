@@ -22,6 +22,7 @@ impl IndexStore {
 
     /// Persiste l'état puis masque (ou démasque) les entrées à la lecture.
     pub async fn set_disabled(&self, member: &MemberId, disabled: bool) -> Result<()> {
+        let _turn = self.write_turn().await;
         member_state::Entity::insert(member_state::ActiveModel {
             member: Set(member.to_string()),
             disabled: Set(disabled),
